@@ -128,8 +128,10 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-card-screen .pp-phone { width: 100%; }
 .pp-card-meta { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--fb-text-secondary); }
 .pp-card-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: space-between; }
-.pp-card-actions { display: flex; gap: 8px; }
-.pp-card-actions > * { flex: 1; }
+/* 放不下就换行（运行中有 待机/休眠/关机/锁定/编辑 5 个按钮，窄卡片一行塞不下）：
+   flex-basis 56px → 每个按钮至少 56px，一行约 3 个，自动排成 3+2 两行，标签不被挤掉 */
+.pp-card-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.pp-card-actions > * { flex: 1 1 56px; }
 .pp-chip { font-size: 12px; padding: 1px 8px; border-radius: 999px; background: var(--fb-chip); border-left: 3px solid; }
 
 .pp-status { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; }
@@ -154,7 +156,7 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-phone-start-btn .anticon { font-size: 26px; }
 .pp-card-screen:hover .pp-phone-start-btn { transform: scale(1.08); }
 .pp-card-screen:hover .pp-phone-start { color: #fff; }
-.pp-card-actions .ant-btn { flex: 1; }
+.pp-card-actions .ant-btn { flex: 1 1 56px; min-width: 56px; padding-inline: 4px; }
 .pp-phone-start-blocked .pp-phone-start-btn { background: var(--fb-sidebar-muted); box-shadow: none; }
 .pp-card-screen:hover .pp-phone-start-blocked .pp-phone-start-btn { transform: none; }
 .pp-phone-error { color: var(--fb-danger); }
