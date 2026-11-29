@@ -9,18 +9,16 @@ import (
 	"time"
 )
 
-// 待机（暂停）：把一台跑着的手机瞬间冻住（docker pause），再把它占的内存挤出来——丢掉页缓存、
-// 把匿名页刷到 swap，物理内存从 ~1-2GB 压到 ~200MB 让给别的手机。恢复（docker unpause）也是瞬间，
-// 手机原样醒来（状态、登录、app 都在，不重启、boot_id 不变）。实测（2026-11-29）：暂停/恢复各 0.04 秒，
-// 恢复后 boot_completed / system_server / 操作全正常。
+// 待机（暂停）：把一台跑着的手机瞬间冻住（docker pause），再把它占的**页缓存**丢掉腾内存（只丢干净的
+// 文件页，不碰匿名页/GPU 显存——见 reclaimPaused），物理内存从 ~1.3GB 降到 ~0.7GB 让给别的手机。
+// 恢复（docker unpause）也是瞬间，手机原样醒来（状态、登录、app 都在，不重启、boot_id 不变）。
+// 实测（2026-11-29）：暂停/恢复各 0.04 秒；恢复后管家点击 ok、滑屏投屏正常出帧（图形完好）。
 //
 // 为什么能多开轮流：待机的手机 isActive=false，不算进「同时运行台数」和「内存预算」（service.go / memory.go），
 // 所以不用的待机掉就能腾名额开别的。
 //
 // 注意：① 冻结期间内核时钟还在走，恢复时手机看到时间跳变——短暂停没问题（实测），很长的暂停可能触发
-// 安卓看门狗 / token 过期，恢复时补一次 TIME_SET 广播缓解；② 换出用的 swap 有限，挂太多台会把 swap 用满
-// （reclaimPaused 里按剩余 swap 决定挤多狠，不够就只丢缓存、不硬刷匿名页，免得 OOM）；③ 冻结期间网络断，
-// 恢复后 app 自己重连。
+// 安卓看门狗 / token 过期，恢复时补一次 TIME_SET 广播缓解；② 冻结期间网络断，恢复后 app 自己重连。
 
 // Suspend 把一台跑着的手机转入待机：docker pause + 挤出内存。
 func (s *Service) Suspend(ctx context.Context, id string) error {
@@ -92,8 +90,11 @@ func (s *Service) unpauseIfPaused(ctx context.Context, name string) {
 	}
 }
 
-// reclaimPaused 把一台已暂停的手机占的内存挤出来：压低它 cgroup 的内存上限，逼内核丢页缓存、把匿名页
-// 刷到 swap，物理内存立刻让给别的手机；挤完把上限还原（冻着的进程不会马上把页读回来，内存一直是省的）。
+// reclaimPaused 把一台已暂停的手机占的**页缓存**挤出来腾内存——只丢干净的文件页（镜像/库，要用
+// 再从磁盘读回，安全），**不碰匿名页**。为什么不刷匿名页：GPU/图形的显存是匿名/DMA 内存，强刷到
+// swap 后物理页被挪走、换回来位置变了，而 GPU 硬件还按旧物理地址读 → 渲染崩坏（2026-11-29 实测：
+// 狠压到 180MB 刷了匿名页后，恢复的手机 screencap/投屏都坏了；只丢缓存则图形完好、滑屏投屏正常）。
+// 实测一台约腾出 ~600MB~1GB 缓存，匿名页（~0.6GB）留着；配合内存预算把待机的排除，足够轮流多开。
 func (s *Service) reclaimPaused(ctx context.Context, id string) {
 	info, err := s.docker.InspectContainer(ctx, containerName(id))
 	if err != nil || info.State.Pid <= 0 {
@@ -103,29 +104,38 @@ func (s *Service) reclaimPaused(ctx context.Context, id string) {
 	if dir == "" {
 		return // cgroup v2 或找不到路径：跳过内存挤出，只保留 docker pause 的 CPU 冻结
 	}
+	// 这个 cgroup 不许换出匿名页（swappiness=0），保护 GPU 显存；全程留着也无妨（恢复后也不该换 GPU 内存）。
+	_ = os.WriteFile(dir+"/memory.swappiness", []byte("0"), 0o644)
 	limitFile := dir + "/memory.limit_in_bytes"
 	orig, err := os.ReadFile(limitFile)
 	if err != nil {
 		return
 	}
 	usage := readCgroupInt(dir + "/memory.usage_in_bytes")
-	if usage <= 0 {
-		return
+	rss := cgroupStat(dir+"/memory.stat", "total_rss") // 匿名页（要保住的）
+	if usage <= 0 || rss <= 0 || rss+128<<20 >= usage {
+		return // 没多少缓存可挤
 	}
-	// 目标上限：默认挤到能逼出匿名页（200MB 地板）；但只有 swap 还装得下这台的用量时才挤这么狠，
-	// swap 不够就温和点（只丢缓存，上限=用量 60%），免得 swap 满了触发 OOM 杀掉手机进程。
-	low := int64(200) << 20
-	if freeSwapMB() < usage>>20 {
-		low = usage * 6 / 10
+	// 上限压到「匿名页 + 128MB 余量」：干净缓存被丢掉、匿名页/GPU 显存保住。压完还原（冻着的进程不会
+	// 马上把缓存读回来，内存一直是省的）。swappiness=0 保证压的时候也只回收缓存、不会误刷匿名页。
+	_ = os.WriteFile(limitFile, []byte(strconv.FormatInt(rss+128<<20, 10)), 0o644)
+	time.Sleep(2 * time.Second)
+	_ = os.WriteFile(limitFile, []byte(strings.TrimSpace(string(orig))), 0o644)
+}
+
+// cgroupStat 从 cgroup v1 的 memory.stat 里取某个计数（字节）。读不到返回 0。
+func cgroupStat(path, key string) int64 {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0
 	}
-	if low >= usage {
-		return
+	for _, ln := range strings.Split(string(b), "\n") {
+		if f := strings.Fields(ln); len(f) == 2 && f[0] == key {
+			n, _ := strconv.ParseInt(f[1], 10, 64)
+			return n
+		}
 	}
-	if err := os.WriteFile(limitFile, []byte(strconv.FormatInt(low, 10)), 0o644); err != nil {
-		return
-	}
-	time.Sleep(2 * time.Second)                                                 // 给内核回收的时间
-	_ = os.WriteFile(limitFile, []byte(strings.TrimSpace(string(orig))), 0o644) // 还原上限
+	return 0
 }
 
 // cgroupMemDir 容器主进程 pid 的 memory cgroup 目录（cgroup v1）。读不到或 v2 返回 ""。
@@ -178,19 +188,4 @@ func readCgroupInt(path string) int64 {
 	}
 	n, _ := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
 	return n
-}
-
-// freeSwapMB /proc/meminfo 的 SwapFree（MiB）；读不到返回 0。
-func freeSwapMB() int64 {
-	b, err := os.ReadFile("/proc/meminfo")
-	if err != nil {
-		return 0
-	}
-	for _, l := range strings.Split(string(b), "\n") {
-		if f := strings.Fields(l); len(f) >= 2 && f[0] == "SwapFree:" {
-			kb, _ := strconv.ParseInt(f[1], 10, 64)
-			return kb / 1024
-		}
-	}
-	return 0
 }
