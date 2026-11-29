@@ -83,6 +83,8 @@ check() {
   [ "$c" = 200 ] && say "✓ 管家接口正常" || { say "✗ 管家接口不通（$c）"; bad=1; }
   free=$(df -m / | awk 'NR==2{print $4}')
   [ "$free" -gt 500 ] && say "✓ 根分区剩 ${free}M" || { say "✗ 根分区只剩 ${free}M（<500M，踩坑 #119）"; bad=1; }
+  swap_mb=$(awk '/^SwapTotal:/{print int($2/1024)}' /proc/meminfo 2>/dev/null)
+  [ "${swap_mb:-0}" -ge 39936 ] && say "✓ 待机用 swap ${swap_mb}M（≈40G）" || say "· 待机用 swap 只有 ${swap_mb:-0}M（待机容量小；都关机后重装/重启会补到 40G，踩坑 #177）"
   say "温度 $(( $(cat /sys/class/thermal/thermal_zone0/temp) / 1000 ))℃；管家版本 $($AGENT -version 2>/dev/null || echo ?)；运行中手机 $(docker ps -q 2>/dev/null | wc -l) 台"
   return $bad
 }
@@ -122,6 +124,7 @@ mkdir -p /mmc/pp-save
 list="$AGENT"
 for line in $FILES; do dst=$(echo "$line" | cut -d: -f2); [ -e "$dst" ] && list="$list $dst"; done
 [ -e /etc/conf.d/prism-phone-agent ] && list="$list /etc/conf.d/prism-phone-agent"
+[ -e /etc/init.d/swap ] && list="$list /etc/init.d/swap"  # 待机用的 swap 要改厂商这个脚本（5.7），备份好能回滚
 # shellcheck disable=SC2086
 tar czf "$BAK" $list 2>/dev/null || die "备份失败"
 say "备份：$BAK"
@@ -225,6 +228,50 @@ elif [ "$CHECK_ONLY" = 0 ]; then
     nohup sh "$DL/kmod-auto-build.sh" "$REF" > /mmc/pp-build/kmod-auto.log 2>&1 &
   fi
   say "⚠ 内核和仓库里预编译的内核模块不一样：已在后台现编（几十分钟），进度看 /mmc/pp-build/kmod-auto.log；编好之前先别开手机"
+fi
+
+# ---------- 5.7 待机用的大 swap（踩坑 #177）----------
+# 「待机」把手机内存换到 swap，腾出物理内存轮流多开几十台。魔云腾厂商的 /etc/init.d/swap 管着
+# /mmc/data/swapfile（在 NVMe 大盘上，换进换出都快），但默认才几 G，挂不了几台。这里固化成 40G：
+#   ① 把厂商脚本里的 SWAPSIZE 改成 40960（万一 swapfile 被删，开机它也按 40G 重建）；
+#   ② 当前 swap 不够 40G 就立刻补到 40G（不用等重启）。
+# 幂等：已经 ≥40G 就只认一下脚本、不动文件；有手机在跑（含待机）时不重建（swapoff 会把换出的页全读回来，
+# 容易卡/爆内存），只改脚本下次重启生效。换新板 / 扩容板子跑一遍 install.sh 自动就位，不用再手改（踩坑 #177 续）。
+SWAP_MB=40960
+SWAPFILE=/mmc/data/swapfile
+if [ "$CHECK_ONLY" = 0 ] && [ -d /mmc ] && [ -e /dev/nvme0n1p1 ]; then
+  # ① 厂商脚本定成 40G（只改 SWAPSIZE=数字 那行，后面的注释不动；已是 40960 就跳过）
+  if [ -f /etc/init.d/swap ] && grep -qE '^[[:space:]]*SWAPSIZE=[0-9]+' /etc/init.d/swap && ! grep -qE '^[[:space:]]*SWAPSIZE=40960([[:space:]]|#|$)' /etc/init.d/swap; then
+    sed -i -E 's/^([[:space:]]*)SWAPSIZE=[0-9]+/\1SWAPSIZE=40960/' /etc/init.d/swap && say "厂商 swap 脚本 SWAPSIZE 改成 40960（40G）"
+  fi
+  # ② 现在的 swap 不足 40G 就补（留 1G 判断余量）；有手机在跑就不动文件
+  cur_mb=$(( $(awk 'NR>1 && $1=="'"$SWAPFILE"'"{print $3}' /proc/swaps 2>/dev/null || echo 0) / 1024 ))
+  if [ "$cur_mb" -lt $((SWAP_MB - 1024)) ]; then
+    if [ "$(docker ps -q 2>/dev/null | wc -l)" != 0 ]; then
+      say "· swap 现 ${cur_mb}M 不足 40G，但有手机在跑，先不重建（都关了重启板子，厂商脚本会按 40G 建）"
+    else
+      mkdir -p /mmc/data
+      curfile_mb=0; [ -f "$SWAPFILE" ] && curfile_mb=$(( $(stat -c %s "$SWAPFILE" 2>/dev/null || echo 0) / 1048576 ))
+      free_mb=$(df -m /mmc/data 2>/dev/null | tail -n1 | awk '{print $4}')
+      if [ $(( ${free_mb:-0} + curfile_mb )) -gt $((SWAP_MB + 2048)) ]; then
+        say "把待机用的 swap 补到 40G（现 ${cur_mb}M）"
+        [ -f "$SWAPFILE" ] && swapoff "$SWAPFILE" 2>/dev/null
+        rm -f "$SWAPFILE"
+        # fallocate 瞬间建（不写 40G 零）；个别内核 swapon 嫌它有洞，不认就退回 dd 实写
+        made=0
+        if fallocate -l ${SWAP_MB}M "$SWAPFILE" 2>/dev/null; then
+          chmod 600 "$SWAPFILE"; mkswap "$SWAPFILE" >/dev/null 2>&1 && swapon "$SWAPFILE" 2>/dev/null && made=1
+        fi
+        if [ "$made" != 1 ]; then
+          rm -f "$SWAPFILE"; dd if=/dev/zero of="$SWAPFILE" bs=1M count=$SWAP_MB 2>/dev/null
+          chmod 600 "$SWAPFILE"; mkswap "$SWAPFILE" >/dev/null 2>&1 && swapon "$SWAPFILE" 2>/dev/null && made=1
+        fi
+        [ "$made" = 1 ] && say "40G swap 已就位" || say "· swap 没能建起来（看 /mmc 空间），待机容量会小"
+      else
+        say "· /mmc/data 空间不够建 40G swap（剩 ${free_mb}M），待机容量会小"
+      fi
+    fi
+  fi
 fi
 
 # ---------- 6. 生效 ----------
