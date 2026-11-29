@@ -9,16 +9,21 @@ import (
 	"time"
 )
 
-// 待机（暂停）：把一台跑着的手机瞬间冻住（docker pause），再把它占的**页缓存**丢掉腾内存（只丢干净的
-// 文件页，不碰匿名页/GPU 显存——见 reclaimPaused），物理内存从 ~1.3GB 降到 ~0.7GB 让给别的手机。
-// 恢复（docker unpause）也是瞬间，手机原样醒来（状态、登录、app 都在，不重启、boot_id 不变）。
-// 实测（2026-11-29）：暂停/恢复各 0.04 秒；恢复后管家点击 ok、滑屏投屏正常出帧（图形完好）。
+// 待机（暂停）：把一台跑着的手机瞬间冻住（docker pause），再把它占的内存挤出来——丢掉页缓存、把匿名页
+// 换到 swap，物理内存从 ~1.3GB 压到 ~256MB 让给别的手机。恢复（docker unpause）也是瞬间，手机原样醒来
+// （状态、登录、app 都在，不重启、boot_id 不变），换出的页从 swap 读回（板子 swap 在 NVMe 上，快）。
 //
-// 为什么能多开轮流：待机的手机 isActive=false，不算进「同时运行台数」和「内存预算」（service.go / memory.go），
-// 所以不用的待机掉就能腾名额开别的。
+// 实测（2026-11-29 梯度压测）：压到 160MB、换出 508MB 匿名页，恢复后滑屏投屏正常出帧（~100KB）、能起
+// App、无崩溃无 OOM，图形完好。所以狠压是安全的（早先「180MB 坏图形」是用 docker-exec screencap 判断的
+// 误判——那玩意儿对全新手机也段错误，见踩坑 #177）。取 256MB 当常驻目标，留足安全余量。
+//
+// 为什么能挂很多轮流：待机的手机 isActive=false，不算进「同时运行台数」和「内存预算」（service.go /
+// memory.go），不用的待机掉就能腾名额开别的。一台待机只占 ~256MB 内存 + ~400MB swap，板子 40G swap /
+// 24G 内存能挂 ~60-80 台（同时活跃仍是 ~8 台上限）。
 //
 // 注意：① 冻结期间内核时钟还在走，恢复时手机看到时间跳变——短暂停没问题（实测），很长的暂停可能触发
-// 安卓看门狗 / token 过期，恢复时补一次 TIME_SET 广播缓解；② 冻结期间网络断，恢复后 app 自己重连。
+// 安卓看门狗 / token 过期，恢复时补一次 TIME_SET 广播缓解；② 冻结期间网络断，恢复后 app 自己重连；
+// ③ swap 有限，reclaimPaused 会按剩余 swap 决定压多狠，不够就少压，绝不把 swap 用满触发 OOM。
 
 // Suspend 把一台跑着的手机转入待机：docker pause + 挤出内存。
 func (s *Service) Suspend(ctx context.Context, id string) error {
@@ -90,11 +95,13 @@ func (s *Service) unpauseIfPaused(ctx context.Context, name string) {
 	}
 }
 
-// reclaimPaused 把一台已暂停的手机占的**页缓存**挤出来腾内存——只丢干净的文件页（镜像/库，要用
-// 再从磁盘读回，安全），**不碰匿名页**。为什么不刷匿名页：GPU/图形的显存是匿名/DMA 内存，强刷到
-// swap 后物理页被挪走、换回来位置变了，而 GPU 硬件还按旧物理地址读 → 渲染崩坏（2026-11-29 实测：
-// 狠压到 180MB 刷了匿名页后，恢复的手机 screencap/投屏都坏了；只丢缓存则图形完好、滑屏投屏正常）。
-// 实测一台约腾出 ~600MB~1GB 缓存，匿名页（~0.6GB）留着；配合内存预算把待机的排除，足够轮流多开。
+// suspendFloorMB 待机后想把一台压到的常驻内存（MiB）。实测压到 160MB 图形都正常，取 256 留足余量。
+const suspendFloorMB = 256
+
+// reclaimPaused 把一台已暂停的手机内存挤出来腾给别的：压低 cgroup 内存上限，逼内核丢页缓存、把匿名页
+// 换到 swap，物理内存压到 ~256MB。挤完还原上限（冻着的进程不会马上把页读回来，内存一直省着）。
+// 安全：实测滑屏投屏正常、能起 App、图形完好（踩坑 #177）。防 OOM：按剩余 swap 决定压多狠，要换出的
+// 匿名页得有 swap 装下（留 1GB 余量），swap 不够就少压点（极端只丢缓存）。
 func (s *Service) reclaimPaused(ctx context.Context, id string) {
 	info, err := s.docker.InspectContainer(ctx, containerName(id))
 	if err != nil || info.State.Pid <= 0 {
@@ -104,23 +111,47 @@ func (s *Service) reclaimPaused(ctx context.Context, id string) {
 	if dir == "" {
 		return // cgroup v2 或找不到路径：跳过内存挤出，只保留 docker pause 的 CPU 冻结
 	}
-	// 这个 cgroup 不许换出匿名页（swappiness=0），保护 GPU 显存；全程留着也无妨（恢复后也不该换 GPU 内存）。
-	_ = os.WriteFile(dir+"/memory.swappiness", []byte("0"), 0o644)
 	limitFile := dir + "/memory.limit_in_bytes"
 	orig, err := os.ReadFile(limitFile)
 	if err != nil {
 		return
 	}
 	usage := readCgroupInt(dir + "/memory.usage_in_bytes")
-	rss := cgroupStat(dir+"/memory.stat", "total_rss") // 匿名页（要保住的）
-	if usage <= 0 || rss <= 0 || rss+128<<20 >= usage {
-		return // 没多少缓存可挤
+	rss := cgroupStat(dir+"/memory.stat", "total_rss") // 匿名页（超过 floor 的部分要换到 swap）
+	if usage <= 0 {
+		return
 	}
-	// 上限压到「匿名页 + 128MB 余量」：干净缓存被丢掉、匿名页/GPU 显存保住。压完还原（冻着的进程不会
-	// 马上把缓存读回来，内存一直是省的）。swappiness=0 保证压的时候也只回收缓存、不会误刷匿名页。
-	_ = os.WriteFile(limitFile, []byte(strconv.FormatInt(rss+128<<20, 10)), 0o644)
+	floor := int64(suspendFloorMB) << 20
+	// 防 OOM：rss 超过 floor 的部分要换 swap，swap 得装得下（留 1GB 余量）；不够就抬高 floor、少换点。
+	if need := rss - floor; need > 0 {
+		if free := freeSwapBytes(); free < need+1<<30 {
+			floor = rss - (free - 1<<30)
+		}
+	}
+	if floor < 128<<20 {
+		floor = 128 << 20
+	}
+	if floor >= usage {
+		return // 没多少可压，或 swap 太少不值当
+	}
+	_ = os.WriteFile(limitFile, []byte(strconv.FormatInt(floor, 10)), 0o644)
 	time.Sleep(2 * time.Second)
 	_ = os.WriteFile(limitFile, []byte(strings.TrimSpace(string(orig))), 0o644)
+}
+
+// freeSwapBytes /proc/meminfo 的 SwapFree（字节）；读不到返回 0。
+func freeSwapBytes() int64 {
+	b, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		if f := strings.Fields(l); len(f) >= 2 && f[0] == "SwapFree:" {
+			kb, _ := strconv.ParseInt(f[1], 10, 64)
+			return kb * 1024
+		}
+	}
+	return 0
 }
 
 // cgroupStat 从 cgroup v1 的 memory.stat 里取某个计数（字节）。读不到返回 0。
