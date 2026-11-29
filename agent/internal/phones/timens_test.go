@@ -2,7 +2,7 @@ package phones
 
 import (
 	"context"
-	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -24,9 +24,13 @@ func TestStartWrapsEntrypointWithInitHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := fd.created["pp-"+p.ID]
-	want := []string{"/data/.ppi", "pp-init", "0", "/init", "androidboot.hardware=redroid"}
-	if !reflect.DeepEqual(spec.Entrypoint, want) {
-		t.Fatalf("入口不对：%v", spec.Entrypoint)
+	// 开机时长不再写死 0，而是「现在-创建时间」（新机约 1 秒起，踩坑 #178）；只校验结构 + 那位是正整数。
+	ep := spec.Entrypoint
+	if len(ep) != 5 || ep[0] != "/data/.ppi" || ep[1] != "pp-init" || ep[3] != "/init" || ep[4] != "androidboot.hardware=redroid" {
+		t.Fatalf("入口不对：%v", ep)
+	}
+	if n, err := strconv.Atoi(ep[2]); err != nil || n < 1 {
+		t.Fatalf("开机时长秒数不对（该是正整数）：%v", ep)
 	}
 	// 多开 binder：第一台拿 slot 0 = binder 1/2/3，docker bind 进容器。
 	if spec.Labels["prism-phone.binder"] != "0" {

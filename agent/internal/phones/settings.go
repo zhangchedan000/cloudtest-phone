@@ -71,7 +71,12 @@ func (s *Service) applyBattery(ctx context.Context, id, name string, v map[strin
 	}
 	// 记下起始状态，后台漂移循环（battery.go）从这里接着慢慢变。
 	seedLevel, seedTemp := batterySeed(v)
-	s.seedBattery(id, seedLevel, seedTemp, fmt.Sprint(v["batteryCharging"]))
+	charging := fmt.Sprint(v["batteryCharging"])
+	// 休眠/关机再开：优先接着上次的电量（按离线时长推算），别每次都跳回档案出厂值（看着一直在用，踩坑 #178）。
+	if lv, ok := s.continuedBatteryLevel(id, charging); ok {
+		seedLevel = lv
+	}
+	s.seedBattery(id, seedLevel, seedTemp, charging)
 	// 电量一定要先设（档案没填就用起始值 50）：Redroid 刚开机电量是 0，后面设 present=1 时
 	// 如果还是 0 且没插电，安卓会当成没电马上关机（实测 3 秒内容器退出，踩坑 #47）。
 	run("set", "level", strconv.Itoa(seedLevel))

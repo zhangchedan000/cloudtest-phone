@@ -119,8 +119,9 @@ func (s *Service) assignBinderSlot(ctx context.Context, st store.State, id strin
 		}
 	}
 	if slot < 0 {
-		log.Printf("手机 %s：binder 槽位用尽（最多 %d 台多开），降级共用 binder1（可能和别台冲突）", id, binderSlots)
-		slot = 0
+		// 槽位用尽：绝不降级共用 binder1——那会和别台冲突、把安卓 init 搞崩（踩坑 #178 实测退出码 129）。
+		// 返回 -1，reserveStart 干净拦住（配合自动下沉 makeRoom 腾槽）。
+		return -1, nil
 	}
 	// 第 k 组 = binder(3k+1), binder(3k+2), binder(3k+3)
 	n := slot * 3
@@ -225,6 +226,9 @@ func (s *Service) reserveStart(ctx context.Context, st store.State, id string, m
 		}
 	}
 	slot, binds := s.assignBinderSlot(ctx, st, id, pendingSlots...)
+	if slot < 0 {
+		return 0, nil, nil, fmt.Errorf("%w：binder 槽位满了（最多 %d 台同时开机/待机）。先把一台转休眠或关掉再开", ErrBlocked, binderSlots)
+	}
 	// 正在开机的（容器可能已经在跑了）按 pendingMem 算一次，checkMemoryBudget 里不能再按「运行中」算第二次：
 	// 以前几台一起开机时重复计算，8 台刚好装得下却把最后一台拦下（2026-11-23 多开实测）
 	if err := s.checkMemoryBudget(ctx, id, memLimit, pendingMem, pendingIDs); err != nil {
@@ -369,6 +373,7 @@ func (s *Service) Create(req CreateRequest) (store.Phone, error) {
 			Fields:         fields,
 			IP:             ip,
 			Gapps:          req.Gapps,
+			BootID:         randUUID(), // 固定的 boot_id：各台唯一、同台不变（反复开关看着没重启过，见 fakes.go）
 		}
 		st.Phones = append(st.Phones, created)
 		return nil
@@ -1001,6 +1006,9 @@ func (s *Service) Start(ctx context.Context, id string) error {
 		byKey[r.Key] = r.Value
 	}
 	memLimit := s.memLimitMB(byKey)
+	// 开机前先腾位置：内存或 binder 不够时自动把最久没用的待机台下沉休眠（防憋爆，踩坑 #178）。
+	// 腾不出就让下面的 reserveStart 干净拦住。
+	s.makeRoom(ctx, id, memLimit, true)
 	// 台数上限、binder 槽位（docker bind 进容器，见 assignBinderSlot）、内存预算在一把锁里分配并预占，
 	// 直到容器建好才释放——两台同时开机不会拿到同一组 binder。
 	binderSlot, binderBinds, release, err := s.reserveStart(ctx, st, id, memLimit)
@@ -1008,6 +1016,7 @@ func (s *Service) Start(ctx context.Context, id string) error {
 		return err
 	}
 	defer release()
+	s.touchActive(id) // 记一下最近开过（自动下沉挑最久没用的，踩坑 #178）
 	if err := s.docker.EnsureNetwork(ctx, s.cfg.Network, s.cfg.Subnet, s.gateway()); err != nil {
 		return fmt.Errorf("准备网络：%w", err)
 	}
@@ -1071,7 +1080,7 @@ func (s *Service) Start(ctx context.Context, id string) error {
 	} else {
 		binds = append(binds, bpBinds...)
 	}
-	entrypoint := s.initEntrypoint(ctx, image)
+	entrypoint := s.initEntrypoint(ctx, image, s.phoneUptimeSec(*p))
 	if hw != "" {
 		entrypoint = withHardware(entrypoint, s.imageEntrypoint(ctx, image), hw)
 	}
@@ -1260,6 +1269,9 @@ func (s *Service) List(ctx context.Context) []PhoneView {
 	out := make([]PhoneView, 0, len(st.Phones))
 	for _, p := range st.Phones {
 		p.Status = s.State(ctx, p.ID)
+		if p.Status == "stopped" && p.StandbyMode == "cold" {
+			p.Status = "hibernated" // 休眠池：停着但要「看着一直在线」，前端标「休眠」而非「停止」（踩坑 #178）
+		}
 		view := PhoneView{Phone: p, Issues: s.Check(p, st), Resolved: s.resolve(p, st), Fakes: s.fakes.get(p.ID), Settings: s.settings.get(p.ID), DataJob: s.dataJobs.get(p.ID)}
 		if peek := s.netPeek; peek != nil {
 			if err := peek(p.ID); err != nil {
@@ -1485,7 +1497,7 @@ type imageInspector interface {
 
 // initEntrypoint 用启动器包住镜像原来的入口，让安卓看到的开机时长从 0 开始（timens 包、踩坑 #49）。
 // 没配启动器、读不到镜像入口时返回 nil（照旧用镜像入口开机，绝不因此开不了机）。
-func (s *Service) initEntrypoint(ctx context.Context, image string) []string {
+func (s *Service) initEntrypoint(ctx context.Context, image string, uptimeSec int64) []string {
 	if s.cfg.InitHelper == "" {
 		return nil
 	}
@@ -1504,6 +1516,19 @@ func (s *Service) initEntrypoint(ctx context.Context, image string) []string {
 	if s.cfg.SELinux != "" && s.imageLabel(ctx, image, "prism.selinux") != "" {
 		head = append(head, "--selinux="+s.cfg.SELinux) // 安卓开机前加载它自己的 SELinux 规则（踩坑 #135）
 	}
-	head = append(head, "0")
+	head = append(head, strconv.FormatInt(uptimeSec, 10)) // 开机时长从「现在-创建时间」算，看着是「从创建一直开着」（踩坑 #178）
 	return append(head, ep...)
+}
+
+// phoneUptimeSec 这台该显示的开机时长（秒）= 现在 - 创建时间。老手机没创建时间就按 1 秒。
+// 冷开（休眠恢复）时也用它，所以反复开关看着开机时长一直在涨、从没归零（不像「刚重启」）。
+func (s *Service) phoneUptimeSec(p store.Phone) int64 {
+	if p.CreatedAt.IsZero() {
+		return 1
+	}
+	sec := int64(s.now().Sub(p.CreatedAt).Seconds())
+	if sec < 1 {
+		sec = 1
+	}
+	return sec
 }

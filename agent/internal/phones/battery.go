@@ -3,7 +3,10 @@ package phones
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/zhangchedan000/prism-phone/agent/internal/sensors"
@@ -65,6 +68,48 @@ func (s *Service) driftBattery(ctx context.Context, id string) {
 	_, _ = s.run.Run(ctx, "docker", "exec", name, "dumpsys", "battery", "set", "temp", strconv.Itoa(next.TempDeci))
 	s.syncBatteryFiles(ctx, name, next)
 	s.batt.put(id, next)
+	s.persistBattery(id, next) // 存盘：关机/休眠再开时从这儿接着走，电池不「跳回出厂值」（看着一直在用，踩坑 #178）
+}
+
+// persistBattery 把电池状态存进 phones/<id>/battery（level temp charging 时间戳）。只是个连续性缓存，丢了就按档案重播。
+func (s *Service) persistBattery(id string, b batteryState) {
+	line := fmt.Sprintf("%d %d %s %d", b.Level, b.TempDeci, b.Charging, s.now().Unix())
+	_ = os.WriteFile(filepath.Join(s.phoneDir(id), "battery"), []byte(line), 0o644)
+}
+
+// continuedBatteryLevel 这台存过电池就按「离线多久」推算现在该是多少（没充电慢慢掉、充电慢慢满），
+// 让休眠/关机再开时电量看着连续。没存过返回 (0,false)，调用方改用档案起始值。
+func (s *Service) continuedBatteryLevel(id string, charging string) (int, bool) {
+	data, err := os.ReadFile(filepath.Join(s.phoneDir(id), "battery"))
+	if err != nil {
+		return 0, false
+	}
+	f := strings.Fields(string(data))
+	if len(f) < 4 {
+		return 0, false
+	}
+	lv, _ := strconv.Atoi(f[0])
+	savedAt, _ := strconv.ParseInt(f[3], 10, 64)
+	if lv <= 0 || savedAt <= 0 {
+		return 0, false
+	}
+	hours := s.now().Sub(time.Unix(savedAt, 0)).Hours()
+	if hours < 0 {
+		hours = 0
+	}
+	switch charging {
+	case "ac", "usb":
+		lv += int(hours * 3) // 插着：慢慢充满
+	default:
+		lv -= int(hours * 1) // 没插：待机慢慢掉 ~1%/小时
+	}
+	if lv > 100 {
+		lv = 100
+	}
+	if lv < 5 {
+		lv = 5
+	}
+	return lv, true
 }
 
 // syncBatteryFiles 电池 sysfs（小助手开机前造的，踩坑 #78）跟着改，App 直接读文件和读系统接口一致。老手机没有这个目录就跳过。

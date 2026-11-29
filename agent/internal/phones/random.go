@@ -2,6 +2,7 @@ package phones
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"math/big"
@@ -70,6 +71,15 @@ func randSerial() string {
 func randUUID() string {
 	h := randHex(32)
 	return fmt.Sprintf("%s-%s-4%s-%s%s-%s", h[0:8], h[8:12], h[13:16], pick([]string{"8", "9", "a", "b"}), h[17:20], h[20:32])
+}
+
+// stableUUID 按种子（手机 id）派生一个固定的 v4 格式 UUID：各台唯一、同台永远一样。
+// 给老手机（没存 BootID）兜底，不用迁移也能有稳定 boot_id。
+func stableUUID(seed string) string {
+	sum := sha256.Sum256([]byte("pp-bootid:" + seed))
+	h := hex.EncodeToString(sum[:])
+	v := []string{"8", "9", "a", "b"}[sum[8]&3]
+	return fmt.Sprintf("%s-%s-4%s-%s%s-%s", h[0:8], h[8:12], h[13:16], v, h[17:20], h[20:32])
 }
 
 func randKernel(m *Model) string {

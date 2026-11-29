@@ -109,6 +109,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/phones/{id}/stop", s.notDuringDataJob(s.action(func(r *http.Request, id string) error { return s.svc.Stop(r.Context(), id) })))
 	mux.HandleFunc("POST /api/phones/{id}/suspend", s.notDuringDataJob(s.action(func(r *http.Request, id string) error { return s.svc.Suspend(r.Context(), id) })))
 	mux.HandleFunc("POST /api/phones/{id}/resume", s.notDuringDataJob(s.action(func(r *http.Request, id string) error { return s.svc.Resume(r.Context(), id) })))
+	mux.HandleFunc("POST /api/phones/{id}/hibernate", s.notDuringDataJob(s.action(func(r *http.Request, id string) error { return s.svc.Hibernate(r.Context(), id) })))
+	mux.HandleFunc("POST /api/phones/{id}/pin", s.pinPhone)
+	mux.HandleFunc("GET /api/auto-sink", s.getAutoSink)
+	mux.HandleFunc("POST /api/auto-sink", s.setAutoSink)
 	mux.HandleFunc("POST /api/phones/{id}/reset", s.notDuringDataJob(s.resetPhone))
 	mux.HandleFunc("POST /api/phones/{id}/renew", s.action(func(_ *http.Request, id string) error { return s.svc.Renew(id) }))
 	mux.HandleFunc("GET /api/phones/{id}/screen", s.screen)
@@ -428,6 +432,40 @@ func (s *Server) resetPhone(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) deletePhone(w http.ResponseWriter, r *http.Request) {
 	if err := s.svc.Delete(r.Context(), r.PathValue("id")); err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) pinPhone(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Pinned bool `json:"pinned"`
+	}
+	if err := decode(r, &req); err != nil {
+		fail(w, err)
+		return
+	}
+	if err := s.svc.SetPinned(r.PathValue("id"), req.Pinned); err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) getAutoSink(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]bool{"on": s.svc.AutoSinkEnabled()})
+}
+
+func (s *Server) setAutoSink(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		On bool `json:"on"`
+	}
+	if err := decode(r, &req); err != nil {
+		fail(w, err)
+		return
+	}
+	if err := s.svc.SetAutoSink(req.On); err != nil {
 		fail(w, err)
 		return
 	}

@@ -98,6 +98,14 @@ func (s *Service) fakeDir(id string) string {
 	return filepath.Join(s.cfg.DataDir, "phones", id, "fake")
 }
 
+// phoneBootID 这台固定的 boot_id：存了就用存的，老手机（空）按 id 派生一个固定的（各台唯一、同台不变）。
+func phoneBootID(p store.Phone) string {
+	if p.BootID != "" {
+		return p.BootID
+	}
+	return stableUUID(p.ID)
+}
+
 // prepareFakes 开机前生成伪造文件。返回 false 表示这台设备没有可伪造的内容。
 func (s *Service) prepareFakes(p store.Phone, st store.State) (bool, error) {
 	byKey := map[string]any{}
@@ -108,7 +116,7 @@ func (s *Service) prepareFakes(p store.Phone, st store.State) (bool, error) {
 		KernelRelease: str(byKey["kernelRelease"]),
 		KernelBuild:   str(byKey["kernelBuild"]),
 		HostCPUInfo:   readHost("/proc/cpuinfo"),
-		BootID:        randUUID(), // 每次开机一个新的（踩坑 #79）
+		BootID:        phoneBootID(p), // 每台一个、固定不变（反复开关看着没重启过；老手机按 id 派生，踩坑 #79/#178）
 	}
 	_ = convert(byKey["cpuParts"], &spec.CPUParts)
 	_ = convert(byKey["cpuMaxFreq"], &spec.CPUMaxFreqKHz)

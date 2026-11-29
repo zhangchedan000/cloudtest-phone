@@ -46,6 +46,15 @@ type Phone struct {
 	Adb bool `json:"adb,omitempty"`
 	// Location 虚拟定位（经纬度）；nil = 没设（手机本来就没有真 GPS）。2026-11-27 用户要求，对齐魔云腾。
 	Location *LatLng `json:"location,omitempty"`
+	// BootID 这台固定的 boot_id（每台一个、不变）。以前每次开机随机一个（踩坑 #79 只图各台不同），
+	// 导致每次开机 boot_id 变 = 像刚重启。现在存下来复用：各台仍唯一，但同一台反复开/关看着是「一直没重启」。
+	// 空 = 老手机，开机时补一个。真正重启 / 重置才换新的。
+	BootID string `json:"bootId,omitempty"`
+	// StandbyMode 不用时放哪个池：""/"warm"=待机（docker pause，秒开、占内存+binder）；"cold"=休眠（停掉、0 占用、
+	// 存固态，约 45 秒冷开，但开机时长/boot_id/电池造假成「一直在线」）。用户每台自己选（三态分层）。
+	StandbyMode string `json:"standbyMode,omitempty"`
+	// Pinned 锁定在待机池：内存满自动下沉时绝不动它（用户标重要的台子）。
+	Pinned bool `json:"pinned,omitempty"`
 }
 
 // LatLng 一个经纬度点。
@@ -89,6 +98,8 @@ type State struct {
 	Groups  []Group `json:"groups"`
 	// Servers 别的云手机服务器（多台机器统一管理，2026-11-15）：管理页直接连它们，口令存在这里。
 	Servers []Server `json:"servers,omitempty"`
+	// AutoSink 内存/binder 满时自动把最久没用的待机台转休眠（下沉固态）腾位置，防憋爆。nil = 默认开（踩坑 #178）。
+	AutoSink *bool `json:"autoSink,omitempty"`
 }
 
 // Server 另一台跑着管家程序的机器。

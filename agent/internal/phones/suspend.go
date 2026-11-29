@@ -41,9 +41,21 @@ func (s *Service) Suspend(ctx context.Context, id string) error {
 	if out, err := s.run.Run(ctx, "docker", "pause", name); err != nil {
 		return fmt.Errorf("待机失败（暂停容器）：%v %s", err, strings.TrimSpace(out))
 	}
+	_ = s.markStandby(id, "warm") // 标成待机池（UI 显示「待机」，秒开）
 	// 冻住后把内存挤出来；挤不动也不回滚（至少 CPU 冻了、也不占运行名额）。
 	s.reclaimPaused(ctx, id)
 	return nil
+}
+
+// Hibernate 把一台转「休眠」：停掉容器（0 内存、0 binder、数据留固态），下次开机造假成「一直在线」
+// （开机时长从创建算、boot_id 不变、电池按时长接着走，见 service.go/battery.go）。约 45 秒冷开（踩坑 #178）。
+func (s *Service) Hibernate(ctx context.Context, id string) error {
+	st := s.store.Snapshot()
+	if _, err := st.Phone(id); err != nil {
+		return err
+	}
+	_ = s.markStandby(id, "cold")
+	return s.Stop(ctx, id) // Stop 会先 unpauseIfPaused，再停容器
 }
 
 // Resume 从待机恢复：先确认运行名额 / 内存够（待机时让出去了，可能被别人占了），再 docker unpause。
@@ -72,6 +84,9 @@ func (s *Service) Resume(ctx context.Context, id string) error {
 			return fmt.Errorf("%w：同时最多运行 %d 台，先把别的待机或关一台，再恢复这台", ErrBlocked, s.cfg.MaxRunning)
 		}
 	}
+	// 恢复前先腾位置：这台要从待机变活跃、多吃内存，不够就自动把别的待机台下沉休眠（防憋爆，踩坑 #178）。
+	// 不要 binder 槽（它待机时一直占着自己那组），只看内存。
+	s.makeRoom(ctx, id, mem, false)
 	if err := s.checkMemoryBudget(ctx, id, mem, 0, nil); err != nil {
 		return err
 	}
@@ -79,6 +94,7 @@ func (s *Service) Resume(ctx context.Context, id string) error {
 	if out, err := s.run.Run(ctx, "docker", "unpause", name); err != nil {
 		return fmt.Errorf("恢复失败（解冻容器）：%v %s", err, strings.TrimSpace(out))
 	}
+	s.touchActive(id)
 	// 冻结期间时间跳了一大截，补一次时间广播，减少 app 因时间跳变出问题（尽力而为，不卡主流程）。
 	go func() {
 		c, cancel := context.WithTimeout(context.Background(), 8*time.Second)
