@@ -115,6 +115,10 @@ export const api = {
   deletePhone: (id: string) => call('DELETE', `/phones/${id}`),
   start: (id: string) => call('POST', `/phones/${id}/start`),
   stop: (id: string) => call('POST', `/phones/${id}/stop`),
+  /** 待机：瞬间冻住并把内存让出来（docker pause + 换出），状态/登录都在，可秒恢复。 */
+  suspend: (id: string) => call('POST', `/phones/${id}/suspend`),
+  /** 从待机恢复运行。 */
+  resume: (id: string) => call('POST', `/phones/${id}/resume`),
   reset: (id: string, androidVersion?: number) => call('POST', `/phones/${id}/reset`, { renew: false, androidVersion: androidVersion ?? 0 }),
   renew: (id: string) => call('POST', `/phones/${id}/renew`),
   input: (id: string, req: InputRequest) => call<{ ok: boolean; landscape?: boolean; wantLandscape?: boolean }>('POST', `/phones/${id}/input`, req),

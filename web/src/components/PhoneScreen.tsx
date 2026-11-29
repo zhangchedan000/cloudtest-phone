@@ -1,4 +1,4 @@
-import { LoadingOutlined, PoweroffOutlined } from '@ant-design/icons'
+import { LoadingOutlined, PauseCircleOutlined, PoweroffOutlined } from '@ant-design/icons'
 import type { PhoneStatus } from '@/data/types'
 import { useWorkspace } from '@/data/store'
 import { LiveScreen } from './LiveScreen'
@@ -28,6 +28,7 @@ export function PhoneScreen({ id, status, name, size = 'thumb', seed = 0, startH
           ? <div className={`pp-phone-off pp-phone-start ${startBlocked ? 'pp-phone-start-blocked' : ''}`}><span className="pp-phone-start-btn"><PoweroffOutlined /></span><span>{startBlocked ? '有错误，不能开机' : '点击开机'}</span></div>
           : <div className="pp-phone-off"><PoweroffOutlined /><span>已关机</span></div>)}
         {status === 'starting' && <div className="pp-phone-off"><LoadingOutlined /><span>开机中…</span></div>}
+        {status === 'suspended' && <div className="pp-phone-off pp-phone-suspended"><PauseCircleOutlined /><span>待机中</span>{startHint && <span className="pp-small">点击恢复</span>}</div>}
         {status === 'error' && <div className="pp-phone-off pp-phone-error"><span>启动失败</span>{startHint && <span className="pp-small">点击重新开机</span>}</div>}
       </div>
       {size === 'large' && <div className="pp-phone-caption">{name}</div>}

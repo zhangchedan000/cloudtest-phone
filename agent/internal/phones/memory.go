@@ -72,8 +72,8 @@ func (s *Service) checkMemoryBudget(ctx context.Context, id string, mine, pendin
 	st := s.store.Snapshot()
 	used := int64(0)
 	for _, other := range st.Phones {
-		if other.ID == id || skip[other.ID] || !s.isRunning(ctx, other.ID) {
-			continue
+		if other.ID == id || skip[other.ID] || !s.isActive(ctx, other.ID) {
+			continue // 待机（暂停）的手机已把内存让出来，不算进运行预算
 		}
 		byKey := map[string]any{}
 		for _, r := range s.resolve(other, st) {

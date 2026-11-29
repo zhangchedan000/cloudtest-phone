@@ -106,7 +106,9 @@ export function ConsolePage() {
   /** 云机右键菜单：常用的放前面。 */
   const contextMenu = (p: Phone) => ({
     items: [
-      ...(p.status === 'running' ? [{ key: 'open', label: '打开投屏' }, { key: 'restart', label: '重启' }, { key: 'stop', label: '关机' }] : [{ key: 'start', label: '开机', disabled: blocksStart(ws.issuesOf(p)) }]),
+      ...(p.status === 'running' ? [{ key: 'open', label: '打开投屏' }, { key: 'suspend', label: '待机（省内存，秒恢复）' }, { key: 'restart', label: '重启' }, { key: 'stop', label: '关机' }]
+        : p.status === 'suspended' ? [{ key: 'resume', label: '恢复' }, { key: 'stop', label: '关机' }]
+        : [{ key: 'start', label: '开机', disabled: blocksStart(ws.issuesOf(p)) }]),
       { key: 'edit', label: '编辑参数 / 导入真机参数' },
       { key: 'copyip', label: '复制出口 IP' },
       { type: 'divider' as const },
@@ -116,6 +118,8 @@ export function ConsolePage() {
     ],
     onClick: ({ key }: { key: string }) => {
       if (key === 'open') openPhoneWindow(p)
+      else if (key === 'suspend') void ws.suspend([p.id])
+      else if (key === 'resume') void ws.resume([p.id])
       else if (key === 'start') batchStart([p.id])
       else if (key === 'restart') batchRestart([p.id])
       else if (key === 'stop') batchStop([p.id])
@@ -240,7 +244,7 @@ export function ConsolePage() {
               { title: '出口 IP', render: (_, p) => ws.proxyOf(p)?.check?.exitIp ?? '—' },
               { title: '内网 IP', render: (_, p) => p.ip ?? '—' },
               { title: '检查', render: (_, p) => <IssueBadge issues={ws.issuesOf(p)} /> },
-              { title: '', render: (_, p) => <Space size={4}>{p.status === 'running' ? <><Button size="small" onClick={() => openPhoneWindow(p)}>打开</Button><Button size="small" onClick={() => batchStop([p.id])}>关机</Button></> : <Button size="small" type="primary" disabled={blocksStart(ws.issuesOf(p))} onClick={() => batchStart([p.id])}>开机</Button>}<Button size="small" onClick={() => setEditing(p)}>编辑</Button></Space> }
+              { title: '', render: (_, p) => <Space size={4}>{p.status === 'running' ? <><Button size="small" onClick={() => openPhoneWindow(p)}>打开</Button><Button size="small" onClick={() => void ws.suspend([p.id])}>待机</Button><Button size="small" onClick={() => batchStop([p.id])}>关机</Button></> : p.status === 'suspended' ? <><Button size="small" type="primary" onClick={() => void ws.resume([p.id])}>恢复</Button><Button size="small" onClick={() => batchStop([p.id])}>关机</Button></> : <Button size="small" type="primary" disabled={blocksStart(ws.issuesOf(p))} onClick={() => batchStart([p.id])}>开机</Button>}<Button size="small" onClick={() => setEditing(p)}>编辑</Button></Space> }
             ]}
           />
         )}

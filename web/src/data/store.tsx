@@ -33,6 +33,8 @@ interface Workspace {
   groupOf: (phone: Phone) => Group | undefined
   issuesOf: (phone: Phone) => Issue[]
   setStatus: (ids: string[], status: PhoneStatus) => Promise<void>
+  suspend: (ids: string[]) => Promise<void>
+  resume: (ids: string[]) => Promise<void>
   saveFields: (id: string, fields: Record<string, FieldSetting>, patch?: Partial<Phone>) => Promise<void>
   assign: (ids: string[], patch: { proxyId?: string; groupId?: string; gapps?: boolean; adb?: boolean }) => Promise<void>
   addPhone: (phone: Phone) => Promise<Phone | undefined>
@@ -197,6 +199,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         if (!live) { setPhones((list) => list.map((p) => (ids.includes(p.id) ? { ...p, status } : p))); return }
         if (status === 'running') setPhones((list) => list.map((p) => (ids.includes(p.id) ? { ...p, status: 'starting' } : p)))
         await each(ids, status === 'running' ? '开机' : '关机', (id) => (status === 'running' ? api.start(id) : api.stop(id)), status === 'running')
+      },
+      suspend: async (ids) => {
+        if (!live) { setPhones((list) => list.map((p) => (ids.includes(p.id) ? { ...p, status: 'suspended' } : p))); return }
+        setPhones((list) => list.map((p) => (ids.includes(p.id) ? { ...p, status: 'suspended' } : p)))
+        await each(ids, '待机', (id) => api.suspend(id))
+      },
+      resume: async (ids) => {
+        if (!live) { setPhones((list) => list.map((p) => (ids.includes(p.id) ? { ...p, status: 'running' } : p))); return }
+        setPhones((list) => list.map((p) => (ids.includes(p.id) ? { ...p, status: 'starting' } : p)))
+        await each(ids, '恢复', (id) => api.resume(id), true)
       },
       saveFields: async (id, fields, patch) => {
         if (!live) { setPhones((list) => list.map((p) => (p.id === id ? { ...p, ...patch, fields } : p))); return }

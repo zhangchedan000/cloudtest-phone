@@ -36,6 +36,7 @@ func (execRaw) Output(ctx context.Context, name string, args ...string) ([]byte,
 var (
 	ErrNotRunning = errors.New("设备没有开机")
 	ErrNotReady   = errors.New("还在开机，等开机完成再操作")
+	ErrSuspended  = errors.New("设备在待机中，先「恢复」再操作")
 )
 
 // bootTracker 记住哪次开机已经完成（按容器的启动时间区分），不用每次都进容器问。
@@ -91,6 +92,9 @@ func (s *Service) androidState(ctx context.Context, id string) string {
 	if err != nil || !info.State.Running {
 		return "stopped"
 	}
+	if info.State.Status == "paused" {
+		return "suspended" // 待机：docker pause 冻住了，内存已让出来（suspend.go）
+	}
 	if s.boots.done(id, info.State.StartedAt) {
 		return "running"
 	}
@@ -113,6 +117,8 @@ func (s *Service) requireRunning(ctx context.Context, id string, ready bool) err
 	switch s.State(ctx, id) {
 	case "stopped":
 		return ErrNotRunning
+	case "suspended":
+		return ErrSuspended // 待机中，先「恢复」再操作（冻着的容器 exec 会卡死）
 	case "starting":
 		if ready {
 			return ErrNotReady

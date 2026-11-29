@@ -107,6 +107,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/phones/{id}", s.notDuringDataJob(s.deletePhone))
 	mux.HandleFunc("POST /api/phones/{id}/start", s.notDuringDataJob(s.action(func(r *http.Request, id string) error { return s.svc.Start(r.Context(), id) })))
 	mux.HandleFunc("POST /api/phones/{id}/stop", s.notDuringDataJob(s.action(func(r *http.Request, id string) error { return s.svc.Stop(r.Context(), id) })))
+	mux.HandleFunc("POST /api/phones/{id}/suspend", s.notDuringDataJob(s.action(func(r *http.Request, id string) error { return s.svc.Suspend(r.Context(), id) })))
+	mux.HandleFunc("POST /api/phones/{id}/resume", s.notDuringDataJob(s.action(func(r *http.Request, id string) error { return s.svc.Resume(r.Context(), id) })))
 	mux.HandleFunc("POST /api/phones/{id}/reset", s.notDuringDataJob(s.resetPhone))
 	mux.HandleFunc("POST /api/phones/{id}/renew", s.action(func(_ *http.Request, id string) error { return s.svc.Renew(id) }))
 	mux.HandleFunc("GET /api/phones/{id}/screen", s.screen)

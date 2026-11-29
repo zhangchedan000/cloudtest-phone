@@ -206,8 +206,8 @@ func (s *Service) reserveStart(ctx context.Context, st store.State, id string, m
 			if other.ID == id {
 				continue
 			}
-			if _, pending := s.starting[other.ID]; pending || s.isRunning(ctx, other.ID) {
-				running++
+			if _, pending := s.starting[other.ID]; pending || s.isActive(ctx, other.ID) {
+				running++ // 待机（暂停）的不算在运行台数里，不占名额
 			}
 		}
 		if running >= s.cfg.MaxRunning {
@@ -1170,6 +1170,7 @@ func (s *Service) Stop(ctx context.Context, id string) error {
 		return err
 	}
 	name := containerName(id)
+	s.unpauseIfPaused(ctx, name) // 待机中的先解冻，不然下面广播关机的 exec 会卡在冻住的容器上
 	// 体面关机：先广播关机 intent（App 有机会存数据）、sync 刷盘，再停容器。
 	// 否则 docker stop 到点直接 SIGKILL，相当于硬断电，App 没存的数据会丢。
 	// 尽力而为，失败忽略（可能本来就没在运行）；超时给够、再停容器时也多给几秒。
@@ -1194,6 +1195,7 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	if _, err := snap.Phone(id); err != nil {
 		return err
 	}
+	s.unpauseIfPaused(ctx, containerName(id)) // 待机中的先解冻，下面 beforeStopWifi 的 exec 才不卡死
 	s.beforeStopWifi(ctx, id)
 	if err := s.docker.RemoveContainer(ctx, containerName(id)); err != nil {
 		return err
@@ -1227,6 +1229,13 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 func (s *Service) isRunning(ctx context.Context, id string) bool {
 	info, err := s.docker.InspectContainer(ctx, containerName(id))
 	return err == nil && info.State.Running
+}
+
+// isActive 容器在跑**且没被暂停（待机）**。待机的手机已经把内存让出来、也不活跃占 CPU，
+// 所以不算进「同时运行台数」和「内存预算」里——这样可以把不用的待机掉、腾出名额开别的（suspend.go）。
+func (s *Service) isActive(ctx context.Context, id string) bool {
+	info, err := s.docker.InspectContainer(ctx, containerName(id))
+	return err == nil && info.State.Running && info.State.Status != "paused"
 }
 
 // PhoneView 返回给管理页的设备：存储的数据 + 运行状态 + 检查结果 + 参数落地情况。

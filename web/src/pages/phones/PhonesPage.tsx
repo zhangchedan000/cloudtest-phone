@@ -1,4 +1,4 @@
-import { AppstoreAddOutlined, AppstoreOutlined, DeleteOutlined, DownOutlined, EditOutlined, PlusOutlined, PoweroffOutlined, ReloadOutlined, SearchOutlined, TeamOutlined, UnorderedListOutlined, UploadOutlined } from '@ant-design/icons'
+import { AppstoreAddOutlined, AppstoreOutlined, CaretRightOutlined, DeleteOutlined, DownOutlined, EditOutlined, PauseOutlined, PlusOutlined, PoweroffOutlined, ReloadOutlined, SearchOutlined, TeamOutlined, UnorderedListOutlined, UploadOutlined } from '@ant-design/icons'
 import { Alert, App, Button, Card, Checkbox, Dropdown, Empty, Input, Modal, Segmented, Select, Slider, Space, Table, Tag, Tooltip } from 'antd'
 import { useMemo, useRef, useState } from 'react'
 import { batchUpload, type BatchResult } from '@/data/api'
@@ -47,6 +47,8 @@ export function PhonesPage() {
     if (p.status === 'stopped' || p.status === 'error') {
       if (blocksStart(ws.issuesOf(p))) { message.warning('这台有错误没解决，禁止开机：点「编辑」看「检查」'); return }
       start([p.id])
+    } else if (p.status === 'suspended') {
+      void ws.resume([p.id]) // 待机中点一下画面就恢复
     } else view_(p)
   }
   const [creating, setCreating] = useState(false)
@@ -132,7 +134,7 @@ export function PhonesPage() {
           <b className="pp-card-name">{p.name}</b>
           <StatusDot status={p.status} />
         </div>
-        <Tooltip title={p.status === 'running' ? '点击放大' : p.status === 'stopped' || p.status === 'error' ? '点击开机' : ''}>
+        <Tooltip title={p.status === 'running' ? '点击放大' : p.status === 'suspended' ? '点击恢复' : p.status === 'stopped' || p.status === 'error' ? '点击开机' : ''}>
           <div className="pp-card-screen" onClick={() => clickScreen(p)} role="button" tabIndex={0}>
             <PhoneScreen id={p.id} status={p.status} name={p.name} seed={p.name.length + p.id.charCodeAt(5)} startHint startBlocked={blocksStart(issues)} />
           </div>
@@ -144,7 +146,9 @@ export function PhonesPage() {
           {p.status === 'running' && p.net && !p.net.ok && <Tooltip title={p.net.error}><Tag color="error" className="pp-small">上不了网</Tag></Tooltip>}
         </div>
         <div className="pp-card-actions">
-          {(p.status === 'running' || p.status === 'starting') && <Button size="small" onClick={() => ws.setStatus([p.id], 'stopped')}>关机</Button>}
+          {p.status === 'running' && <Tooltip title="冻住并让出内存，秒恢复、不重启（可去开别的台）"><Button size="small" icon={<PauseOutlined />} onClick={() => ws.suspend([p.id])}>待机</Button></Tooltip>}
+          {p.status === 'suspended' && <Button size="small" type="primary" icon={<CaretRightOutlined />} onClick={() => ws.resume([p.id])}>恢复</Button>}
+          {(p.status === 'running' || p.status === 'starting' || p.status === 'suspended') && <Button size="small" onClick={() => ws.setStatus([p.id], 'stopped')}>关机</Button>}
           <Button size="small" icon={<EditOutlined />} onClick={() => edit(p)}>编辑</Button>
         </div>
       </Card>

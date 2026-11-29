@@ -69,7 +69,7 @@ export interface DeviceModel {
   codecs?: { name: string; canonical: string; type: string; encoder: boolean }[]
 }
 
-export type PhoneStatus = 'running' | 'stopped' | 'starting' | 'error'
+export type PhoneStatus = 'running' | 'stopped' | 'starting' | 'error' | 'suspended'
 
 /** 一个字段在某台设备上的取值：用什么模式、手动值是什么。 */
 export interface FieldSetting { mode: FieldMode; value?: unknown; locked?: boolean }
