@@ -20,7 +20,7 @@ log(){ echo "$(date +%T) $*"; }
 [ -s "$K/Module.symvers.board" ] || { echo "缺 $K/Module.symvers.board（build.sh 生成）"; exit 1; }
 
 rm -rf "$K/ext" "$K/out"; mkdir -p "$K/ext" "$K/out"
-for m in pp_mnt pp_uts; do
+for m in pp_mnt pp_uts pp_binder; do
   mkdir -p "$K/ext/$m"
   cp "$here/$m"/*.c "$K/ext/$m/"
   for h in "$here/$m"/*.h; do [ -f "$h" ] && cp "$h" "$K/ext/$m/"; done
@@ -47,16 +47,16 @@ docker run --rm --platform linux/arm64 -v "$K:/k" -w /k/src debian:12-slim bash 
   apt-get update -qq && apt-get install -y -qq --no-install-recommends -o Dir::Cache::Archives=/k/aptcache build-essential bc flex bison libssl-dev libelf-dev kmod python3 >/dev/null
   cp /k/Module.symvers.board Module.symvers
   grep -q "CONFIG_MYT_FS 1" include/generated/autoconf.h
-  for m in pp_mnt pp_uts wlan; do
+  for m in pp_mnt pp_uts pp_binder wlan; do
     echo "== $m"
     make -s M=/k/ext/$m modules 2>&1 | tail -20
     cp /k/ext/$m/$m.ko /k/out/
     modinfo -F vermagic /k/out/$m.ko
   done
 '
-for m in pp_mnt pp_uts wlan; do
+for m in pp_mnt pp_uts pp_binder wlan; do
   log "$m：$(python3 "$K/compare-crcs.py" "$K/ext/$m/$m.mod.c" "$K/Module.symvers.board" | head -1)"
   python3 "$K/compare-crcs.py" "$K/ext/$m/$m.mod.c" "$K/Module.symvers.board" >/dev/null || { echo "$m 引用的内核符号板子上没有 / 对不上"; exit 1; }
 done
 ( cd "$K/out" && sha256sum *.ko )
-log "✓ 编好：$K/out/{pp_mnt,pp_uts,wlan}.ko"
+log "✓ 编好：$K/out/{pp_mnt,pp_uts,pp_binder,wlan}.ko"

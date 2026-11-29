@@ -54,6 +54,7 @@ static int ppb_add(int num)
 	bd->miscdev.fops = (const struct file_operations *)fops_addr;
 	bd->miscdev.minor = MISC_DYNAMIC_MINOR;
 	bd->miscdev.name = names[ndevs];
+	bd->miscdev.mode = 0666; // 和内核自带的 binder1..36 一样 666：不设默认 0600，安卓 servicemanager（非 root）打不开会崩（踩坑 #178）
 	refcount_set(&bd->ref, 1);
 	bd->context.binder_context_mgr_uid = INVALID_UID;
 	bd->context.name = names[ndevs];

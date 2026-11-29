@@ -42,7 +42,7 @@ start_pre() {
 # 自己编的内核模块（踩坑 #129 / #134）：只在内核和编它们时一模一样时加载（kernel.txt 由 install.sh 写）。
 # 都要在手机开机前加载：pp_mnt 要看着手机建触摸屏才知道是谁的。
 extra_commands="kmods"
-description_kmods="加载自己编的内核模块（WiFi 驱动 / pp_uts / pp_mnt）"
+description_kmods="加载自己编的内核模块（WiFi 驱动 / pp_uts / pp_mnt / pp_binder）"
 kmods() {
   load_kmods
 }
@@ -56,4 +56,15 @@ load_kmods() {
   for m in pp_uts pp_mnt; do
     [ -d "/sys/module/$m" ] || [ ! -f "$k/$m.ko" ] || insmod "$k/$m.ko" || ewarn "内核模块 $m 加载失败（手机里会多些痕迹，不影响开机）"
   done
+  # pp_binder：多建 binder 设备（binder37…117），把待机多开上限从 12 台抬到 39 台（踩坑 #178）。
+  # 要赶在手机开机前装好，管家 binderSlotCount() 读 /dev/binderN 数量 ÷3 自动用上。
+  # binder_fops 地址每次开机变（KASLR），从 kallsyms 现取；count=81 建到 binder117（misc 次设备号上限约 binder119，留点余量）。
+  if [ ! -d /sys/module/pp_binder ] && [ -f "$k/pp_binder.ko" ]; then
+    fa=$(awk '$3=="binder_fops"{print $1; exit}' /proc/kallsyms)
+    if [ -n "$fa" ] && [ "$fa" != "0000000000000000" ]; then
+      insmod "$k/pp_binder.ko" fops_addr="0x$fa" start=37 count=81 || ewarn "pp_binder 加载失败（待机多开上限仍是 12 台，不影响开机）"
+    else
+      ewarn "拿不到 binder_fops 地址（kptr_restrict?），pp_binder 没加载，待机多开上限 12 台"
+    fi
+  fi
 }

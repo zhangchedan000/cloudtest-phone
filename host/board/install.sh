@@ -193,13 +193,14 @@ fi
 #   wlan.ko    虚拟 WiFi 驱动（内核的 mac80211_hwsim 改了名，手机里看不出是 WiFi 模拟器）
 #   pp_uts.ko  每台手机自己的内核版本号（uname）
 #   pp_mnt.ko  手机里读到的挂载表 / 输入设备 / CPU 时间 / 开机时间 / 本机端口 / 模块列表 / 网卡名去痕迹
+#   pp_binder.ko 运行时多建 binder 设备（binder37…117），突破魔云腾写死的 36 个（12 台待机上限 → 39 台，踩坑 #178）
 # 魔云腾内核没带这些；仓库里的 .ko 是按 Q1 这版内核自带的头文件编的，换了内核（哪怕版本号一样）结构可能不同，不能装。
 KMOD_DIR=tools/dist/kmod/mytos-q1-6.1.141
 KMOD_KERNEL="Linux version 6.1.141 (root@SWDM8607) (clang version 10.0.6 for Android NDK) #278 SMP PREEMPT Mon Oct 19 06:29:17 UTC 2026"
 if [ "$(cat /proc/version 2>/dev/null)" = "$KMOD_KERNEL" ]; then
   mkdir -p /opt/prism-phone/kmod
   printf '%s\n' "$KMOD_KERNEL" > /opt/prism-phone/kmod/kernel.txt   # 管家 init.d 开机加载前按它核对内核
-  for m in wlan pp_uts pp_mnt; do
+  for m in wlan pp_uts pp_mnt pp_binder; do
     fetch "$KMOD_DIR/$m.ko" "$m.ko"
     fetch "$KMOD_DIR/$m.ko.sha256" "$m.ko.sha256"
     if [ "$(sha256sum "$DL/$m.ko" | cut -d' ' -f1)" != "$(cut -d' ' -f1 "$DL/$m.ko.sha256")" ]; then
