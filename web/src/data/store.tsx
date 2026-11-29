@@ -35,6 +35,8 @@ interface Workspace {
   setStatus: (ids: string[], status: PhoneStatus) => Promise<void>
   suspend: (ids: string[]) => Promise<void>
   resume: (ids: string[]) => Promise<void>
+  hibernate: (ids: string[]) => Promise<void>
+  pin: (id: string, pinned: boolean) => Promise<void>
   saveFields: (id: string, fields: Record<string, FieldSetting>, patch?: Partial<Phone>) => Promise<void>
   assign: (ids: string[], patch: { proxyId?: string; groupId?: string; gapps?: boolean; adb?: boolean }) => Promise<void>
   addPhone: (phone: Phone) => Promise<Phone | undefined>
@@ -209,6 +211,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         if (!live) { setPhones((list) => list.map((p) => (ids.includes(p.id) ? { ...p, status: 'running' } : p))); return }
         setPhones((list) => list.map((p) => (ids.includes(p.id) ? { ...p, status: 'starting' } : p)))
         await each(ids, '恢复', (id) => api.resume(id), true)
+      },
+      hibernate: async (ids) => {
+        if (!live) { setPhones((list) => list.map((p) => (ids.includes(p.id) ? { ...p, status: 'hibernated', standbyMode: 'cold' } : p))); return }
+        setPhones((list) => list.map((p) => (ids.includes(p.id) ? { ...p, status: 'hibernated', standbyMode: 'cold' } : p)))
+        await each(ids, '休眠', (id) => api.hibernate(id))
+      },
+      pin: async (id, pinned) => {
+        if (!live) { setPhones((list) => list.map((p) => (p.id === id ? { ...p, pinned } : p))); return }
+        setPhones((list) => list.map((p) => (p.id === id ? { ...p, pinned } : p)))
+        await each([id], pinned ? '锁定' : '解锁', (one) => api.pin(one, pinned))
       },
       saveFields: async (id, fields, patch) => {
         if (!live) { setPhones((list) => list.map((p) => (p.id === id ? { ...p, ...patch, fields } : p))); return }

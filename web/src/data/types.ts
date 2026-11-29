@@ -69,7 +69,7 @@ export interface DeviceModel {
   codecs?: { name: string; canonical: string; type: string; encoder: boolean }[]
 }
 
-export type PhoneStatus = 'running' | 'stopped' | 'starting' | 'error' | 'suspended'
+export type PhoneStatus = 'running' | 'stopped' | 'starting' | 'error' | 'suspended' | 'hibernated'
 
 /** 一个字段在某台设备上的取值：用什么模式、手动值是什么。 */
 export interface FieldSetting { mode: FieldMode; value?: unknown; locked?: boolean }
@@ -92,6 +92,10 @@ export interface Phone {
   adb?: boolean
   createdAt: string
   lastActiveAt?: string
+  /** 不用时放哪个池：'warm'/空=待机(秒开,占内存)，'cold'=休眠(存固态,约45秒开,0占用)。 */
+  standbyMode?: 'warm' | 'cold'
+  /** 锁定在待机池：内存满自动下沉时绝不动它。 */
+  pinned?: boolean
   fields: Record<string, FieldSetting>
   /** 管家程序返回：开机后设置（时区、语言）的结果。 */
   settings?: { state: 'pending' | 'applied' | 'failed'; applied?: string[]; error?: string }

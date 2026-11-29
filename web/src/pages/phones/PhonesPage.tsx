@@ -1,4 +1,4 @@
-import { AppstoreAddOutlined, AppstoreOutlined, CaretRightOutlined, DeleteOutlined, DownOutlined, EditOutlined, PauseOutlined, PlusOutlined, PoweroffOutlined, ReloadOutlined, SearchOutlined, TeamOutlined, UnorderedListOutlined, UploadOutlined } from '@ant-design/icons'
+import { AppstoreAddOutlined, AppstoreOutlined, CaretRightOutlined, DeleteOutlined, DownOutlined, EditOutlined, LockOutlined, PauseOutlined, PlusOutlined, PoweroffOutlined, ReloadOutlined, SearchOutlined, TeamOutlined, UnlockOutlined, UnorderedListOutlined, UploadOutlined } from '@ant-design/icons'
 import { Alert, App, Button, Card, Checkbox, Dropdown, Empty, Input, Modal, Segmented, Select, Slider, Space, Table, Tag, Tooltip } from 'antd'
 import { useMemo, useRef, useState } from 'react'
 import { batchUpload, type BatchResult } from '@/data/api'
@@ -44,9 +44,9 @@ export function PhonesPage() {
   // 点卡片画面：关机的只开机（卡片状态变「开机中」即可，不自动弹窗口，2026-11-28 用户要求——
   // 想看画面等开好后再点一下卡片）；开着的点一下放大（打开大屏）。
   const clickScreen = (p: Phone) => {
-    if (p.status === 'stopped' || p.status === 'error') {
+    if (p.status === 'stopped' || p.status === 'error' || p.status === 'hibernated') {
       if (blocksStart(ws.issuesOf(p))) { message.warning('这台有错误没解决，禁止开机：点「编辑」看「检查」'); return }
-      start([p.id])
+      start([p.id]) // 休眠的点一下冷开（约45秒，造假成一直在线）
     } else if (p.status === 'suspended') {
       void ws.resume([p.id]) // 待机中点一下画面就恢复
     } else view_(p)
@@ -134,7 +134,7 @@ export function PhonesPage() {
           <b className="pp-card-name">{p.name}</b>
           <StatusDot status={p.status} />
         </div>
-        <Tooltip title={p.status === 'running' ? '点击放大' : p.status === 'suspended' ? '点击恢复' : p.status === 'stopped' || p.status === 'error' ? '点击开机' : ''}>
+        <Tooltip title={p.status === 'running' ? '点击放大' : p.status === 'suspended' ? '点击恢复' : p.status === 'hibernated' ? '点击开机（约45秒，看着一直在线）' : p.status === 'stopped' || p.status === 'error' ? '点击开机' : ''}>
           <div className="pp-card-screen" onClick={() => clickScreen(p)} role="button" tabIndex={0}>
             <PhoneScreen id={p.id} status={p.status} name={p.name} seed={p.name.length + p.id.charCodeAt(5)} startHint startBlocked={blocksStart(issues)} />
           </div>
@@ -148,7 +148,10 @@ export function PhonesPage() {
         <div className="pp-card-actions">
           {p.status === 'running' && <Tooltip title="冻住并让出内存，秒恢复、不重启（可去开别的台）"><Button size="small" icon={<PauseOutlined />} onClick={() => ws.suspend([p.id])}>待机</Button></Tooltip>}
           {p.status === 'suspended' && <Button size="small" type="primary" icon={<CaretRightOutlined />} onClick={() => ws.resume([p.id])}>恢复</Button>}
+          {(p.status === 'running' || p.status === 'suspended') && <Tooltip title="停掉存固态（0内存/binder），约45秒冷开、但看着一直在线。适合备着不常用的"><Button size="small" onClick={() => ws.hibernate([p.id])}>休眠</Button></Tooltip>}
+          {p.status === 'hibernated' && <Button size="small" type="primary" icon={<CaretRightOutlined />} onClick={() => start([p.id])}>开机</Button>}
           {(p.status === 'running' || p.status === 'starting' || p.status === 'suspended') && <Button size="small" onClick={() => ws.setStatus([p.id], 'stopped')}>关机</Button>}
+          {(p.status === 'running' || p.status === 'suspended') && <Tooltip title={p.pinned ? '已锁定待机：内存满自动下沉绝不动它。点击解锁' : '锁定在待机：内存满自动下沉时绝不把它转休眠'}><Button size="small" type={p.pinned ? 'primary' : 'default'} icon={p.pinned ? <LockOutlined /> : <UnlockOutlined />} onClick={() => ws.pin(p.id, !p.pinned)} /></Tooltip>}
           <Button size="small" icon={<EditOutlined />} onClick={() => edit(p)}>编辑</Button>
         </div>
       </Card>

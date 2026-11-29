@@ -119,6 +119,13 @@ export const api = {
   suspend: (id: string) => call('POST', `/phones/${id}/suspend`),
   /** 从待机恢复运行。 */
   resume: (id: string) => call('POST', `/phones/${id}/resume`),
+  /** 休眠：停掉容器（0 内存/binder、存固态），约 45 秒冷开，但造假成「一直在线」。 */
+  hibernate: (id: string) => call('POST', `/phones/${id}/hibernate`),
+  /** 锁定/解锁（锁定的待机台自动下沉绝不碰）。 */
+  pin: (id: string, pinned: boolean) => call('POST', `/phones/${id}/pin`, { pinned }),
+  /** 内存满自动把闲的待机台下沉休眠（防憋爆）的全局开关。 */
+  getAutoSink: () => call<{ on: boolean }>('GET', '/auto-sink'),
+  setAutoSink: (on: boolean) => call('POST', '/auto-sink', { on }),
   reset: (id: string, androidVersion?: number) => call('POST', `/phones/${id}/reset`, { renew: false, androidVersion: androidVersion ?? 0 }),
   renew: (id: string) => call('POST', `/phones/${id}/renew`),
   input: (id: string, req: InputRequest) => call<{ ok: boolean; landscape?: boolean; wantLandscape?: boolean }>('POST', `/phones/${id}/input`, req),

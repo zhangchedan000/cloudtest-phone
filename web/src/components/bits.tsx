@@ -6,7 +6,8 @@ const STATUS: Record<PhoneStatus, { text: string; color: string }> = {
   running: { text: '运行中', color: 'var(--fb-success-dot)' },
   stopped: { text: '已关机', color: 'var(--fb-idle)' },
   starting: { text: '开机中', color: 'var(--fb-attention)' },
-  suspended: { text: '待机中', color: '#8b5cf6' },
+  suspended: { text: '待机·秒开', color: '#8b5cf6' },
+  hibernated: { text: '休眠·约45秒', color: '#2563eb' },
   error: { text: '异常', color: 'var(--fb-danger)' }
 }
 
