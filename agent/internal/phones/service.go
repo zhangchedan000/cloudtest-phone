@@ -82,9 +82,20 @@ type Config struct {
 
 const DirectDevProxyID = "direct-dev"
 
-// binderSlots 多开 binder 槽位数：没有 binderfs 的板子（如魔云腾 Q1）有 36 个静态 binder 设备，
-// 每台手机占一组 3 个（binder/hwbinder/vndbinder），所以最多 12 台同时跑（上板流程 阶段3）。
-const binderSlots = 12
+// binderSlotCount 多开 binder 槽位数 = 宿主机现有 /dev/binderN 设备数 ÷ 3（每台手机占一组 3 个：
+// binder/hwbinder/vndbinder）。魔云腾 Q1 内核写死 36 个 = 12 台；加载 pp_binder.ko 多建 binder 设备后
+// （host/kmod/pp_binder，突破 36 个的限制，踩坑 #178）这里自动跟着变多，不用改管家。读不到就按 12 兜底。
+func binderSlotCount() int {
+	m, err := filepath.Glob("/dev/binder[0-9]*")
+	if err != nil || len(m) < 3 {
+		return 12
+	}
+	n := len(m) / 3
+	if n > 256 {
+		n = 256
+	}
+	return n
+}
 
 // assignBinderSlot 给要开机的手机分一组没人用的 binder 设备，返回槽位号和要加进容器的 docker bind
 // （把宿主 /dev/binderN 直接绑进容器的 /dev/binder、/dev/hwbinder、/dev/vndbinder）。
@@ -112,7 +123,7 @@ func (s *Service) assignBinderSlot(ctx context.Context, st store.State, id strin
 		}
 	}
 	slot := -1
-	for k := 0; k < binderSlots; k++ {
+	for k := 0; k < binderSlotCount(); k++ {
 		if !used[k] {
 			slot = k
 			break
@@ -227,7 +238,7 @@ func (s *Service) reserveStart(ctx context.Context, st store.State, id string, m
 	}
 	slot, binds := s.assignBinderSlot(ctx, st, id, pendingSlots...)
 	if slot < 0 {
-		return 0, nil, nil, fmt.Errorf("%w：binder 槽位满了（最多 %d 台同时开机/待机）。先把一台转休眠或关掉再开", ErrBlocked, binderSlots)
+		return 0, nil, nil, fmt.Errorf("%w：binder 槽位满了（最多 %d 台同时开机/待机）。先把一台转休眠或关掉再开", ErrBlocked, binderSlotCount())
 	}
 	// 正在开机的（容器可能已经在跑了）按 pendingMem 算一次，checkMemoryBudget 里不能再按「运行中」算第二次：
 	// 以前几台一起开机时重复计算，8 台刚好装得下却把最后一台拦下（2026-11-23 多开实测）
