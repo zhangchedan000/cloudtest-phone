@@ -159,7 +159,7 @@ int main(void)
 		};
 		for (unsigned i = 0; i < sizeof(up) / sizeof(up[0]); i++) {
 			char out[64];
-			int n = pp_rewrite_uptime(up[i].in, (int)strlen(up[i].in), out, sizeof(out), up[i].ncpu, 0);
+			int n = pp_rewrite_uptime(up[i].in, (int)strlen(up[i].in), out, sizeof(out), up[i].ncpu, 0, -1);
 			const char *got = n < 0 ? up[i].in : (n == 0 ? "" : (out[n] = 0, out));
 			if (strcmp(got, up[i].want) != 0) {
 				fails++;
@@ -243,7 +243,7 @@ int main(void)
 			/* uptime 的空闲 = 各核 idle 之和 */
 			{
 				char uo[64];
-				int un = pp_rewrite_uptime("700.00 99999.00\n", 16, uo, sizeof(uo), 4, 0x9e3779b1u);
+				int un = pp_rewrite_uptime("700.00 99999.00\n", 16, uo, sizeof(uo), 4, 0x9e3779b1u, -1);
 				unsigned long long tot = 0;
 				struct pp_cpuv v;
 				char want[64];

@@ -441,7 +441,12 @@ static void pp_core(unsigned long long T, unsigned int seed, int k, struct pp_cp
 	v->usr = T > v->idle + v->sys ? T - v->idle - v->sys : 0;
 }
 
-static int pp_rewrite_uptime(const char *in, int len, char *out, int max, int ncpu, unsigned int seed)
+/*
+ * up_sec：按「读的进程所在时间命名空间」算出的开机时长（秒，= pp_up_sec()，和 elapsedRealtime/clock_gettime 一致）。
+ * >=0 就用它当第一个数（魔云腾 Q1 内核的 uptime_proc_show 没给 /proc/uptime 应用时间命名空间偏移，写的是宿主机值，
+ * 和 App 走系统调用读到的对不上 = 破绽，踩坑 #178）；保留宿主机那两位小数的抖动（偏移是整秒）。<0 = 保持输入里的值（单测用）。
+ */
+static int pp_rewrite_uptime(const char *in, int len, char *out, int max, int ncpu, unsigned int seed, long long up_sec)
 {
 	struct pp_tok t[4];
 	struct pp_out o = { out, 0, max, 0 };
@@ -453,6 +458,8 @@ static int pp_rewrite_uptime(const char *in, int len, char *out, int max, int nc
 		return -1;
 	if (pp_parse_cs(t[0], &up_cs))
 		return -1;
+	if (up_sec >= 0)
+		up_cs = (unsigned long long)up_sec * 100ULL + up_cs % 100ULL;
 	if (!seed) {
 		idle_cs = up_cs * (unsigned long long)ncpu * 98ULL / 100ULL;
 	} else { /* 和 /proc/stat 的 idle 一致：各核 idle 之和（厘秒 = tick） */
@@ -464,7 +471,8 @@ static int pp_rewrite_uptime(const char *in, int len, char *out, int max, int nc
 			idle_cs += v.idle;
 		}
 	}
-	pp_putt(&o, t[0]);
+	bn = pp_fmt_cs(up_cs, buf);
+	pp_put(&o, buf, bn);
 	pp_puts(&o, " ");
 	bn = pp_fmt_cs(idle_cs, buf);
 	pp_put(&o, buf, bn);
