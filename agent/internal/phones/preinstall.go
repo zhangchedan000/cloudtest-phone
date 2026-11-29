@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -13,27 +14,75 @@ import (
 // 预装应用：把 APK 放进 DataDir/preinstall/（阿什本：/opt/prism-phone/data/preinstall/），
 // 每台手机开机后自动装上（新建、一键重置、刷机之后的第一次开机都会装）。
 //
-// 装过的记在手机里的 /data/local/pp-preinstalled（一行一个「文件名 大小」）：
+// 目录里可以放两种东西：
+//   - 直接放的 .apk 文件 = 单包应用（如 Aurora 商店），pm install 装；
+//   - 子目录（里头放 base.apk + split_*.apk）= 分包应用（如 Chrome，谷歌现在都是分包），
+//     整组用安装会话（install-create/write/commit）一起装——单个 pm install 装不了分包。
+//
+// 装过的记在手机里的 /data/local/pp-preinstalled（一行一个「名字 大小」）：
 //   - 重置 / 刷机会清空 /data，记录跟着没了，所以会重新装；
 //   - 用户自己在手机里卸载了，不会被装回来；
-//   - 目录里换了新版本的 APK（文件名或大小变了），下次开机会装新版本（覆盖升级）。
+//   - 目录里换了新版本（文件名或大小变了），下次开机会装新版本（覆盖升级）。
 // 2026-11-15 用户要求：每台都预装 Chrome（纯净版安卓没有浏览器，手机里没法自己下载 APK）。
+// 2026-11-30 Chrome 从 Play 下来是分包，加了分包安装支持（踩坑 #178 续⑥）。
 
 const preinstallMarker = "/data/local/pp-preinstalled"
 
 func (s *Service) preinstallDir() string { return filepath.Join(s.cfg.DataDir, "preinstall") }
 
-// preinstallAPKs 目录里要预装的 APK（按文件名排序），每个带「文件名 大小」的记录键。
-func (s *Service) preinstallAPKs() ([]string, map[string]string, error) {
+// preinstallItem 一个要预装的东西：单个 apk，或一组分包（base + split_*）。
+type preinstallItem struct {
+	name  string   // 记录名（文件名或子目录名）
+	key   string   // 记录键「名字 总大小」，变了就重装（覆盖升级）
+	files []string // apk 绝对路径；1 个 = 单包，多个 = 分包
+}
+
+// preinstallItems 预装目录里要装的东西（按名字排序）。
+func (s *Service) preinstallItems() ([]preinstallItem, error) {
 	entries, err := os.ReadDir(s.preinstallDir())
 	if os.IsNotExist(err) {
-		return nil, nil, nil
+		return nil, nil
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	var files []string
-	keys := map[string]string{}
+	var items []preinstallItem
+	for _, e := range entries {
+		if e.Type().IsRegular() && strings.EqualFold(filepath.Ext(e.Name()), ".apk") {
+			info, err := e.Info()
+			if err != nil {
+				continue
+			}
+			items = append(items, preinstallItem{
+				name:  e.Name(),
+				key:   fmt.Sprintf("%s %d", e.Name(), info.Size()),
+				files: []string{filepath.Join(s.preinstallDir(), e.Name())},
+			})
+			continue
+		}
+		if e.IsDir() {
+			apks, size, err := apksInDir(filepath.Join(s.preinstallDir(), e.Name()))
+			if err != nil || len(apks) == 0 {
+				continue
+			}
+			items = append(items, preinstallItem{
+				name:  e.Name(),
+				key:   fmt.Sprintf("%s %d", e.Name(), size),
+				files: apks,
+			})
+		}
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].name < items[j].name })
+	return items, nil
+}
+
+// apksInDir 列出目录里的 apk（base.apk 排最前，其余按名字），并返回总字节数。
+func apksInDir(dir string) (files []string, size int64, err error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, 0, err
+	}
+	var names []string
 	for _, e := range entries {
 		if !e.Type().IsRegular() || !strings.EqualFold(filepath.Ext(e.Name()), ".apk") {
 			continue
@@ -42,20 +91,28 @@ func (s *Service) preinstallAPKs() ([]string, map[string]string, error) {
 		if err != nil {
 			continue
 		}
-		files = append(files, e.Name())
-		keys[e.Name()] = fmt.Sprintf("%s %d", e.Name(), info.Size())
+		names = append(names, e.Name())
+		size += info.Size()
 	}
-	sort.Strings(files)
-	return files, keys, nil
+	sort.Slice(names, func(i, j int) bool {
+		if bi, bj := names[i] == "base.apk", names[j] == "base.apk"; bi != bj {
+			return bi // base.apk 最前
+		}
+		return names[i] < names[j]
+	})
+	for _, n := range names {
+		files = append(files, filepath.Join(dir, n))
+	}
+	return files, size, nil
 }
 
-// preinstall 在已开机的手机上装还没装过的预装 APK。返回装上的文件名和问题（问题不影响开机）。
+// preinstall 在已开机的手机上装还没装过的预装应用。返回装上的名字和问题（问题不影响开机）。
 func (s *Service) preinstall(ctx context.Context, id string) (installed, problems []string) {
-	files, keys, err := s.preinstallAPKs()
+	items, err := s.preinstallItems()
 	if err != nil {
 		return nil, []string{"读预装目录失败：" + err.Error()}
 	}
-	if len(files) == 0 {
+	if len(items) == 0 {
 		return nil, nil
 	}
 	name := containerName(id)
@@ -68,30 +125,96 @@ func (s *Service) preinstall(ctx context.Context, id string) (installed, problem
 	for _, line := range strings.Split(done, "\n") {
 		have[strings.TrimSpace(line)] = true
 	}
-	const remote = "/data/local/tmp/pp-preinstall.apk"
-	for _, f := range files {
-		key := keys[f]
-		if have[key] {
+	for _, it := range items {
+		if have[it.key] {
 			continue
 		}
-		local := filepath.Join(s.preinstallDir(), f)
-		if out, err := s.run.Run(ctx, "docker", "cp", local, name+":"+remote); err != nil {
-			problems = append(problems, fmt.Sprintf("预装 %s：传进手机失败 %v %s", f, err, strings.TrimSpace(out)))
+		var perr error
+		if len(it.files) == 1 {
+			perr = s.preinstallOne(ctx, name, it.files[0])
+		} else {
+			perr = s.preinstallSplit(ctx, name, it.files)
+		}
+		if perr != nil {
+			problems = append(problems, fmt.Sprintf("预装 %s 失败：%v", it.name, perr))
 			continue
 		}
-		out, err := s.run.Run(ctx, "docker", "exec", name, "pm", "install", "-r", remote)
-		_, _ = s.run.Run(ctx, "docker", "exec", name, "rm", "-f", remote)
-		if err != nil || !strings.Contains(out, "Success") {
-			problems = append(problems, fmt.Sprintf("预装 %s 失败：%s", f, strings.TrimSpace(out+" "+errText(err))))
-			continue
-		}
-		_, _ = s.run.Run(ctx, "docker", "exec", name, "sh", "-c", "echo "+shellQuote(key)+" >> "+preinstallMarker)
-		installed = append(installed, f)
+		_, _ = s.run.Run(ctx, "docker", "exec", name, "sh", "-c", "echo "+shellQuote(it.key)+" >> "+preinstallMarker)
+		installed = append(installed, it.name)
 	}
 	if len(installed) > 0 && strings.TrimSpace(done) == "" {
 		s.relayoutLauncher(ctx, name)
 	}
 	return installed, problems
+}
+
+// preinstallOne 装单个 apk。
+func (s *Service) preinstallOne(ctx context.Context, name, local string) error {
+	const remote = "/data/local/tmp/pp-preinstall.apk"
+	if out, err := s.run.Run(ctx, "docker", "cp", local, name+":"+remote); err != nil {
+		return fmt.Errorf("传进手机失败：%v %s", err, strings.TrimSpace(out))
+	}
+	out, err := s.run.Run(ctx, "docker", "exec", name, "pm", "install", "-r", remote)
+	_, _ = s.run.Run(ctx, "docker", "exec", name, "rm", "-f", remote)
+	if err != nil || !strings.Contains(out, "Success") {
+		return fmt.Errorf("%s", strings.TrimSpace(out+" "+errText(err)))
+	}
+	return nil
+}
+
+// preinstallSplit 装一组分包（base + split_*）：install-create → 每个 install-write → install-commit。
+// 分包名从文件名推：base.apk→base；split_<名>.apk→<名>。单个 pm install 装不了分包，必须走安装会话。
+func (s *Service) preinstallSplit(ctx context.Context, name string, locals []string) error {
+	var remotes []string
+	defer func() {
+		for _, r := range remotes {
+			_, _ = s.run.Run(ctx, "docker", "exec", name, "rm", "-f", r)
+		}
+	}()
+	out, err := s.run.Run(ctx, "docker", "exec", name, "cmd", "package", "install-create", "-r", "-d")
+	if err != nil {
+		return fmt.Errorf("建安装会话失败：%v %s", err, strings.TrimSpace(out))
+	}
+	sess := sessionID(out)
+	if sess == "" {
+		return fmt.Errorf("拿不到安装会话号：%s", strings.TrimSpace(out))
+	}
+	for i, local := range locals {
+		remote := fmt.Sprintf("/data/local/tmp/pp-split-%d.apk", i)
+		if o, e := s.run.Run(ctx, "docker", "cp", local, name+":"+remote); e != nil {
+			return fmt.Errorf("传 %s 失败：%v %s", filepath.Base(local), e, strings.TrimSpace(o))
+		}
+		remotes = append(remotes, remote)
+		sp := splitName(filepath.Base(local))
+		o, e := s.run.Run(ctx, "docker", "exec", name, "cmd", "package", "install-write", sess, sp, remote)
+		if e != nil || !strings.Contains(o, "Success") {
+			return fmt.Errorf("写分包 %s 失败：%s", sp, strings.TrimSpace(o+" "+errText(e)))
+		}
+	}
+	out, err = s.run.Run(ctx, "docker", "exec", name, "cmd", "package", "install-commit", sess)
+	if err != nil || !strings.Contains(out, "Success") {
+		return fmt.Errorf("提交安装失败：%s", strings.TrimSpace(out+" "+errText(err)))
+	}
+	return nil
+}
+
+// sessRe 从 "Success: created install session [123456]" 里取会话号。
+var sessRe = regexp.MustCompile(`\[(\d+)\]`)
+
+func sessionID(out string) string {
+	if m := sessRe.FindStringSubmatch(out); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+// splitName base.apk→base；split_<名>.apk→<名>；其它按去扩展名的文件名。
+func splitName(file string) string {
+	base := strings.TrimSuffix(file, filepath.Ext(file))
+	if strings.HasPrefix(base, "split_") {
+		return base[len("split_"):]
+	}
+	return base
 }
 
 // relayoutLauncher 让安卓自带桌面重新按默认布局摆一次图标。

@@ -26,7 +26,19 @@ func (r *markerRunner) Run(ctx context.Context, name string, args ...string) (st
 		}
 		return r.marker, nil
 	}
-	if len(args) >= 4 && args[2] == "cmd" && args[3] == "package" {
+	if len(args) >= 5 && args[2] == "cmd" && args[3] == "package" {
+		switch args[4] {
+		case "install-create":
+			return "Success: created install session [77]", nil
+		case "install-write":
+			return "Success: streamed bytes", nil
+		case "install-commit":
+			r.installs++
+			if r.fail {
+				return "Failure [INSTALL_FAILED_INVALID_APK]", nil
+			}
+			return "Success", nil
+		}
 		return "priority=0 preferredOrder=0\ncom.android.launcher3/.uioverrides.QuickstepLauncher", nil
 	}
 	if len(args) >= 4 && args[2] == "pm" && args[3] == "clear" {
@@ -92,5 +104,42 @@ func TestPreinstall(t *testing.T) {
 	inst, probs = svc.preinstall(ctx, "a")
 	if len(inst) != 0 || len(probs) != 2 || r.marker != "" {
 		t.Fatalf("失败应报问题且不记录：%v %v %q", inst, probs, r.marker)
+	}
+}
+
+// TestPreinstallSplit 分包应用（子目录放 base.apk + split_*）走安装会话装成一个应用。
+func TestPreinstallSplit(t *testing.T) {
+	svc, _, _ := newTestService(t, true, "software")
+	ctx := context.Background()
+	r := &markerRunner{}
+	svc.run = r
+
+	dir := filepath.Join(svc.preinstallDir(), "chrome")
+	_ = os.MkdirAll(dir, 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "base.apk"), []byte("base"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "split_config.en.apk"), []byte("en"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "split_chrome.apk"), []byte("chrome-feature"), 0o644)
+
+	inst, probs := svc.preinstall(ctx, "a")
+	if len(inst) != 1 || inst[0] != "chrome" || len(probs) != 0 {
+		t.Fatalf("分包应作为一个「chrome」装上：%v %v", inst, probs)
+	}
+	if r.installs != 1 {
+		t.Fatalf("分包一次提交算一次安装（install-commit %d 次）", r.installs)
+	}
+	// 第二次开机：装过了，不再装
+	if inst, _ := svc.preinstall(ctx, "a"); len(inst) != 0 {
+		t.Fatalf("装过的分包不应再装：%v", inst)
+	}
+	// 换新版本（加个文件、总大小变了）：覆盖升级
+	_ = os.WriteFile(filepath.Join(dir, "split_config.xxhdpi.apk"), []byte("dpi"), 0o644)
+	if inst, _ := svc.preinstall(ctx, "a"); len(inst) != 1 || inst[0] != "chrome" {
+		t.Fatalf("分包换版本应覆盖升级：%v", inst)
+	}
+	// 提交失败：报问题，不记录（下次开机再试）
+	r.marker, r.fail = "", true
+	inst, probs = svc.preinstall(ctx, "a")
+	if len(inst) != 0 || len(probs) != 1 || r.marker != "" {
+		t.Fatalf("分包提交失败应报问题且不记录：%v %v %q", inst, probs, r.marker)
 	}
 }
