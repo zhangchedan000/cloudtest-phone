@@ -66,12 +66,16 @@ func (b *bootTracker) mark(id, startedAt string) {
 	b.booted[id] = startedAt
 }
 
-// readyProbe 在容器里问：开机完成没有、input 服务在不在。
-const readyProbe = "getprop sys.boot_completed; service check input"
+// readyProbe 在容器里问：开机完成没有。
+// 只认 getprop sys.boot_completed（读属性，不走 binder，exec 上下文里可靠）。
+// 踩坑 #185：原来还要求 `service check input` 返回 found，但这些镜像的 exec 上下文里
+// servicemanager 连不通，所有 service check 都返回 not found（手机其实完全正常），
+// 导致管家一重启、内存里的「已开机」缓存清空后重新探针就永远过不了、手机卡在「开机中」。
+// 语言切换那段框架会重启、input 短暂不在的窗口，已由 State() 里「设置 pending → starting」盖住。
+const readyProbe = "getprop sys.boot_completed"
 
 func readyOutput(out string) bool {
-	lines := strings.Split(strings.TrimSpace(out), "\n")
-	return len(lines) >= 2 && strings.TrimSpace(lines[0]) == "1" && strings.HasSuffix(strings.TrimSpace(lines[len(lines)-1]), ": found")
+	return strings.TrimSpace(out) == "1"
 }
 
 // State 设备的真实状态：stopped（容器没在跑）/ starting（容器在跑，安卓还没开机完成，
