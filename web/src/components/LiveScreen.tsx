@@ -1,5 +1,5 @@
 import { LoadingOutlined } from '@ant-design/icons'
-import { useEffect, useRef, useState, type PointerEvent } from 'react'
+import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react'
 import { apiUrl, authHeaders, screenshot } from '@/data/api'
 import { useWorkspace } from '@/data/store'
 import { playStream, videoSupported } from './h264'
@@ -183,15 +183,26 @@ export function LiveScreen({ id, size }: { id: string; size: 'thumb' | 'large' }
   }, [size, device, id])
 
   const interactive = size === 'large'
-  // 点一下 = 点击（走手机里的真触摸屏，像真手指）；按住拖动 = 滑动（管家用安卓 input swipe 做，
+  // 左键：点一下 = 点击（走手机里的真触摸屏，像真手指）；按住拖动 = 滑动（管家用安卓 input swipe 做，
   // 桌面上也能正常翻页/开抽屉、不会被误判成长按弹菜单，踩坑 #181）。松手时一次性发出。
+  // 右键：在手机上「长按」（开长按菜单、App 图标快捷方式、选中文字等），见 onContextMenu。
   const pointer = interactive ? {
-    // 按下就「捕获」这根指针：之后即使拖出画面外，移动和松手也还归这里，拖动跟手不丢
+    // 按下就「捕获」这根指针：之后即使拖出画面外，移动和松手也还归这里，拖动跟手不丢。只管左键，右键交给 onContextMenu
     onPointerDown: (event: PointerEvent<HTMLElement>) => {
+      if (event.button !== 0) return // 只处理左键；右/中键不当点击/滑动
       const p = toDevice(event.currentTarget, event.clientX, event.clientY)
       if (!p) return
       down.current = { x: p.x, y: p.y, landscape: p.landscape, at: Date.now(), moveAt: 0 }
       try { event.currentTarget.setPointerCapture(event.pointerId) } catch { /* 忽略 */ }
+    },
+    // 右键 = 长按：按住 0.6 秒（安卓 input swipe 同一点），用来开长按菜单 / 图标快捷方式 / 选中文字。
+    // 同时挡掉浏览器自己的右键菜单（不然会挡在手机画面上）。
+    onContextMenu: (event: MouseEvent<HTMLElement>) => {
+      event.preventDefault()
+      const p = toDevice(event.currentTarget, event.clientX, event.clientY)
+      if (!p) return
+      void ws.input(id, { kind: 'swipe', x: p.x, y: p.y, x2: p.x, y2: p.y, durationMs: 600, landscape: p.landscape })
+        .then(() => setTick((t) => t + 1))
     },
     // 记录「真正开始拖」的时刻（按住不动那段不算进滑动时长，否则会变成超慢拖拽）
     onPointerMove: (event: PointerEvent<HTMLElement>) => {
