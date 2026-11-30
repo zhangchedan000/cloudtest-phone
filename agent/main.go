@@ -290,6 +290,8 @@ func main() {
 		_, err := apiServer.RunProxyCheck(ctx, id)
 		return err
 	})
+	// 代理状态自动保鲜：失效的 20 分钟重试一次（看恢复没）、能用的 6 小时刷一次，限量限并发（api.RunProxyRecheck）
+	go apiServer.RunProxyRecheck(context.Background(), 3*time.Minute)
 	// 管家重启时正在开机的手机：开机后设置 / 伪造文件会被中断，这里补做（踩坑 #45）
 	go svc.WatchReboots(context.Background())
 	if n := svc.ResumeRunning(context.Background()); n > 0 {

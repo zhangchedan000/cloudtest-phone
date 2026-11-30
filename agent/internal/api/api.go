@@ -847,6 +847,62 @@ func (s *Server) RunProxyCheck(ctx context.Context, id string) (store.ProxyCheck
 	return res, err
 }
 
+// RunProxyRecheck 后台自动重测代理，保持状态新鲜（2026-11-30 用户要求）：
+// 失效 / 没测过的盯得勤（failAge，20 分钟），看它恢复没；能用的隔久刷一次（okAge，6 小时）。
+// 每 tick 只挑「到点该测的」测一小批（限数量 + 限并发），避免一次把上百个全测一遍压爆 mihomo。
+func (s *Server) RunProxyRecheck(ctx context.Context, tick time.Duration) {
+	const (
+		okAge   = 6 * time.Hour    // 可用的：隔这么久刷一次（出口 IP 可能变）
+		failAge = 20 * time.Minute // 失效 / 没测过的：隔这么久重试一次（看恢复没）
+		batch   = 10               // 每 tick 最多测几个
+		conc    = 4                // 并发几个（走 mihomo，别太猛）
+	)
+	t := time.NewTicker(tick)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		now := time.Now()
+		var due []string
+		for _, p := range s.store.Snapshot().Proxies {
+			if p.ID == "" || p.ID == "direct-dev" {
+				continue // 直连不用测
+			}
+			age := okAge
+			if p.Check == nil || !p.Check.OK {
+				age = failAge
+			}
+			var last time.Time
+			if p.Check != nil {
+				last = p.Check.CheckedAt
+			}
+			if now.Sub(last) >= age {
+				due = append(due, p.ID)
+				if len(due) >= batch {
+					break
+				}
+			}
+		}
+		sem := make(chan struct{}, conc)
+		var wg sync.WaitGroup
+		for _, id := range due {
+			wg.Add(1)
+			sem <- struct{}{}
+			go func(id string) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				defer cancel()
+				_, _ = s.RunProxyCheck(cctx, id)
+			}(id)
+		}
+		wg.Wait()
+	}
+}
+
 // protocolFromAddress 地址带了协议头（socks5:// http:// vless:// …）就以它为准，免得选的协议和地址对不上。
 func protocolFromAddress(px *store.Proxy) {
 	if i := strings.Index(px.Address, "://"); i > 0 {
