@@ -48,9 +48,14 @@ func (s *Service) driftBattery(ctx context.Context, id string) {
 	cur := s.batt.get(id)
 	if cur == nil {
 		// 没有内存状态：要么这台没电池字段，要么 agent 刚重启丢了状态。
-		// 后者要自愈——按档案（或存盘）重新播种并应用一次，下一轮再漂移（agent 重启不会重跑开机设置）。
+		// 后者要自愈——按档案（或存盘）重新播种并应用一次。applyBattery 会接着上次的相位
+		// （掉到阈值的会在这里就翻成「充电」），顺手存一次盘，这样重启后一个周期内就能看出回血，
+		// 不用等到下一轮才写盘（agent 重启不会重跑开机设置）。
 		if v := s.batteryValues(id); len(v) > 0 {
 			s.applyBattery(ctx, id, containerName(id), v)
+			if b := s.batt.get(id); b != nil {
+				s.persistBattery(id, *b)
+			}
 		}
 		return
 	}
