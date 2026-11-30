@@ -3,7 +3,7 @@ import {
   DatabaseOutlined, EyeOutlined, FolderOpenOutlined, GlobalOutlined, InfoCircleOutlined, LoadingOutlined,
   LoginOutlined, PoweroffOutlined, ReloadOutlined, SaveOutlined,
 } from '@ant-design/icons'
-import { App, Button, Radio, Switch, Tag } from 'antd'
+import { App, Button, Radio, Space, Switch, Tag } from 'antd'
 import { useEffect, useState } from 'react'
 import { api } from '@/data/api'
 import { usePersisted } from '@/data/persist'
@@ -97,8 +97,9 @@ export function SettingsPage() {
         <div className="pp-set-card-head"><InfoCircleOutlined /><span>关于</span></div>
         <Row icon={<InfoCircleOutlined />} title="管家版本" desc="板子上管家程序的版本"
           right={<span className="pp-mono pp-small">{ver || '…'}</span>} />
-        {client?.clientBuild && <Row icon={<AppstoreOutlined />} title="客户端版本" desc="这个桌面客户端的版本"
-          right={<span className="pp-mono pp-small">{client.clientBuild}</span>} />}
+        {inClient && <Row icon={<AppstoreOutlined />} title="客户端更新" desc="这个桌面客户端（exe）本身的版本，点「检查更新」升级客户端"
+          right={<Space><span className="pp-mono pp-small">{client?.clientBuild || '…'}</span>
+            <Button size="small" icon={<CloudDownloadOutlined />} onClick={() => { pp()?.checkUpdate?.(); message.info('正在检查客户端更新…（有新版会弹窗提示）') }}>检查更新</Button></Space>} />}
         <Row icon={<ApartmentOutlined />} title="技术栈" desc="云测机的三层结构"
           right={<span className="pp-muted pp-small">Electron 客户端 · React 管理页 · Go 管家</span>} />
         <Row icon={<CloudDownloadOutlined />} title="管家在线升级"
