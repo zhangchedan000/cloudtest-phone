@@ -63,12 +63,6 @@ func (d *Device) Do(cmd string) error {
 		return d.Tap(n[1], n[2])
 	case len(f) == 6 && f[0] == "swipe":
 		return d.Swipe(n[1], n[2], n[3], n[4], n[5])
-	case len(f) == 3 && f[0] == "down": // 实时拖动：手指按下
-		return d.Down(n[1], n[2])
-	case len(f) == 3 && f[0] == "moveto": // 实时拖动：手指挪动
-		return d.MoveTo(n[1], n[2])
-	case len(f) == 1 && f[0] == "up": // 实时拖动：手指抬起
-		return d.Up()
 	}
 	return fmt.Errorf("不认识的命令：%q", cmd)
 }

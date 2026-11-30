@@ -255,21 +255,6 @@ func (s *Service) Input(ctx context.Context, id string, req InputRequest) error 
 		}
 		return nil
 	}
-	// 实时拖动（touchdown/touchmove/touchup，画面跟手）：只能走虚拟触摸屏。没触摸屏（老镜像/没开传感器）
-	// 就报错，让管理页自动退回「松手一次性滑」（swipe）。坐标范围校验一下，别把离谱值写进触摸设备。
-	if req.Kind == "touchdown" || req.Kind == "touchmove" || req.Kind == "touchup" {
-		if !s.cfg.Sensors {
-			return fmt.Errorf("%w：这台没有触摸屏，拖动请用滑动", ErrInvalid)
-		}
-		rng := func(v int) bool { return v < 0 || v > 10000 }
-		if req.Kind != "touchup" && (rng(req.X) || rng(req.Y) || rng(req.X2) || rng(req.Y2)) {
-			return fmt.Errorf("%w：坐标超出范围", ErrInvalid)
-		}
-		if err := s.requireRunning(ctx, id, true); err != nil {
-			return err
-		}
-		return s.touchInput(ctx, id, req)
-	}
 	args, err := inputArgs(req)
 	if err != nil {
 		return err
@@ -277,8 +262,10 @@ func (s *Service) Input(ctx context.Context, id string, req InputRequest) error 
 	if err := s.requireRunning(ctx, id, true); err != nil {
 		return err
 	}
-	// 点击、滑动优先走手机里的虚拟触摸屏（像真手指，见 internal/touch）；没有触摸屏（老镜像、没开传感器）再用 input 命令
-	if (req.Kind == "tap" || req.Kind == "swipe") && s.cfg.Sensors {
+	// 点击走手机里的虚拟触摸屏（像真手指，见 internal/touch）；没有触摸屏（老镜像、没开传感器）再用 input 命令。
+	// 滑动不走虚拟触摸屏：谷歌桌面会把我们注入的滑动误判成原地长按、弹出壁纸/小组件菜单（踩坑 #181），
+	// 所以滑动统一用安卓 input swipe（injectInputEvent，桌面翻页/开抽屉都正常）。
+	if req.Kind == "tap" && s.cfg.Sensors {
 		if err := s.touchInput(ctx, id, req); err == nil {
 			return nil
 		}
