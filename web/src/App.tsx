@@ -1,4 +1,4 @@
-import { ApiOutlined, AppstoreOutlined, BulbOutlined, DesktopOutlined, MobileOutlined, ProfileOutlined, SettingOutlined } from '@ant-design/icons'
+import { ApiOutlined, AppstoreOutlined, BulbOutlined, CloseOutlined, DesktopOutlined, MobileOutlined, ProfileOutlined, SettingOutlined } from '@ant-design/icons'
 import { Input, Spin, Tooltip } from 'antd'
 import { useEffect, type ReactNode } from 'react'
 import { applyTheme, useTheme } from '@/theme'
@@ -23,15 +23,28 @@ const PAGES: { key: string; label: string; icon: ReactNode; render: () => ReactN
   { key: 'proxies', label: '代理', icon: <ApiOutlined />, render: () => <ProxiesPage /> }
 ]
 
-/** 单台手机的弹出窗口：只有这台的画面和操作按钮（没有侧边栏）。 */
+/**
+ * 单台手机的独立窗口：只有这台的画面和操作按钮（没有侧边栏）。
+ * 客户端把它开成「无边框系统窗口」（照魔云腾，能拖出客户端、拖到别的显示器），
+ * 无边框窗口没有系统标题栏，所以自带一条可拖动的标题条（-webkit-app-region: drag）+ 关闭按钮。
+ */
 function PhoneWindow({ id }: { id: string }) {
   const ws = useWorkspace()
   const phone = ws.phones.find((p) => p.id === id)
   useEffect(() => { if (phone) document.title = phone.name }, [phone?.name])
-  if (ws.mode === 'loading') return <Spin className="pp-login" />
-  if (ws.mode === 'login') return <div className="pp-login"><b>请先在主页面登录</b></div>
-  if (!phone) return <div className="pp-login"><b>找不到这台手机（可能已经删除）</b></div>
-  return <PhoneDrawer phone={phone} bare onClose={() => window.close()} />
+  const inner = ws.mode === 'loading' ? <Spin className="pp-login" />
+    : ws.mode === 'login' ? <div className="pp-login"><b>请先在主页面登录</b></div>
+      : !phone ? <div className="pp-login"><b>找不到这台手机（可能已经删除）</b></div>
+        : <PhoneDrawer phone={phone} bare onClose={() => window.close()} />
+  return (
+    <div className="pp-oswin">
+      <div className="pp-oswin-bar">
+        <span className="pp-oswin-title">{phone?.name ?? '手机'}</span>
+        <button className="pp-oswin-x" aria-label="关闭" onClick={() => window.close()}><CloseOutlined /></button>
+      </div>
+      <div className="pp-oswin-body">{inner}</div>
+    </div>
+  )
 }
 
 export function App() {

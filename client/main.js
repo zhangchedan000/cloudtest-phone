@@ -173,6 +173,41 @@ function createWindow() {
   showStartup()
 }
 
+// ---- 每台手机一个「无边框独立系统窗口」（照魔云腾：能拖出主窗口、拖到别的显示器）----
+// 无边框 = 没有系统标题栏，长得跟网页内浮窗一样干净；但它是真·系统窗口，位置不受主窗口限制。
+// 网页端那条可拖动标题条（-webkit-app-region: drag）负责搬动它。大小记在 config.phoneBounds，下次沿用。
+const phoneWindows = new Map() // id -> BrowserWindow
+function openPhoneWindow(id, title) {
+  if (!currentServer) return
+  const exist = phoneWindows.get(id)
+  if (exist && !exist.isDestroyed()) { if (exist.isMinimized()) exist.restore(); exist.show(); exist.focus(); return }
+  const cfg = loadConfig()
+  const pb = cfg.phoneBounds || {}
+  const w = new BrowserWindow({
+    width: pb.width || 388, height: pb.height || 860,
+    x: typeof pb.x === 'number' ? pb.x : undefined, y: typeof pb.y === 'number' ? pb.y : undefined,
+    minWidth: 240, minHeight: 360,
+    frame: false, backgroundColor: '#000', title: String(title || '手机'), icon: ICON,
+    autoHideMenuBar: true,
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), spellcheck: false }
+  })
+  // 窗口里再开窗口（比如「截图」开原图）：本服务器的放行，其它交给系统浏览器
+  w.webContents.setWindowOpenHandler(({ url }) => {
+    if (currentServer && url.startsWith(currentServer)) return { action: 'allow' }
+    shell.openExternal(url); return { action: 'deny' }
+  })
+  // 记住手机窗口大小/位置（所有手机窗口共用一套，下次打开照上次）
+  const save = () => { if (!w || w.isDestroyed()) return; const c = loadConfig(); c.phoneBounds = w.getBounds(); saveConfig(c) }
+  let t
+  const debounced = () => { clearTimeout(t); t = setTimeout(save, 500) }
+  w.on('resize', debounced)
+  w.on('move', debounced)
+  w.on('closed', () => phoneWindows.delete(id))
+  w.loadURL(`${currentServer}#window=${id}`)
+  phoneWindows.set(id, w)
+}
+ipcMain.on('pp-open-phone', (_e, { id, title } = {}) => { if (id) openPhoneWindow(String(id), title) })
+
 // 开机自启动（Windows / macOS）：按设置开关
 function applyAutoStart() {
   try { app.setLoginItemSettings({ openAtLogin: !!loadConfig().autoStart }) } catch { /* 忽略 */ }

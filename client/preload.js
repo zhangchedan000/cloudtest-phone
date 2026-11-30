@@ -14,5 +14,7 @@ contextBridge.exposeInMainWorld('pp', {
   getPrefs: () => ipcRenderer.invoke('pp-get-prefs'),
   setPref: (key, value) => ipcRenderer.send('pp-set-pref', key, value),
   // 检查客户端自身更新（下载新安装包、静默装、重启）
-  checkUpdate: () => ipcRenderer.send('pp-check-update')
+  checkUpdate: () => ipcRenderer.send('pp-check-update'),
+  // 把某台手机开成「无边框独立系统窗口」（照魔云腾：能拖出客户端、拖到别的显示器）。已开着就带到最前。
+  openPhone: (id, title) => ipcRenderer.send('pp-open-phone', { id, title })
 })

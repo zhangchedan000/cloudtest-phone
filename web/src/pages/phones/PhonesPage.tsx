@@ -14,7 +14,6 @@ import { GroupsModal } from './GroupsModal'
 import { NewPhoneModal } from './NewPhoneModal'
 import { FloatWindow } from './FloatWindow'
 import { PhoneDrawer } from './PhoneDrawer'
-import { openPhoneWindow } from './phoneWindow'
 
 export function PhonesPage() {
   const ws = useWorkspace()
@@ -35,20 +34,18 @@ export function PhonesPage() {
   const EMPTY_SLOTS = 8
   const [open, setOpen] = useState<Phone>()
   const [openMode, setOpenMode] = useState<'view' | 'edit'>('view')
-  // 打开方式：'float'=网页内浮窗（点一下置顶 100% 管用）；'popup'=单独浏览器窗口（能拖到别的显示器，
-  // 但被别的窗口盖住后网页没法把它抢到最前，Windows 限制，踩坑 #182）。
-  const [windowMode, setWindowMode] = usePersisted<'float' | 'popup'>('pp.phones.windowMode', 'float')
   const [floatIds, setFloatIds] = useState<string[]>([]) // 开着的浮窗（按叠放顺序，末尾=最上面）
   const raiseFloat = (id: string) => setFloatIds((ids) => (ids[ids.length - 1] === id ? ids : [...ids.filter((x) => x !== id), id]))
   const closeFloat = (id: string) => setFloatIds((ids) => ids.filter((x) => x !== id))
-  // 打开手机：浮窗（页面内，点一下置顶）或单独弹窗；非 live（只读演示）走抽屉
+  // 打开手机（踩坑 #182）：
+  //   - 桌面客户端里：开成「无边框独立系统窗口」（照魔云腾，能拖出客户端、拖到别的显示器）。
+  //   - 普通浏览器里（出不了页面）：退回网页内浮窗（点一下置顶 100% 管用）。
+  //   - 非 live（只读演示）：走抽屉。
   const view_ = (p: Phone) => {
-    if (ws.mode === 'live') {
-      if (windowMode === 'float') { raiseFloat(p.id); return } // 已开着就置顶，没开就新开
-      if (openPhoneWindow(p)) return
-      message.warning('浏览器拦住了弹出窗口：点地址栏右边的图标，选「始终允许」，之后每台手机都会单独弹出窗口')
-    }
-    setOpenMode('view'); setOpen(p)
+    if (ws.mode !== 'live') { setOpenMode('view'); setOpen(p); return }
+    const pp = (window as unknown as { pp?: { openPhone?: (id: string, title: string) => void } }).pp
+    if (pp?.openPhone) { pp.openPhone(p.id, p.name || p.id); return } // 客户端：独立系统窗口
+    raiseFloat(p.id) // 浏览器：网页内浮窗（已开着就置顶，没开就新开）
   }
   const edit = (p: Phone) => { setOpenMode('edit'); setOpen(p) }
   // 点卡片画面：关机的只开机（卡片状态变「开机中」即可，不自动弹窗口，2026-11-28 用户要求——
@@ -272,7 +269,6 @@ export function PhonesPage() {
               <Input allowClear prefix={<SearchOutlined />} placeholder="名称 / 机型" value={query} onChange={(e) => setQuery(e.target.value)} style={{ width: 180 }} />
               {view === 'cards' && <span className="pp-slot-slider"><span className="pp-muted pp-small">窗口大小</span><Slider min={170} max={360} value={slotW} onChange={setSlotW} style={{ width: 96 }} tooltip={{ open: false }} /></span>}
               {view === 'cards' && <span className="pp-slot-slider"><span className="pp-muted pp-small">投屏大小</span><Slider min={55} max={100} value={screenPct} onChange={setScreenPct} style={{ width: 96 }} tooltip={{ open: false }} /></span>}
-              {ws.mode === 'live' && <span className="pp-slot-slider"><span className="pp-muted pp-small">打开方式</span><Segmented value={windowMode} onChange={(v) => setWindowMode(v as 'float' | 'popup')} options={[{ value: 'float', label: '网页内' }, { value: 'popup', label: '单独窗口' }]} /></span>}
             </Space>
             <Space wrap>
               {selected.length > 0 && <span className="pp-muted">已选 {selected.length} 台</span>}

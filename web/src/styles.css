@@ -235,6 +235,16 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-live-quality button.on { background: rgba(255,255,255,.28); }
 .pp-live-note { position: absolute; left: 6px; right: 6px; bottom: 6px; padding: 2px 6px; border-radius: 6px; background: rgba(0,0,0,.6); color: #fff; font-size: 11px; text-align: center; }
 
+/* 无边框独立系统窗口（客户端把 #window=<id> 开成无系统边框的窗口）：自带可拖动标题条 + 关闭。
+   -webkit-app-region: drag 让整条标题栏能拖动整个系统窗口；按钮上 no-drag 才点得动（踩坑 #182）。 */
+.pp-oswin { height: 100vh; display: flex; flex-direction: column; background: #000; }
+.pp-oswin-bar { flex: none; height: 30px; display: flex; align-items: center; gap: 8px; padding: 0 6px 0 10px; background: var(--fb-surface); border-bottom: 1px solid var(--fb-line); -webkit-app-region: drag; user-select: none; }
+.pp-oswin-title { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pp-oswin-x { -webkit-app-region: no-drag; flex: none; width: 24px; height: 22px; border: none; background: transparent; color: var(--fb-text, #333); cursor: pointer; border-radius: 5px; display: flex; align-items: center; justify-content: center; }
+.pp-oswin-x:hover { background: #ff4d4f; color: #fff; }
+.pp-oswin-body { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+.pp-oswin-body .pp-window { flex: 1; min-height: 0; height: auto; } /* 用 flex 撑满，盖掉基础的 height:100vh */
+
 /* 单台手机的弹出窗口（#window=<id>）：照魔云腾——左边手机画面铺满 + 右侧功能栏，底部一条导航键，没有顶栏 */
 .pp-window { height: 100vh; display: flex; flex-direction: column; background: #000; }
 .pp-window-body { flex: 1; min-height: 0; overflow: hidden; padding: 0; display: flex; }
