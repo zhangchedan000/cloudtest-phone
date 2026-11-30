@@ -215,9 +215,10 @@ export function LiveScreen({ id, size }: { id: string; size: 'thumb' | 'large' }
       let req: InputRequest
       if (start.right) {
         // 右键：点一下=长按（同一点 input swipe 0.6s）；拖=拎起拖走（input draganddrop，起手按住够久才拎得起来）
+        // 拖拽时长放慢到 1.8s：图标明显地「飘」过去，走视频流也看得见动画（之前 1s 太快，一晃就过）
         req = moved < 24
           ? { kind: 'swipe', x: start.x, y: start.y, x2: start.x, y2: start.y, durationMs: 600, landscape: start.landscape }
-          : { kind: 'drag', x: start.x, y: start.y, x2: end.x, y2: end.y, durationMs: 1000, landscape: start.landscape }
+          : { kind: 'drag', x: start.x, y: start.y, x2: end.x, y2: end.y, durationMs: 1800, landscape: start.landscape }
       } else {
         // 左键：没划够 24px=点击，否则=滑动
         const dragMs = Math.min(600, Math.max(60, Date.now() - (start.moveAt || start.at)))
