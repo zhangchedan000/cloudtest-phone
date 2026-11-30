@@ -12,20 +12,31 @@ import (
 	"github.com/zhangchedan000/prism-phone/agent/internal/sensors"
 )
 
-// 电池漂移：真机电池一直在变，固定一个值反而是差异项。
+// 电池漂移 + 自动充放电循环：真机电池一直在变，固定一个值反而是差异项。
 // 开机时按机型档案的随机值播种（applyBattery），之后后台每隔几分钟推一下：
-// 充电的往上爬、用电的往下掉，温度小幅抖动，每台各走各的。
-// dumpsys battery set 会把电池冻在设定值，所以要靠这个循环持续更新。
+//   - 没插电（放电）：电量慢慢往下掉，掉到这台自己的「阈值」（每台不同，15~35%）就自动插上电；
+//   - 插着电（充电）：电量慢慢往上爬，爬到满（100%）就自动拔线，重新开始放电，下一轮换个阈值。
+// 这样每台手机自己循环，永远不会一直显示「没电」，又像真人白天用、晚上插着充的节奏。
+// dumpsys battery set 会把电池冻在设定值（包括插口状态），所以要靠这个循环持续更新。
+
+const batteryFile = "battery" // phones/<id>/battery：电池连续性缓存
 
 type batteryState struct {
 	Level    int    // 电量 %
 	TempDeci int    // 温度，0.1℃
-	Charging string // ac / usb / none
+	Charging string // 当前显示的插口：ac / usb / none（由循环自动切换）
+	LowAt    int    // 放电掉到这个电量就自动开始充电（每轮随机，让各台不同步）
 }
 
-// seedBattery 开机后记下这台的起始电池状态（精确用档案值，之后再漂移）。
-func (s *Service) seedBattery(id string, level, tempDeci int, charging string) {
-	s.batt.put(id, batteryState{Level: level, TempDeci: tempDeci, Charging: charging})
+// nextLowAt 下一轮「掉到多少就插电」的阈值，每台/每轮随机，避免所有手机同时充电。
+func nextLowAt() int { return randInt(15, 35) }
+
+// seedBattery 开机后记下这台的起始电池状态（之后由漂移循环接着走）。
+func (s *Service) seedBattery(id string, b batteryState) {
+	if b.LowAt <= 0 {
+		b.LowAt = nextLowAt()
+	}
+	s.batt.put(id, b)
 }
 
 // driftBattery 把一台运行中手机的电池推一小步并写进容器。没在运行就清掉状态。
@@ -37,26 +48,37 @@ func (s *Service) driftBattery(ctx context.Context, id string) {
 	cur := s.batt.get(id)
 	if cur == nil {
 		// 没有内存状态：要么这台没电池字段，要么 agent 刚重启丢了状态。
-		// 后者要自愈——按档案重新播种并应用一次，下一轮再漂移（agent 重启不会重跑开机设置）。
+		// 后者要自愈——按档案（或存盘）重新播种并应用一次，下一轮再漂移（agent 重启不会重跑开机设置）。
 		if v := s.batteryValues(id); len(v) > 0 {
 			s.applyBattery(ctx, id, containerName(id), v)
 		}
 		return
 	}
 	next := *cur
-	switch cur.Charging {
-	case "ac", "usb":
-		next.Level += randInt(0, 2) // 充电：慢慢往上
-		if next.Level > 100 {
+	if next.LowAt <= 0 {
+		next.LowAt = nextLowAt()
+	}
+	charging := next.Charging == "ac" || next.Charging == "usb"
+	if charging {
+		next.Level += randInt(1, 3) // 充电：慢慢往上爬
+		if next.Level >= 100 {
 			next.Level = 100
+			next.Charging = "none"   // 充满自动拔线，开始放电
+			next.LowAt = nextLowAt() // 下一轮换个阈值再充
 		}
-	default: // none：用电，慢慢往下
-		next.Level -= randInt(0, 1)
-		if next.Level < 5 {
-			next.Level = 5
+	} else {
+		next.Level -= randInt(0, 1) // 放电：慢慢往下掉
+		if next.Level <= next.LowAt {
+			next.Charging = pick([]string{"ac", "usb"}) // 掉到阈值自动插上电
+		}
+		if next.Level < 2 {
+			next.Level = 2 // 保险底线：正常循环到不了这儿（阈值前就充了）
 		}
 	}
 	next.TempDeci += randInt(-3, 3) // ±0.3℃ 抖动
+	if charging {
+		next.TempDeci += randInt(0, 2) // 充电时略偏热一点点
+	}
 	if next.TempDeci < 230 {
 		next.TempDeci = 230
 	}
@@ -64,6 +86,10 @@ func (s *Service) driftBattery(ctx context.Context, id string) {
 		next.TempDeci = 430
 	}
 	name := containerName(id)
+	// 插口状态变了（自动插上/拔下）要同步给 dumpsys，否则会「电量在涨但 status 还是放电中」自相矛盾。
+	if next.Charging != cur.Charging {
+		s.setPlug(ctx, name, next.Charging)
+	}
 	_, _ = s.run.Run(ctx, "docker", "exec", name, "dumpsys", "battery", "set", "level", strconv.Itoa(next.Level))
 	_, _ = s.run.Run(ctx, "docker", "exec", name, "dumpsys", "battery", "set", "temp", strconv.Itoa(next.TempDeci))
 	s.syncBatteryFiles(ctx, name, next)
@@ -71,45 +97,94 @@ func (s *Service) driftBattery(ctx context.Context, id string) {
 	s.persistBattery(id, next) // 存盘：关机/休眠再开时从这儿接着走，电池不「跳回出厂值」（看着一直在用，踩坑 #178）
 }
 
-// persistBattery 把电池状态存进 phones/<id>/battery（level temp charging 时间戳）。只是个连续性缓存，丢了就按档案重播。
-func (s *Service) persistBattery(id string, b batteryState) {
-	line := fmt.Sprintf("%d %d %s %d", b.Level, b.TempDeci, b.Charging, s.now().Unix())
-	_ = os.WriteFile(filepath.Join(s.phoneDir(id), "battery"), []byte(line), 0o644)
+// setPlug 把插口状态（ac/usb/none）和对应的 status 一起设给 dumpsys，保持自洽
+// （真机充电 status=2 充电中，拔了 status=3 放电中）。
+func (s *Service) setPlug(ctx context.Context, name, charging string) {
+	set := func(args ...string) {
+		full := append([]string{"exec", name, "dumpsys", "battery"}, args...)
+		_, _ = s.run.Run(ctx, "docker", full...)
+	}
+	switch charging {
+	case "ac":
+		set("set", "ac", "1")
+		set("set", "usb", "0")
+		set("set", "status", "2")
+	case "usb":
+		set("set", "usb", "1")
+		set("set", "ac", "0")
+		set("set", "status", "2")
+	default:
+		set("unplug")
+		set("set", "status", "3")
+	}
 }
 
-// continuedBatteryLevel 这台存过电池就按「离线多久」推算现在该是多少（没充电慢慢掉、充电慢慢满），
-// 让休眠/关机再开时电量看着连续。没存过返回 (0,false)，调用方改用档案起始值。
-func (s *Service) continuedBatteryLevel(id string, charging string) (int, bool) {
-	data, err := os.ReadFile(filepath.Join(s.phoneDir(id), "battery"))
+// persistBattery 把电池状态存进 phones/<id>/battery（level temp charging 时间戳 阈值）。
+// 只是个连续性缓存，丢了就按档案重播。
+func (s *Service) persistBattery(id string, b batteryState) {
+	line := fmt.Sprintf("%d %d %s %d %d", b.Level, b.TempDeci, b.Charging, s.now().Unix(), b.LowAt)
+	_ = os.WriteFile(filepath.Join(s.phoneDir(id), batteryFile), []byte(line), 0o644)
+}
+
+// readBattery 读存盘的电池状态。格式：level temp charging timestamp [lowAt]（老格式没有 lowAt 也能读）。
+func (s *Service) readBattery(id string) (b batteryState, savedAt int64, ok bool) {
+	data, err := os.ReadFile(filepath.Join(s.phoneDir(id), batteryFile))
 	if err != nil {
-		return 0, false
+		return batteryState{}, 0, false
 	}
 	f := strings.Fields(string(data))
 	if len(f) < 4 {
-		return 0, false
+		return batteryState{}, 0, false
 	}
-	lv, _ := strconv.Atoi(f[0])
-	savedAt, _ := strconv.ParseInt(f[3], 10, 64)
-	if lv <= 0 || savedAt <= 0 {
-		return 0, false
+	b.Level, _ = strconv.Atoi(f[0])
+	b.TempDeci, _ = strconv.Atoi(f[1])
+	b.Charging = f[2]
+	savedAt, _ = strconv.ParseInt(f[3], 10, 64)
+	if len(f) >= 5 {
+		b.LowAt, _ = strconv.Atoi(f[4])
+	}
+	if b.Level <= 0 || savedAt <= 0 {
+		return batteryState{}, 0, false
+	}
+	return b, savedAt, true
+}
+
+// continuedBattery 这台存过电池就接着上次的相位走：按「离线多久」推算现在该是多少电量
+// （放电慢慢掉、充电慢慢满），再把充电相位和阈值一起带回来，让休眠/关机再开时电量看着连续。
+// 没存过返回 ok=false，调用方改用档案起始值。
+func (s *Service) continuedBattery(id string) (b batteryState, ok bool) {
+	saved, savedAt, ok := s.readBattery(id)
+	if !ok {
+		return batteryState{}, false
 	}
 	hours := s.now().Sub(time.Unix(savedAt, 0)).Hours()
 	if hours < 0 {
 		hours = 0
 	}
-	switch charging {
+	lv := saved.Level
+	switch saved.Charging {
 	case "ac", "usb":
-		lv += int(hours * 3) // 插着：慢慢充满
+		lv += int(hours * 12) // 插着：慢慢充满（和在线速率大致相当）
 	default:
-		lv -= int(hours * 1) // 没插：待机慢慢掉 ~1%/小时
+		lv -= int(hours * 4) // 没插：慢慢掉
 	}
-	if lv > 100 {
+	if saved.LowAt <= 0 {
+		saved.LowAt = nextLowAt()
+	}
+	// 推算期间要是跨过了循环的边界，顺手把相位也翻过来，别出现「插着却是 2% / 拔着却 100% 不动」。
+	if lv >= 100 {
 		lv = 100
+		saved.Charging, saved.LowAt = "none", nextLowAt()
 	}
-	if lv < 5 {
-		lv = 5
+	if lv <= saved.LowAt && saved.Charging == "none" {
+		lv = saved.LowAt
+		saved.Charging = pick([]string{"ac", "usb"})
 	}
-	return lv, true
+	if lv < 2 {
+		lv = 2
+	}
+	saved.Level = lv
+	return saved, true
 }
 
 // syncBatteryFiles 电池 sysfs（小助手开机前造的，踩坑 #78）跟着改，App 直接读文件和读系统接口一致。老手机没有这个目录就跳过。

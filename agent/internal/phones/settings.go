@@ -69,32 +69,21 @@ func (s *Service) applyBattery(ctx context.Context, id, name string, v map[strin
 			probs = append(probs, fmt.Sprintf("dumpsys battery %s 失败：%v %s", strings.Join(args, " "), err, out))
 		}
 	}
-	// 记下起始状态，后台漂移循环（battery.go）从这里接着慢慢变。
+	// 记下起始状态，后台漂移循环（battery.go）从这里接着自动充放电。
 	seedLevel, seedTemp := batterySeed(v)
-	charging := fmt.Sprint(v["batteryCharging"])
-	// 休眠/关机再开：优先接着上次的电量（按离线时长推算），别每次都跳回档案出厂值（看着一直在用，踩坑 #178）。
-	if lv, ok := s.continuedBatteryLevel(id, charging); ok {
-		seedLevel = lv
+	charging := fmt.Sprint(v["batteryCharging"]) // 档案起始插口；之后由循环自动切换
+	lowAt := 0
+	// 休眠/关机再开：优先接着上次的电量和充电相位（按离线时长推算），别每次都跳回档案出厂值（看着一直在用，踩坑 #178）。
+	if b, ok := s.continuedBattery(id); ok {
+		seedLevel, charging, lowAt = b.Level, b.Charging, b.LowAt
 	}
-	s.seedBattery(id, seedLevel, seedTemp, charging)
+	s.seedBattery(id, batteryState{Level: seedLevel, TempDeci: seedTemp, Charging: charging, LowAt: lowAt})
 	// 电量一定要先设（档案没填就用起始值 50）：Redroid 刚开机电量是 0，后面设 present=1 时
 	// 如果还是 0 且没插电，安卓会当成没电马上关机（实测 3 秒内容器退出，踩坑 #47）。
 	run("set", "level", strconv.Itoa(seedLevel))
 	// 充电状态：设插口的同时把 status 设一致（真机充电=2 充电中，拔了=3 放电中），
-	// 否则会出现「USB 供电 true 但 status 未知」这种自相矛盾、容易被看出来。
-	switch fmt.Sprint(v["batteryCharging"]) {
-	case "ac":
-		run("set", "ac", "1")
-		run("set", "usb", "0")
-		run("set", "status", "2")
-	case "usb":
-		run("set", "usb", "1")
-		run("set", "ac", "0")
-		run("set", "status", "2")
-	case "none":
-		run("unplug")
-		run("set", "status", "3")
-	}
+	// 否则会出现「USB 供电 true 但 status 未知」这种自相矛盾、容易被看出来。用当前相位（可能是接着上次的）。
+	s.setPlug(ctx, name, charging)
 	if t, ok := toFloat(v["batteryTemp"]); ok && t > -50 && t < 150 {
 		// dumpsys battery 的温度单位是 0.1℃。
 		run("set", "temp", strconv.Itoa(int(t*10)))

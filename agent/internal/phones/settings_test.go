@@ -160,7 +160,7 @@ func TestBatterySinkAppliesViaDumpsys(t *testing.T) {
 	}
 }
 
-func TestBatteryDriftMovesAndClamps(t *testing.T) {
+func TestBatteryAutoChargeCycle(t *testing.T) {
 	svc, _, _ := newTestService(t, true, "software")
 	p, _ := svc.Create(CreateRequest{Name: "A", ModelID: "poco-x4-gt", AndroidVersion: 14, ProxyID: DirectDevProxyID})
 	if err := svc.Start(context.Background(), p.ID); err != nil {
@@ -170,26 +170,44 @@ func TestBatteryDriftMovesAndClamps(t *testing.T) {
 	if svc.batt.get(p.ID) == nil {
 		t.Fatal("开机后应播种电池状态")
 	}
-	// 充电场景：电量只升不超 100
-	svc.batt.put(p.ID, batteryState{Level: 99, TempDeci: 300, Charging: "ac"})
-	for i := 0; i < 30; i++ {
+	// 充满自动拔线：接近满的充电状态，爬到 100 后应自动切回 none（开始放电），电量不越 100。
+	svc.batt.put(p.ID, batteryState{Level: 97, TempDeci: 300, Charging: "ac", LowAt: 20})
+	unpluggedAtFull := false
+	for i := 0; i < 20; i++ {
 		svc.driftBattery(context.Background(), p.ID)
+		st := svc.batt.get(p.ID)
+		if st.Level > 100 {
+			t.Fatalf("电量越界 >100：%+v", st)
+		}
+		if st.Level == 100 && st.Charging == "none" {
+			unpluggedAtFull = true
+		}
 	}
-	st := svc.batt.get(p.ID)
-	if st == nil || st.Level > 100 || st.Level < 99 {
-		t.Fatalf("充电漂移越界：%+v", st)
+	if !unpluggedAtFull {
+		t.Fatal("充满后应自动拔线（切到 none 开始放电）")
 	}
-	// 用电场景：电量只降不低于 5
-	svc.batt.put(p.ID, batteryState{Level: 6, TempDeci: 300, Charging: "none"})
-	for i := 0; i < 50; i++ {
+	// 掉到阈值自动插电：从阈值附近放电，应在掉到阈值时自动插上 ac/usb，绝不会一直掉到没电。
+	svc.batt.put(p.ID, batteryState{Level: 24, TempDeci: 300, Charging: "none", LowAt: 20})
+	plugged := false
+	low := 100
+	for i := 0; i < 40; i++ {
 		svc.driftBattery(context.Background(), p.ID)
+		st := svc.batt.get(p.ID)
+		if st.Level < low {
+			low = st.Level
+		}
+		if st.Charging == "ac" || st.Charging == "usb" {
+			plugged = true
+		}
 	}
-	st = svc.batt.get(p.ID)
-	if st == nil || st.Level < 5 || st.Level > 6 {
-		t.Fatalf("用电漂移越界：%+v", st)
+	if !plugged {
+		t.Fatal("掉到阈值应自动插电")
+	}
+	if low < 2 {
+		t.Fatalf("正常循环电量不该掉到 2 以下（阈值前就充上了）：最低到 %d", low)
 	}
 	// 温度始终在合理范围
-	if st.TempDeci < 230 || st.TempDeci > 430 {
+	if st := svc.batt.get(p.ID); st.TempDeci < 230 || st.TempDeci > 430 {
 		t.Fatalf("温度越界：%+v", st)
 	}
 }
