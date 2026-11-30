@@ -1,6 +1,6 @@
 import { LoadingOutlined } from '@ant-design/icons'
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
-import { apiUrl, authHeaders, screenshot, type InputRequest } from '@/data/api'
+import { api, apiUrl, authHeaders, screenshot, type InputRequest } from '@/data/api'
 import { useWorkspace } from '@/data/store'
 import { playStream, videoSupported } from './h264'
 
@@ -38,9 +38,11 @@ export function LiveScreen({ id, size }: { id: string; size: 'thumb' | 'large' }
   const [quality, setQuality] = useState<Quality>(savedQuality)
   // 视频连上了不等于画面出来了：第一帧解出来之前继续显示截图，免得一打开是黑屏
   const [gotFrame, setGotFrame] = useState(false)
-  const down = useRef<{ x: number; y: number; landscape: boolean; at: number; streaming: boolean } | null>(null)
-  // 实时拖动的发送器：同一时刻只有一个请求在飞；按下/抬起/点击必达并保序，中间的移动只留最新（合并），网慢也不会堆积
+  const down = useRef<{ x: number; y: number; landscape: boolean; at: number; moveAt: number; streaming: boolean; lastX: number; lastY: number } | null>(null)
+  // 实时拖动的发送器：同一时刻只有一个请求在飞；按下/抬起必达并保序，中间的移动只留最新（合并），网慢也不会堆积
   const inputQ = useRef<{ busy: boolean; move: InputRequest | null; acts: InputRequest[] }>({ busy: false, move: null, acts: [] })
+  // 这台手机里的小助手支不支持「实时跟手拖动」：undefined=还没探测好（先按老的滑动来），true=支持，false=旧小助手（手机没重启过），退回老滑动
+  const streamable = useRef<boolean | undefined>(undefined)
   const canvas = useRef<HTMLCanvasElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const imgRef = useRef<HTMLImageElement>(null)
@@ -185,10 +187,22 @@ export function LiveScreen({ id, size }: { id: string; size: 'thumb' | 'large' }
   }, [size, device, id])
 
   const interactive = size === 'large'
-  // 实时拖动：按下先不发（可能只是点击）；手指动过门槛就「按下 → 跟手移动 → 抬手」，画面跟着鼠标走，
-  // 而且手指一直在动，绝不会被安卓当成「原地长按」弹出壁纸/小组件菜单（踩坑 #181）。点击仍是原子的一次 tap，
-  // 哪怕网络慢也不会拖成长按。发送器保证按下/抬起必达且保序，中间移动只留最新一条（合并），网慢也不堆积。
-  const DRAG_START = 10 // 设备像素：动了这么多才算「拖动」（够跨过安卓触摸门槛，又不至于把点击误判成拖）
+  // 探测这台手机里的小助手支不支持「实时跟手拖动」：发一个空的 touchup（没按下时什么都不做）。
+  // 成功=新小助手，用实时拖动；报错=旧小助手（手机还没重启过），退回老的「松手一次性滑」，功能不受影响。
+  useEffect(() => {
+    if (!interactive || !device) return
+    let alive = true
+    streamable.current = undefined
+    api.input(id, { kind: 'touchup' })
+      .then(() => { if (alive) streamable.current = true })
+      .catch(() => { if (alive) streamable.current = false })
+    return () => { alive = false }
+  }, [interactive, device, id])
+
+  // 实时拖动：手指动过门槛就「按下 → 跟手移动 → 抬手」，画面跟着鼠标走，而且手指一直在动，绝不会被安卓
+  // 当成「原地长按」弹出壁纸/小组件菜单（踩坑 #181）。点击仍是原子 tap；旧小助手则退回老的松手滑动。
+  // 发送器：同一刻只有一个请求在飞，按下/抬起必达保序，中间移动只留最新一条（合并），网慢也不堆积。
+  const DRAG_START = 30 // 设备像素：动了这么多才算「拖动」。≥30 保证第一步就跨过安卓触摸门槛（各机型 slop ~16~28px），绝不误判长按；<30 当点击
   const drainInput = () => {
     const q = inputQ.current
     if (q.busy) return
@@ -197,7 +211,7 @@ export function LiveScreen({ id, size }: { id: string; size: 'thumb' | 'large' }
     else if (q.move) { next = q.move; q.move = null }
     if (!next) return
     q.busy = true
-    void ws.input(id, next).catch(() => {}).finally(() => { q.busy = false; drainInput() })
+    void api.input(id, next).catch(() => {}).finally(() => { q.busy = false; drainInput() })
   }
   const act = (req: InputRequest) => { inputQ.current.acts.push(req); drainInput() }       // 必达、保序
   const queueMove = (req: InputRequest) => { inputQ.current.move = req; drainInput() }      // 只留最新
@@ -206,7 +220,7 @@ export function LiveScreen({ id, size }: { id: string; size: 'thumb' | 'large' }
     onPointerDown: (event: PointerEvent<HTMLElement>) => {
       const p = toDevice(event.currentTarget, event.clientX, event.clientY)
       if (!p) return
-      down.current = { x: p.x, y: p.y, landscape: p.landscape, at: Date.now(), streaming: false }
+      down.current = { x: p.x, y: p.y, landscape: p.landscape, at: Date.now(), moveAt: 0, streaming: false, lastX: p.x, lastY: p.y }
       try { event.currentTarget.setPointerCapture(event.pointerId) } catch { /* 忽略 */ }
     },
     onPointerMove: (event: PointerEvent<HTMLElement>) => {
@@ -214,25 +228,39 @@ export function LiveScreen({ id, size }: { id: string; size: 'thumb' | 'large' }
       if (!d) return
       const p = toDevice(event.currentTarget, event.clientX, event.clientY)
       if (!p) return
+      d.lastX = p.x; d.lastY = p.y
+      if (!d.moveAt && Math.hypot(p.x - d.x, p.y - d.y) >= DRAG_START) d.moveAt = Date.now() // 开始拖的时刻（两种模式都用）
+      if (streamable.current !== true) return // 旧小助手/还没探测好：拖的过程不发，松手时再按老办法滑
       if (!d.streaming) {
-        if (Math.hypot(p.x - d.x, p.y - d.y) < DRAG_START) return // 还没动够，可能只是点击
+        if (!d.moveAt) return
         d.streaming = true
-        act({ kind: 'touchdown', x: d.x, y: d.y, landscape: d.landscape }) // 从起点按下
+        // 从起点按下，并在同一条命令里立刻迈到当前点（已 ≥30px）：按下+第一步服务端一口气做完，
+        // 不受网络延迟影响，手指绝不会停在起点被当成长按。
+        act({ kind: 'touchdown', x: d.x, y: d.y, x2: p.x, y2: p.y, landscape: d.landscape })
+      } else {
+        queueMove({ kind: 'touchmove', x: p.x, y: p.y, landscape: p.landscape }) // 跟手移动
       }
-      queueMove({ kind: 'touchmove', x: p.x, y: p.y, landscape: p.landscape }) // 跟手移动
     },
     onPointerUp: (event: PointerEvent<HTMLElement>) => {
       const d = down.current
       down.current = null
       try { event.currentTarget.releasePointerCapture(event.pointerId) } catch { /* 忽略 */ }
       if (!d) return
-      const end = toDevice(event.currentTarget, event.clientX, event.clientY)
+      const end = toDevice(event.currentTarget, event.clientX, event.clientY) ?? { x: d.lastX, y: d.lastY, landscape: d.landscape }
       if (d.streaming) {
-        inputQ.current.move = null // 丢掉还没发出去的中间点
-        if (end) act({ kind: 'touchmove', x: end.x, y: end.y, landscape: end.landscape }) // 先精确移到松手点
-        act({ kind: 'touchup', landscape: (end ?? d).landscape })                          // 再抬手
+        // 实时拖动：先精确移到松手点，再抬手
+        inputQ.current.move = null
+        act({ kind: 'touchmove', x: end.x, y: end.y, landscape: end.landscape })
+        act({ kind: 'touchup', landscape: end.landscape })
       } else {
-        act({ kind: 'tap', x: d.x, y: d.y, landscape: d.landscape }) // 没怎么动 = 点击
+        // 没走实时拖动（旧小助手，或没动够）：按老办法——点击发 tap、拖动发一次 swipe
+        const moved = Math.hypot(end.x - d.x, end.y - d.y)
+        if (moved < 30) {
+          void ws.input(id, { kind: 'tap', x: d.x, y: d.y, landscape: d.landscape })
+        } else {
+          const dragMs = Math.min(600, Math.max(60, Date.now() - (d.moveAt || d.at)))
+          void ws.input(id, { kind: 'swipe', x: d.x, y: d.y, x2: end.x, y2: end.y, durationMs: dragMs, landscape: d.landscape })
+        }
       }
       setTick((t) => t + 1)
     },

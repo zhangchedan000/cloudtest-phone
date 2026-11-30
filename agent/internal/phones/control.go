@@ -261,7 +261,8 @@ func (s *Service) Input(ctx context.Context, id string, req InputRequest) error 
 		if !s.cfg.Sensors {
 			return fmt.Errorf("%w：这台没有触摸屏，拖动请用滑动", ErrInvalid)
 		}
-		if req.Kind != "touchup" && (req.X < 0 || req.X > 10000 || req.Y < 0 || req.Y > 10000) {
+		rng := func(v int) bool { return v < 0 || v > 10000 }
+		if req.Kind != "touchup" && (rng(req.X) || rng(req.Y) || rng(req.X2) || rng(req.Y2)) {
 			return fmt.Errorf("%w：坐标超出范围", ErrInvalid)
 		}
 		if err := s.requireRunning(ctx, id, true); err != nil {

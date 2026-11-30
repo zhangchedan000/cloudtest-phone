@@ -175,8 +175,15 @@ func (s *Service) touchInput(ctx context.Context, id string, req InputRequest) e
 			d = 300
 		}
 		return touch.Send(ns, fmt.Sprintf("swipe %d %d %d %d %d", x, y, x2, y2, d), time.Duration(d)*time.Millisecond+3*time.Second)
-	case "touchdown": // 实时拖动：手指按下
-		return touch.Send(ns, fmt.Sprintf("down %d %d", x, y), 3*time.Second)
+	case "touchdown": // 实时拖动：手指按下。带了 x2/y2 就在同一次里立刻挪过去——这样「按下→迈开第一步」
+		// 是服务端一口气做完的，不受浏览器到服务器的网络延迟影响，手指绝不会在起点停够 0.5 秒被当成长按。
+		if err := touch.Send(ns, fmt.Sprintf("down %d %d", x, y), 3*time.Second); err != nil {
+			return err
+		}
+		if x2 != x || y2 != y {
+			return touch.Send(ns, fmt.Sprintf("moveto %d %d", x2, y2), 3*time.Second)
+		}
+		return nil
 	case "touchmove": // 实时拖动：手指挪到新位置
 		return touch.Send(ns, fmt.Sprintf("moveto %d %d", x, y), 3*time.Second)
 	case "touchup": // 实时拖动：手指抬起
