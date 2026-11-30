@@ -257,8 +257,8 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-float-title { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pp-float-x { flex: none; width: 24px; height: 22px; border: none; background: transparent; color: var(--fb-text, #333); cursor: pointer; border-radius: 5px; display: flex; align-items: center; justify-content: center; }
 .pp-float-x:hover { background: #ff4d4f; color: #fff; }
-.pp-float-body { flex: 1; min-height: 0; display: flex; overflow: hidden; }
-.pp-float-body .pp-window { height: 100%; }
+.pp-float-body { flex: 1; min-height: 0; overflow: hidden; }
+.pp-float-body .pp-window { height: 100%; width: 100%; }
 .pp-float-resize { position: absolute; right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize; touch-action: none; background: linear-gradient(135deg, transparent 50%, var(--fb-line) 50%, var(--fb-line) 60%, transparent 60%, transparent 72%, var(--fb-line) 72%, var(--fb-line) 82%, transparent 82%); }
 
 /* 控制台（仿魔云腾客户端布局） */
