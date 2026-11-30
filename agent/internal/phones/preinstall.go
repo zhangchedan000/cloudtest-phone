@@ -154,6 +154,9 @@ func (s *Service) preinstallOne(ctx context.Context, name, local string) error {
 	if out, err := s.run.Run(ctx, "docker", "cp", local, name+":"+remote); err != nil {
 		return fmt.Errorf("传进手机失败：%v %s", err, strings.TrimSpace(out))
 	}
+	// 新手机刚开机时 /data 还在重打 SELinux 标签，docker cp 进来的文件标签可能让安装器打不开
+	// （踩坑 #183：报 "Unable to open file"）。装之前 restorecon 一下，强制成 shell_data_file（没 SELinux 的机器忽略）。
+	_, _ = s.run.Run(ctx, "docker", "exec", name, "restorecon", remote)
 	out, err := s.run.Run(ctx, "docker", "exec", name, "pm", "install", "-r", remote)
 	_, _ = s.run.Run(ctx, "docker", "exec", name, "rm", "-f", remote)
 	if err != nil || !strings.Contains(out, "Success") {
@@ -185,6 +188,7 @@ func (s *Service) preinstallSplit(ctx context.Context, name string, locals []str
 			return fmt.Errorf("传 %s 失败：%v %s", filepath.Base(local), e, strings.TrimSpace(o))
 		}
 		remotes = append(remotes, remote)
+		_, _ = s.run.Run(ctx, "docker", "exec", name, "restorecon", remote) // 同 preinstallOne，防早开机标签不对装不上（踩坑 #183）
 		sp := splitName(filepath.Base(local))
 		o, e := s.run.Run(ctx, "docker", "exec", name, "cmd", "package", "install-write", sess, sp, remote)
 		if e != nil || !strings.Contains(o, "Success") {
