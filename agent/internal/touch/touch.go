@@ -74,6 +74,12 @@ type Device struct {
 	next int32 // 下一个触点编号（tracking id）
 	Node string
 	rdev uint64
+
+	// 实时拖动（down/moveto/up 跨多次命令的一根手指）：让画面跟手，而不是松手才一次性滑。
+	liveOn bool
+	liveF  finger
+	liveAt time.Time
+	closed bool
 }
 
 func ioctl(fd uintptr, req, arg uintptr) error {
@@ -155,6 +161,7 @@ func Create(cfg Config, devDir string, seed int64) (*Device, error) {
 		return nil, err
 	}
 	d.Node = node
+	go d.watchLive() // 实时拖动的看门狗（防手指卡住）
 	return d, nil
 }
 
@@ -233,6 +240,13 @@ func (d *Device) KeepNode() {
 
 // Close 拆掉设备。
 func (d *Device) Close() {
+	d.mu.Lock()
+	d.closed = true
+	if d.liveOn {
+		_ = d.up()
+		d.liveOn = false
+	}
+	d.mu.Unlock()
 	_ = ioctl(d.f.Fd(), uiDevDestroy, 0)
 	d.f.Close()
 	if d.Node != "" {
@@ -392,4 +406,73 @@ func (d *Device) Swipe(x1, y1, x2, y2, durMs int) error {
 		}
 	}
 	return d.up()
+}
+
+// 实时拖动：手指按下后一直按着，画面跟着鼠标走，松手才抬起——和真手指拖动一样。
+// 这样比「松手才一次性滑」跟手，而且因为手指一直在动，绝不会被安卓当成「原地长按」弹菜单（踩坑 #181）。
+
+// liveTimeout 实时拖动的看门狗：按下后这么久没有新的 moveto/up 就自动抬起，防止网络断了手指卡住一直按着。
+const liveTimeout = 1200 * time.Millisecond
+
+// Down 手指按下，开始一次实时拖动。上一次没抬起的先抬掉。
+func (d *Device) Down(x, y int) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.liveOn {
+		_ = d.up()
+		d.liveOn = false
+	}
+	f := d.newFinger()
+	fx := float64(x) + d.rnd.NormFloat64()*0.8
+	fy := float64(y) + d.rnd.NormFloat64()*0.8
+	if err := d.down(fx, fy, f); err != nil {
+		return err
+	}
+	d.liveF, d.liveOn, d.liveAt = f, true, time.Now()
+	return nil
+}
+
+// MoveTo 把按着的手指挪到新位置（拖动中）。要是还没按下（命令乱序/漏了 down），先补一个 down。
+func (d *Device) MoveTo(x, y int) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.liveOn {
+		f := d.newFinger()
+		if err := d.down(float64(x), float64(y), f); err != nil {
+			return err
+		}
+		d.liveF, d.liveOn = f, true
+	}
+	d.liveF.wobble(d.rnd)
+	d.liveAt = time.Now()
+	return d.move(float64(x), float64(y), d.liveF)
+}
+
+// Up 手指抬起，结束实时拖动。没按下就什么都不做。
+func (d *Device) Up() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.liveOn {
+		return nil
+	}
+	d.liveOn = false
+	return d.up()
+}
+
+// watchLive 看门狗：按着的手指太久没动静（网络断了、浏览器没发 up）就自动抬起，免得手机输入卡死。
+func (d *Device) watchLive() {
+	t := time.NewTicker(300 * time.Millisecond)
+	defer t.Stop()
+	for range t.C {
+		d.mu.Lock()
+		if d.closed {
+			d.mu.Unlock()
+			return
+		}
+		if d.liveOn && time.Since(d.liveAt) > liveTimeout {
+			d.liveOn = false
+			_ = d.up()
+		}
+		d.mu.Unlock()
+	}
 }

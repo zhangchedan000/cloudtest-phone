@@ -255,6 +255,20 @@ func (s *Service) Input(ctx context.Context, id string, req InputRequest) error 
 		}
 		return nil
 	}
+	// 实时拖动（touchdown/touchmove/touchup，画面跟手）：只能走虚拟触摸屏。没触摸屏（老镜像/没开传感器）
+	// 就报错，让管理页自动退回「松手一次性滑」（swipe）。坐标范围校验一下，别把离谱值写进触摸设备。
+	if req.Kind == "touchdown" || req.Kind == "touchmove" || req.Kind == "touchup" {
+		if !s.cfg.Sensors {
+			return fmt.Errorf("%w：这台没有触摸屏，拖动请用滑动", ErrInvalid)
+		}
+		if req.Kind != "touchup" && (req.X < 0 || req.X > 10000 || req.Y < 0 || req.Y > 10000) {
+			return fmt.Errorf("%w：坐标超出范围", ErrInvalid)
+		}
+		if err := s.requireRunning(ctx, id, true); err != nil {
+			return err
+		}
+		return s.touchInput(ctx, id, req)
+	}
 	args, err := inputArgs(req)
 	if err != nil {
 		return err

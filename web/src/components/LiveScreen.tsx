@@ -1,6 +1,6 @@
 import { LoadingOutlined } from '@ant-design/icons'
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
-import { apiUrl, authHeaders, screenshot } from '@/data/api'
+import { apiUrl, authHeaders, screenshot, type InputRequest } from '@/data/api'
 import { useWorkspace } from '@/data/store'
 import { playStream, videoSupported } from './h264'
 
@@ -38,7 +38,9 @@ export function LiveScreen({ id, size }: { id: string; size: 'thumb' | 'large' }
   const [quality, setQuality] = useState<Quality>(savedQuality)
   // 视频连上了不等于画面出来了：第一帧解出来之前继续显示截图，免得一打开是黑屏
   const [gotFrame, setGotFrame] = useState(false)
-  const down = useRef<{ x: number; y: number; landscape: boolean; at: number; moveAt: number } | null>(null)
+  const down = useRef<{ x: number; y: number; landscape: boolean; at: number; streaming: boolean } | null>(null)
+  // 实时拖动的发送器：同一时刻只有一个请求在飞；按下/抬起/点击必达并保序，中间的移动只留最新（合并），网慢也不会堆积
+  const inputQ = useRef<{ busy: boolean; move: InputRequest | null; acts: InputRequest[] }>({ busy: false, move: null, acts: [] })
   const canvas = useRef<HTMLCanvasElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const imgRef = useRef<HTMLImageElement>(null)
@@ -183,36 +185,63 @@ export function LiveScreen({ id, size }: { id: string; size: 'thumb' | 'large' }
   }, [size, device, id])
 
   const interactive = size === 'large'
+  // 实时拖动：按下先不发（可能只是点击）；手指动过门槛就「按下 → 跟手移动 → 抬手」，画面跟着鼠标走，
+  // 而且手指一直在动，绝不会被安卓当成「原地长按」弹出壁纸/小组件菜单（踩坑 #181）。点击仍是原子的一次 tap，
+  // 哪怕网络慢也不会拖成长按。发送器保证按下/抬起必达且保序，中间移动只留最新一条（合并），网慢也不堆积。
+  const DRAG_START = 10 // 设备像素：动了这么多才算「拖动」（够跨过安卓触摸门槛，又不至于把点击误判成拖）
+  const drainInput = () => {
+    const q = inputQ.current
+    if (q.busy) return
+    let next: InputRequest | null = null
+    if (q.acts.length) next = q.acts.shift() ?? null
+    else if (q.move) { next = q.move; q.move = null }
+    if (!next) return
+    q.busy = true
+    void ws.input(id, next).catch(() => {}).finally(() => { q.busy = false; drainInput() })
+  }
+  const act = (req: InputRequest) => { inputQ.current.acts.push(req); drainInput() }       // 必达、保序
+  const queueMove = (req: InputRequest) => { inputQ.current.move = req; drainInput() }      // 只留最新
   const pointer = interactive ? {
-    // 按下就「捕获」这根指针：之后即使拖出画面外，移动和松手也还归这里，拖动跟手不丢（修「按住拖动页面不滚」）
+    // 按下就「捕获」这根指针：之后即使拖出画面外，移动和松手也还归这里，拖动跟手不丢
     onPointerDown: (event: PointerEvent<HTMLElement>) => {
       const p = toDevice(event.currentTarget, event.clientX, event.clientY)
       if (!p) return
-      down.current = { ...p, at: Date.now(), moveAt: 0 }
+      down.current = { x: p.x, y: p.y, landscape: p.landscape, at: Date.now(), streaming: false }
       try { event.currentTarget.setPointerCapture(event.pointerId) } catch { /* 忽略 */ }
     },
-    // 记录「真正开始拖」的时刻（按住不动的那段不算进滑动时长，否则会变成超慢拖拽、安卓不滚）
     onPointerMove: (event: PointerEvent<HTMLElement>) => {
       const d = down.current
-      if (!d || d.moveAt) return
+      if (!d) return
       const p = toDevice(event.currentTarget, event.clientX, event.clientY)
-      if (p && Math.hypot(p.x - d.x, p.y - d.y) >= 8) d.moveAt = Date.now()
+      if (!p) return
+      if (!d.streaming) {
+        if (Math.hypot(p.x - d.x, p.y - d.y) < DRAG_START) return // 还没动够，可能只是点击
+        d.streaming = true
+        act({ kind: 'touchdown', x: d.x, y: d.y, landscape: d.landscape }) // 从起点按下
+      }
+      queueMove({ kind: 'touchmove', x: p.x, y: p.y, landscape: p.landscape }) // 跟手移动
     },
     onPointerUp: (event: PointerEvent<HTMLElement>) => {
-      const start = down.current
-      const end = toDevice(event.currentTarget, event.clientX, event.clientY)
+      const d = down.current
       down.current = null
       try { event.currentTarget.releasePointerCapture(event.pointerId) } catch { /* 忽略 */ }
-      if (!start || !end) return
-      const moved = Math.hypot(end.x - start.x, end.y - start.y)
-      // 滑动时长只算拖动那段，并限制在适合滚动 / 翻页的区间（60~600ms）：快划就是甩动翻页，慢拖也能跟手滚
-      const dragMs = Math.min(600, Math.max(60, Date.now() - (start.moveAt || start.at)))
-      // 没划够 30px（设备像素）就当点击：极小的抖动/误拖不发滑动，免得在安卓那边被当成长按弹菜单（踩坑 #179）。
-      // 真要滑动/翻页本来就会拖得更远；滑动那条由触摸注入保证一按下就跨过安卓触摸门槛，不会误长按。
-      void (moved < 30
-        ? ws.input(id, { kind: 'tap', x: start.x, y: start.y, landscape: start.landscape })
-        : ws.input(id, { kind: 'swipe', x: start.x, y: start.y, x2: end.x, y2: end.y, durationMs: dragMs, landscape: start.landscape })
-      ).then(() => setTick((t) => t + 1))
+      if (!d) return
+      const end = toDevice(event.currentTarget, event.clientX, event.clientY)
+      if (d.streaming) {
+        inputQ.current.move = null // 丢掉还没发出去的中间点
+        if (end) act({ kind: 'touchmove', x: end.x, y: end.y, landscape: end.landscape }) // 先精确移到松手点
+        act({ kind: 'touchup', landscape: (end ?? d).landscape })                          // 再抬手
+      } else {
+        act({ kind: 'tap', x: d.x, y: d.y, landscape: d.landscape }) // 没怎么动 = 点击
+      }
+      setTick((t) => t + 1)
+    },
+    // 浏览器把这次手势收走了（切后台、被判成页面滚动等）：别让手指卡在按下状态，补一个抬手
+    onPointerCancel: (event: PointerEvent<HTMLElement>) => {
+      const d = down.current
+      down.current = null
+      try { event.currentTarget.releasePointerCapture(event.pointerId) } catch { /* 忽略 */ }
+      if (d?.streaming) { inputQ.current.move = null; act({ kind: 'touchup', landscape: d.landscape }) }
     }
   } : {}
 

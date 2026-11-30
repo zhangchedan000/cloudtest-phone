@@ -175,6 +175,12 @@ func (s *Service) touchInput(ctx context.Context, id string, req InputRequest) e
 			d = 300
 		}
 		return touch.Send(ns, fmt.Sprintf("swipe %d %d %d %d %d", x, y, x2, y2, d), time.Duration(d)*time.Millisecond+3*time.Second)
+	case "touchdown": // 实时拖动：手指按下
+		return touch.Send(ns, fmt.Sprintf("down %d %d", x, y), 3*time.Second)
+	case "touchmove": // 实时拖动：手指挪到新位置
+		return touch.Send(ns, fmt.Sprintf("moveto %d %d", x, y), 3*time.Second)
+	case "touchup": // 实时拖动：手指抬起
+		return touch.Send(ns, "up", 3*time.Second)
 	}
 	return fmt.Errorf("不是触摸操作")
 }
