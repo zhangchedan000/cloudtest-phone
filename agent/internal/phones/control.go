@@ -196,6 +196,20 @@ func inputArgs(req InputRequest) ([]string, error) {
 			d = 5000
 		}
 		return []string{"swipe", strconv.Itoa(req.X), strconv.Itoa(req.Y), strconv.Itoa(req.X2), strconv.Itoa(req.Y2), strconv.Itoa(d)}, nil
+	case "drag":
+		// 「按住再拖」：安卓 input draganddrop 会先在起点按住（长按拎起），再拖到终点——
+		// 用来把 App 图标从抽屉拖到桌面、挪图标。时长要够长才拎得起来（踩坑 #184）。
+		if err := errors.Join(coord(req.X), coord(req.Y), coord(req.X2), coord(req.Y2)); err != nil {
+			return nil, err
+		}
+		d := req.Duration
+		if d < 700 {
+			d = 1000 // 起手按住不够久拎不起来
+		}
+		if d > 5000 {
+			d = 5000
+		}
+		return []string{"draganddrop", strconv.Itoa(req.X), strconv.Itoa(req.Y), strconv.Itoa(req.X2), strconv.Itoa(req.Y2), strconv.Itoa(d)}, nil
 	case "text":
 		if req.Text == "" || len(req.Text) > 500 {
 			return nil, fmt.Errorf("%w：文字为空或太长", ErrInvalid)

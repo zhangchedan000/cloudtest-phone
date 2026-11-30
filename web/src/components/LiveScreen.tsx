@@ -1,6 +1,6 @@
 import { LoadingOutlined } from '@ant-design/icons'
 import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react'
-import { apiUrl, authHeaders, screenshot } from '@/data/api'
+import { apiUrl, authHeaders, screenshot, type InputRequest } from '@/data/api'
 import { useWorkspace } from '@/data/store'
 import { playStream, videoSupported } from './h264'
 
@@ -38,7 +38,7 @@ export function LiveScreen({ id, size }: { id: string; size: 'thumb' | 'large' }
   const [quality, setQuality] = useState<Quality>(savedQuality)
   // 视频连上了不等于画面出来了：第一帧解出来之前继续显示截图，免得一打开是黑屏
   const [gotFrame, setGotFrame] = useState(false)
-  const down = useRef<{ x: number; y: number; landscape: boolean; at: number; moveAt: number } | null>(null)
+  const down = useRef<{ x: number; y: number; landscape: boolean; at: number; moveAt: number; right: boolean } | null>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const imgRef = useRef<HTMLImageElement>(null)
@@ -183,27 +183,21 @@ export function LiveScreen({ id, size }: { id: string; size: 'thumb' | 'large' }
   }, [size, device, id])
 
   const interactive = size === 'large'
-  // 左键：点一下 = 点击（走手机里的真触摸屏，像真手指）；按住拖动 = 滑动（管家用安卓 input swipe 做，
-  // 桌面上也能正常翻页/开抽屉、不会被误判成长按弹菜单，踩坑 #181）。松手时一次性发出。
-  // 右键：在手机上「长按」（开长按菜单、App 图标快捷方式、选中文字等），见 onContextMenu。
+  // 鼠标分工：
+  //   左键 点一下=点击；左键 拖动=滑动（翻页/滚动，走安卓 input swipe，桌面不会误弹菜单，踩坑 #181）。
+  //   右键 点一下=长按（开长按菜单 / 图标快捷方式 / 选中文字）。
+  //   右键 拖动=「按住再拖」= 拎起图标拖走（把 App 从抽屉拖到桌面、挪图标，走安卓 input draganddrop，踩坑 #184）。
   const pointer = interactive ? {
-    // 按下就「捕获」这根指针：之后即使拖出画面外，移动和松手也还归这里，拖动跟手不丢。只管左键，右键交给 onContextMenu
+    // 按下就「捕获」这根指针：之后即使拖出画面外，移动和松手也还归这里，拖动跟手不丢
     onPointerDown: (event: PointerEvent<HTMLElement>) => {
-      if (event.button !== 0) return // 只处理左键；右/中键不当点击/滑动
+      if (event.button !== 0 && event.button !== 2) return // 只处理左键和右键
       const p = toDevice(event.currentTarget, event.clientX, event.clientY)
       if (!p) return
-      down.current = { x: p.x, y: p.y, landscape: p.landscape, at: Date.now(), moveAt: 0 }
+      down.current = { x: p.x, y: p.y, landscape: p.landscape, at: Date.now(), moveAt: 0, right: event.button === 2 }
       try { event.currentTarget.setPointerCapture(event.pointerId) } catch { /* 忽略 */ }
     },
-    // 右键 = 长按：按住 0.6 秒（安卓 input swipe 同一点），用来开长按菜单 / 图标快捷方式 / 选中文字。
-    // 同时挡掉浏览器自己的右键菜单（不然会挡在手机画面上）。
-    onContextMenu: (event: MouseEvent<HTMLElement>) => {
-      event.preventDefault()
-      const p = toDevice(event.currentTarget, event.clientX, event.clientY)
-      if (!p) return
-      void ws.input(id, { kind: 'swipe', x: p.x, y: p.y, x2: p.x, y2: p.y, durationMs: 600, landscape: p.landscape })
-        .then(() => setTick((t) => t + 1))
-    },
+    // 挡掉浏览器自己的右键菜单（右键的动作在 onPointerUp 里发：点一下=长按、拖=拎起拖走）
+    onContextMenu: (event: MouseEvent<HTMLElement>) => { event.preventDefault() },
     // 记录「真正开始拖」的时刻（按住不动那段不算进滑动时长，否则会变成超慢拖拽）
     onPointerMove: (event: PointerEvent<HTMLElement>) => {
       const d = down.current
@@ -218,12 +212,20 @@ export function LiveScreen({ id, size }: { id: string; size: 'thumb' | 'large' }
       try { event.currentTarget.releasePointerCapture(event.pointerId) } catch { /* 忽略 */ }
       if (!start || !end) return
       const moved = Math.hypot(end.x - start.x, end.y - start.y)
-      const dragMs = Math.min(600, Math.max(60, Date.now() - (start.moveAt || start.at)))
-      // 没划够 24px 就当点击，否则发一次滑动
-      void (moved < 24
-        ? ws.input(id, { kind: 'tap', x: start.x, y: start.y, landscape: start.landscape })
-        : ws.input(id, { kind: 'swipe', x: start.x, y: start.y, x2: end.x, y2: end.y, durationMs: dragMs, landscape: start.landscape })
-      ).then(() => setTick((t) => t + 1))
+      let req: InputRequest
+      if (start.right) {
+        // 右键：点一下=长按（同一点 input swipe 0.6s）；拖=拎起拖走（input draganddrop，起手按住够久才拎得起来）
+        req = moved < 24
+          ? { kind: 'swipe', x: start.x, y: start.y, x2: start.x, y2: start.y, durationMs: 600, landscape: start.landscape }
+          : { kind: 'drag', x: start.x, y: start.y, x2: end.x, y2: end.y, durationMs: 1000, landscape: start.landscape }
+      } else {
+        // 左键：没划够 24px=点击，否则=滑动
+        const dragMs = Math.min(600, Math.max(60, Date.now() - (start.moveAt || start.at)))
+        req = moved < 24
+          ? { kind: 'tap', x: start.x, y: start.y, landscape: start.landscape }
+          : { kind: 'swipe', x: start.x, y: start.y, x2: end.x, y2: end.y, durationMs: dragMs, landscape: start.landscape }
+      }
+      void ws.input(id, req).then(() => setTick((t) => t + 1))
     }
   } : {}
 
