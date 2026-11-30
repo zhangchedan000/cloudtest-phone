@@ -155,7 +155,7 @@ func runSensors() {
 		}
 	}
 	// 管家的命令通道：触摸 + 系统属性（开机后藏 ro.boot.redroid_* 等，踩坑 #63）
-	go func() { _ = touch.Serve(func(cmd string) error { return helperCommand(dev, cmd) }, func(string) {}) }()
+	go func() { _ = touch.Serve(dev, func(cmd string) error { return helperCommand(dev, cmd) }, func(string) {}) }()
 	sensors.Serve(spec, os.NewFile(3, "ptmx"), os.NewFile(4, "pts"), func(string) {})
 }
 

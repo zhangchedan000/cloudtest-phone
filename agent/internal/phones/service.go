@@ -163,6 +163,7 @@ type Service struct {
 	netStat  tracker[NetStatus]    // 上网健康检查（netcheck.go）
 	batt     tracker[batteryState] // 电池漂移状态（battery.go）
 	settings settingsTracker
+	drags    dragManager // 实时拖拽会话（drag.go，每台手机最多一个在进行）
 	// netGuard 网络模块开着时检查这台设备有没有出口；返回错误就禁止开机（绝不走宿主机网络）。
 	netGuard func(id string) error
 	// netPeek 只读网络模块的现状（不触发同步），列表页每 5 秒刷新用；没接就退回 netGuard。

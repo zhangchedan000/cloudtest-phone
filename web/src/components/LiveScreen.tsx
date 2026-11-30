@@ -39,6 +39,9 @@ export function LiveScreen({ id, size }: { id: string; size: 'thumb' | 'large' }
   // 视频连上了不等于画面出来了：第一帧解出来之前继续显示截图，免得一打开是黑屏
   const [gotFrame, setGotFrame] = useState(false)
   const down = useRef<{ x: number; y: number; landscape: boolean; at: number; moveAt: number; right: boolean } | null>(null)
+  // 右键实时拖拽会话（dobox 那样鼠标跟手，踩坑 #186）：按下开 dragstart，移动实时发 dragmove，松开 dragend。
+  // mode: pending=还在开；stream=小助手支持、走实时流；fallback=老小助手不支持、松手时退回一次性 draganddrop。
+  const dragSess = useRef<{ mode: 'pending' | 'stream' | 'fallback'; start: Promise<unknown>; sx: number; sy: number; moved: boolean; lastSent: number } | null>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const imgRef = useRef<HTMLImageElement>(null)
@@ -195,38 +198,74 @@ export function LiveScreen({ id, size }: { id: string; size: 'thumb' | 'large' }
       if (!p) return
       down.current = { x: p.x, y: p.y, landscape: p.landscape, at: Date.now(), moveAt: 0, right: event.button === 2 }
       try { event.currentTarget.setPointerCapture(event.pointerId) } catch { /* 忽略 */ }
+      if (event.button === 2) {
+        // 右键：当场在手机里按下一个真手指，开实时拖拽会话（跟手）
+        const sess = { mode: 'pending' as 'pending' | 'stream' | 'fallback', sx: p.x, sy: p.y, moved: false, lastSent: 0, start: Promise.resolve() as Promise<unknown> }
+        sess.start = ws.input(id, { kind: 'dragstart', x: p.x, y: p.y, landscape: p.landscape })
+          .then(() => { if (dragSess.current === sess && sess.mode === 'pending') sess.mode = 'stream' })
+          .catch(() => { if (dragSess.current === sess) sess.mode = 'fallback' }) // 老小助手不支持：松手时走一次性兜底
+        dragSess.current = sess
+      }
     },
-    // 挡掉浏览器自己的右键菜单（右键的动作在 onPointerUp 里发：点一下=长按、拖=拎起拖走）
+    // 挡掉浏览器自己的右键菜单
     onContextMenu: (event: MouseEvent<HTMLElement>) => { event.preventDefault() },
-    // 记录「真正开始拖」的时刻（按住不动那段不算进滑动时长，否则会变成超慢拖拽）
     onPointerMove: (event: PointerEvent<HTMLElement>) => {
       const d = down.current
-      if (!d || d.moveAt) return
+      if (!d) return
       const p = toDevice(event.currentTarget, event.clientX, event.clientY)
-      if (p && Math.hypot(p.x - d.x, p.y - d.y) >= 8) d.moveAt = Date.now()
+      if (!p) return
+      // 记录「真正开始拖」的时刻（左键滑动时长用；按住不动那段不算）
+      if (!d.moveAt && Math.hypot(p.x - d.x, p.y - d.y) >= 8) d.moveAt = Date.now()
+      // 右键拖拽：实时把鼠标位置发给手机，节流 ~25ms
+      const sess = dragSess.current
+      if (d.right && sess) {
+        if (Math.hypot(p.x - sess.sx, p.y - sess.sy) >= 8) sess.moved = true
+        const now = Date.now()
+        if (sess.mode === 'stream' && now - sess.lastSent >= 25) {
+          sess.lastSent = now
+          void ws.input(id, { kind: 'dragmove', x: p.x, y: p.y, landscape: p.landscape }).catch(() => {})
+        }
+      }
     },
     onPointerUp: (event: PointerEvent<HTMLElement>) => {
       const start = down.current
       const end = toDevice(event.currentTarget, event.clientX, event.clientY)
       down.current = null
       try { event.currentTarget.releasePointerCapture(event.pointerId) } catch { /* 忽略 */ }
-      if (!start || !end) return
-      const moved = Math.hypot(end.x - start.x, end.y - start.y)
-      let req: InputRequest
+      if (!start) return
       if (start.right) {
-        // 右键：点一下=长按（同一点 input swipe 0.6s）；拖=拎起拖走（input draganddrop，起手按住够久才拎得起来）
-        // 拖拽时长放慢到 1.8s：图标明显地「飘」过去，走视频流也看得见动画（之前 1s 太快，一晃就过）
-        req = moved < 24
-          ? { kind: 'swipe', x: start.x, y: start.y, x2: start.x, y2: start.y, durationMs: 600, landscape: start.landscape }
-          : { kind: 'drag', x: start.x, y: start.y, x2: end.x, y2: end.y, durationMs: 1800, landscape: start.landscape }
-      } else {
-        // 左键：没划够 24px=点击，否则=滑动
-        const dragMs = Math.min(600, Math.max(60, Date.now() - (start.moveAt || start.at)))
-        req = moved < 24
-          ? { kind: 'tap', x: start.x, y: start.y, landscape: start.landscape }
-          : { kind: 'swipe', x: start.x, y: start.y, x2: end.x, y2: end.y, durationMs: dragMs, landscape: start.landscape }
+        const sess = dragSess.current
+        dragSess.current = null
+        const ex = end ? end.x : start.x, ey = end ? end.y : start.y
+        const moved = Math.hypot(ex - start.x, ey - start.y)
+        if (!sess) return
+        // 等 dragstart 落定再收尾：支持实时流就 dragend；老小助手不支持就退回一次性 draganddrop / 长按
+        void sess.start.finally(() => {
+          if (sess.mode === 'fallback') {
+            const req: InputRequest = moved < 24
+              ? { kind: 'swipe', x: start.x, y: start.y, x2: start.x, y2: start.y, durationMs: 600, landscape: start.landscape }
+              : { kind: 'drag', x: start.x, y: start.y, x2: ex, y2: ey, durationMs: 1800, landscape: start.landscape }
+            void ws.input(id, req).then(() => setTick((t) => t + 1)).catch(() => {})
+          } else {
+            void ws.input(id, { kind: 'dragend', x: ex, y: ey, landscape: start.landscape }).then(() => setTick((t) => t + 1)).catch(() => {})
+          }
+        })
+        return
       }
+      // 左键：没划够 24px=点击，否则=滑动
+      if (!end) return
+      const moved = Math.hypot(end.x - start.x, end.y - start.y)
+      const dragMs = Math.min(600, Math.max(60, Date.now() - (start.moveAt || start.at)))
+      const req: InputRequest = moved < 24
+        ? { kind: 'tap', x: start.x, y: start.y, landscape: start.landscape }
+        : { kind: 'swipe', x: start.x, y: start.y, x2: end.x, y2: end.y, durationMs: dragMs, landscape: start.landscape }
       void ws.input(id, req).then(() => setTick((t) => t + 1))
+    },
+    onPointerCancel: (event: PointerEvent<HTMLElement>) => {
+      down.current = null
+      try { event.currentTarget.releasePointerCapture(event.pointerId) } catch { /* 忽略 */ }
+      const sess = dragSess.current
+      if (sess) { dragSess.current = null; void sess.start.finally(() => { void ws.input(id, { kind: 'dragend', x: sess.sx, y: sess.sy }).catch(() => {}) }) }
     }
   } : {}
 

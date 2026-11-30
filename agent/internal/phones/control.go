@@ -264,6 +264,15 @@ func (s *Service) Input(ctx context.Context, id string, req InputRequest) error 
 		}
 		return s.SetClipboard(ctx, id, req.Text, true)
 	}
+	// 实时拖拽（dobox 那样鼠标跟手，踩坑 #186）：右键按下/移动/松开分别走 drag.go 的会话。
+	switch req.Kind {
+	case "dragstart":
+		return s.dragStart(ctx, id, req.X, req.Y)
+	case "dragmove":
+		return s.dragMove(id, req.X, req.Y)
+	case "dragend":
+		return s.dragEnd(id, req.X, req.Y)
+	}
 	if req.Kind == "text" && req.Human && req.Text != "" && len(req.Text) <= 500 && isPlainASCII(req.Text) {
 		if err := s.requireRunning(ctx, id, true); err != nil {
 			return err
