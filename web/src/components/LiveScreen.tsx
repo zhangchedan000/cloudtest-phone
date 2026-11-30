@@ -155,20 +155,25 @@ export function LiveScreen({ id, size }: { id: string; size: 'thumb' | 'large' }
       const p = toDevice(lw.el, lw.clientX, lw.clientY)
       if (!p) return
       const dh = p.dh
-      const dist = Math.min(dh * 0.75, Math.max(dh * 0.1, Math.abs(acc) * dh / 650))
+      // acc 已归一化成「像素」量。映射成设备上的滑动距离：温和些、别一次冲 3/4 屏（冲过头=跳）。
+      const dist = Math.min(dh * 0.5, Math.max(dh * 0.06, Math.abs(acc) * dh / 800))
       const fingerUp = acc > 0           // 滚轮下滚=想看下面内容=手指向上滑
       const midY = dh / 2, half = dist / 2
       const cy = (v: number) => Math.min(dh, Math.max(0, Math.round(v)))
+      // 时长跟距离走（约 2.3 像素/ms）：让它更像「拖动」而不是「甩动」，减少安卓惯性滚动冲过头。
+      const durationMs = Math.min(450, Math.max(140, Math.round(dist / 2.3)))
       void ws.input(id, {
         kind: 'swipe', x: p.x, y: cy(fingerUp ? midY + half : midY - half),
-        x2: p.x, y2: cy(fingerUp ? midY - half : midY + half), durationMs: 150, landscape: p.landscape
+        x2: p.x, y2: cy(fingerUp ? midY - half : midY + half), durationMs, landscape: p.landscape
       }).then(() => setTick((t) => t + 1)).catch(() => {})
     }
     const onWheel = (e: WheelEvent) => {
       e.preventDefault()
       const el = activeMedia()
       if (!el) return
-      wheelAcc.current += e.deltaY
+      // 不同鼠标/触控板/系统的 deltaY 单位不一样（0=像素 1=行 2=页），统一成像素，映射才一致（修「不准」）。
+      const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1
+      wheelAcc.current += e.deltaY * unit
       lastWheel.current = { el, clientX: e.clientX, clientY: e.clientY }
       if (!wheelTimer.current) wheelTimer.current = window.setTimeout(flush, 70)
     }
