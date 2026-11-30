@@ -370,10 +370,16 @@ func (d *Device) Swipe(x1, y1, x2, y2, durMs int) error {
 	}
 	const frame = 8333 * time.Microsecond // 120Hz
 	n := int(time.Duration(durMs)*time.Millisecond/frame) + 1
+	// 首帧就跨过安卓的「触摸门槛」（ScaledTouchSlop，约 16~24px）：手指一按下就立刻移出门槛，
+	// 安卓马上当成「滑动」，绝不会因为在起点附近停留而误判成「长按」（踩坑 #179：鼠标滑动偶发弹长按菜单）。
+	base := 0.0
+	if length > 0 {
+		base = math.Min(30, length) / length
+	}
 	start := time.Now()
 	for i := 1; i <= n; i++ {
 		t := float64(i) / float64(n)
-		e := 1 - math.Pow(1-t, 2.2) // 先快后慢
+		e := base + (1-base)*(1-math.Pow(1-t, 2.2)) // 起步越过门槛，再先快后慢滑到终点
 		arc := math.Sin(math.Pi*t) * bow
 		x := sx + dx*e + nx*arc + r.NormFloat64()*0.5
 		y := sy + dy*e + ny*arc + r.NormFloat64()*0.5

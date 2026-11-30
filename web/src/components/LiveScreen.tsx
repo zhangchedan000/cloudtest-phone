@@ -207,7 +207,9 @@ export function LiveScreen({ id, size }: { id: string; size: 'thumb' | 'large' }
       const moved = Math.hypot(end.x - start.x, end.y - start.y)
       // 滑动时长只算拖动那段，并限制在适合滚动 / 翻页的区间（60~600ms）：快划就是甩动翻页，慢拖也能跟手滚
       const dragMs = Math.min(600, Math.max(60, Date.now() - (start.moveAt || start.at)))
-      void (moved < 12
+      // 没划够 30px（设备像素）就当点击：极小的抖动/误拖不发滑动，免得在安卓那边被当成长按弹菜单（踩坑 #179）。
+      // 真要滑动/翻页本来就会拖得更远；滑动那条由触摸注入保证一按下就跨过安卓触摸门槛，不会误长按。
+      void (moved < 30
         ? ws.input(id, { kind: 'tap', x: start.x, y: start.y, landscape: start.landscape })
         : ws.input(id, { kind: 'swipe', x: start.x, y: start.y, x2: end.x, y2: end.y, durationMs: dragMs, landscape: start.landscape })
       ).then(() => setTick((t) => t + 1))
