@@ -238,7 +238,7 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 /* 单台手机的弹出窗口（#window=<id>）：照魔云腾——左边手机画面铺满 + 右侧功能栏，底部一条导航键，没有顶栏 */
 .pp-window { height: 100vh; display: flex; flex-direction: column; background: #000; }
 .pp-window-body { flex: 1; min-height: 0; overflow: hidden; padding: 0; display: flex; }
-.pp-window .pp-detail { flex: 1; min-height: 0; width: 100%; gap: 0; }
+.pp-window .pp-detail { flex: 1; min-height: 0; width: 100%; gap: 0; flex-direction: column; align-items: stretch; } /* 竖排并拉伸，画面才撑满高度（踩坑 #182） */
 .pp-window .pp-detail-screen { flex: 1; min-height: 0; width: 100%; gap: 0; }
 /* 手机画面 + 右侧功能栏占满上方（整块黑都是屏幕），底栏贴最底 */
 .pp-window .pp-stage { flex: 1; min-height: 0; }
