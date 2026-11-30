@@ -251,6 +251,16 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-phone-large .pp-phone-screen:has(.pp-live-landscape) { width: 640px; height: 300px; }
 .pp-proxy-switch { width: 300px; max-width: 100%; margin-bottom: 4px; }
 
+/* 网页内浮窗（手机投屏，点一下置顶、可拖可缩放，踩坑 #182） */
+.pp-float { position: fixed; display: flex; flex-direction: column; background: #000; border: 1px solid var(--fb-line); border-radius: 10px; box-shadow: 0 10px 40px rgba(0,0,0,.45); overflow: hidden; }
+.pp-float-bar { flex: none; height: 30px; display: flex; align-items: center; gap: 8px; padding: 0 6px 0 10px; background: var(--fb-surface); border-bottom: 1px solid var(--fb-line); cursor: move; user-select: none; touch-action: none; }
+.pp-float-title { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pp-float-x { flex: none; width: 24px; height: 22px; border: none; background: transparent; color: var(--fb-text, #333); cursor: pointer; border-radius: 5px; display: flex; align-items: center; justify-content: center; }
+.pp-float-x:hover { background: #ff4d4f; color: #fff; }
+.pp-float-body { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+.pp-float-body .pp-window { height: 100%; }
+.pp-float-resize { position: absolute; right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize; touch-action: none; background: linear-gradient(135deg, transparent 50%, var(--fb-line) 50%, var(--fb-line) 60%, transparent 60%, transparent 72%, var(--fb-line) 72%, var(--fb-line) 82%, transparent 82%); }
+
 /* 控制台（仿魔云腾客户端布局） */
 .pp-console { display: flex; gap: 0; height: calc(100vh - 110px); min-height: 520px; border: 1px solid var(--fb-line); border-radius: 12px; overflow: hidden; background: var(--fb-surface); }
 .pp-console-side { width: 270px; flex: none; display: flex; flex-direction: column; gap: 10px; padding: 12px; border-right: 1px solid var(--fb-line); }

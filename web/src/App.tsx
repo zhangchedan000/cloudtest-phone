@@ -27,7 +27,7 @@ const PAGES: { key: string; label: string; icon: ReactNode; render: () => ReactN
 function PhoneWindow({ id }: { id: string }) {
   const ws = useWorkspace()
   const phone = ws.phones.find((p) => p.id === id)
-  useEffect(() => { if (phone) document.title = `${phone.name} · 云测机` }, [phone?.name])
+  useEffect(() => { if (phone) document.title = phone.name }, [phone?.name])
   if (ws.mode === 'loading') return <Spin className="pp-login" />
   if (ws.mode === 'login') return <div className="pp-login"><b>请先在主页面登录</b></div>
   if (!phone) return <div className="pp-login"><b>找不到这台手机（可能已经删除）</b></div>
