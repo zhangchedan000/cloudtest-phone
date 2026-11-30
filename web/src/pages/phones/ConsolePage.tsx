@@ -11,7 +11,7 @@ import type { Phone } from '@/data/types'
 import { GroupsModal } from './GroupsModal'
 import { NewPhoneModal } from './NewPhoneModal'
 import { PhoneDrawer } from './PhoneDrawer'
-import { openPhoneWindow } from './phoneWindow'
+import { openPhoneView } from './phoneWindow'
 
 /** 一条批量任务记录（任务列表里显示）。 */
 interface Task { id: number; at: Date; what: string; count: number; state: 'running' | 'done' | 'failed'; detail?: string }
@@ -85,7 +85,7 @@ export function ConsolePage() {
     const r = ws.phones.filter((p) => ids.includes(p.id) && p.status === 'running')
     if (!r.length) { message.warning('选中的手机没有在运行的'); return }
     let blocked = 0
-    for (const p of r) if (!openPhoneWindow(p)) blocked++
+    for (const p of r) if (!openPhoneView(p)) blocked++
     if (blocked) message.warning('浏览器拦住了弹出窗口：在地址栏右边选「始终允许」后再点一次')
     setTasks((t) => [{ id: nextId.current++, at: new Date(), what: '批量投屏', count: r.length, state: 'done' as const } as Task, ...t])
   }
@@ -117,7 +117,7 @@ export function ConsolePage() {
       { key: 'delete', label: '删除', danger: true }
     ],
     onClick: ({ key }: { key: string }) => {
-      if (key === 'open') openPhoneWindow(p)
+      if (key === 'open') openPhoneView(p)
       else if (key === 'suspend') void ws.suspend([p.id])
       else if (key === 'resume') void ws.resume([p.id])
       else if (key === 'start') batchStart([p.id])
@@ -169,7 +169,7 @@ export function ConsolePage() {
               </div>
               {!collapsed.includes(g.key) && g.phones.map((p) => (
                 <Dropdown key={p.id} trigger={['contextMenu']} menu={contextMenu(p)}>
-                <div className="pp-tree-row pp-tree-phone" onClick={() => (p.status === 'running' ? openPhoneWindow(p) : setEditing(p))}>
+                <div className="pp-tree-row pp-tree-phone" onClick={() => (p.status === 'running' ? openPhoneView(p) : setEditing(p))}>
                   <Checkbox checked={selected.includes(p.id)} onClick={(e) => e.stopPropagation()} onChange={(e) => toggle(p.id, e.target.checked)} />
                   <MobileOutlined /> <span className="pp-tree-name">{p.name}</span><StatusDot status={p.status} />
                 </div>
@@ -215,14 +215,14 @@ export function ConsolePage() {
             {list.map((p) => (
               <Dropdown key={p.id} trigger={['contextMenu']} menu={contextMenu(p)}>
               <div className={`pp-console-tile ${selected.includes(p.id) ? 'pp-console-tile-on' : ''}`}>
-                <div className="pp-console-screen" onClick={() => (p.status === 'running' ? openPhoneWindow(p) : setEditing(p))}>
+                <div className="pp-console-screen" onClick={() => (p.status === 'running' ? openPhoneView(p) : setEditing(p))}>
                   <PhoneScreen id={p.id} status={p.status} name={p.name} seed={p.name.length + p.id.charCodeAt(5)} />
                 </div>
                 <div className="pp-console-tile-foot">
                   <Checkbox checked={selected.includes(p.id)} onChange={(e) => toggle(p.id, e.target.checked)} />
                   <Tooltip title={`${String(ws.modelOf(p)?.values.marketName ?? '')} · A${p.androidVersion}`}><span className="pp-tree-name">{p.name}</span></Tooltip>
                   {p.status === 'running' || p.status === 'starting'
-                    ? <Tooltip title="打开"><Button size="small" type="text" icon={<CaretRightOutlined />} onClick={() => openPhoneWindow(p)} /></Tooltip>
+                    ? <Tooltip title="打开"><Button size="small" type="text" icon={<CaretRightOutlined />} onClick={() => openPhoneView(p)} /></Tooltip>
                     : <Tooltip title={blocksStart(ws.issuesOf(p)) ? '有错误不能开机' : '开机'}><Button size="small" type="text" disabled={blocksStart(ws.issuesOf(p))} icon={<CaretRightOutlined />} onClick={() => batchStart([p.id])} /></Tooltip>}
                   <Tooltip title="关机"><Button size="small" type="text" disabled={p.status !== 'running' && p.status !== 'starting'} icon={<span className="pp-stop-square" />} onClick={() => batchStop([p.id])} /></Tooltip>
                 </div>
@@ -234,7 +234,7 @@ export function ConsolePage() {
           <Table
             size="small" rowKey="id" dataSource={list} pagination={false}
             rowSelection={{ selectedRowKeys: selected, onChange: (k) => setSelected(k as string[]) }}
-            onRow={(p) => ({ onDoubleClick: () => (p.status === 'running' ? openPhoneWindow(p) : setEditing(p)) })}
+            onRow={(p) => ({ onDoubleClick: () => (p.status === 'running' ? openPhoneView(p) : setEditing(p)) })}
             columns={[
               { title: '名称', render: (_, p) => <a onClick={() => setEditing(p)}>{p.name}</a> },
               { title: '状态', render: (_, p) => <StatusDot status={p.status} /> },
@@ -244,7 +244,7 @@ export function ConsolePage() {
               { title: '出口 IP', render: (_, p) => ws.proxyOf(p)?.check?.exitIp ?? '—' },
               { title: '内网 IP', render: (_, p) => p.ip ?? '—' },
               { title: '检查', render: (_, p) => <IssueBadge issues={ws.issuesOf(p)} /> },
-              { title: '', render: (_, p) => <Space size={4}>{p.status === 'running' ? <><Button size="small" onClick={() => openPhoneWindow(p)}>打开</Button><Button size="small" onClick={() => void ws.suspend([p.id])}>待机</Button><Button size="small" onClick={() => batchStop([p.id])}>关机</Button></> : p.status === 'suspended' ? <><Button size="small" type="primary" onClick={() => void ws.resume([p.id])}>恢复</Button><Button size="small" onClick={() => batchStop([p.id])}>关机</Button></> : <Button size="small" type="primary" disabled={blocksStart(ws.issuesOf(p))} onClick={() => batchStart([p.id])}>开机</Button>}<Button size="small" onClick={() => setEditing(p)}>编辑</Button></Space> }
+              { title: '', render: (_, p) => <Space size={4}>{p.status === 'running' ? <><Button size="small" onClick={() => openPhoneView(p)}>打开</Button><Button size="small" onClick={() => void ws.suspend([p.id])}>待机</Button><Button size="small" onClick={() => batchStop([p.id])}>关机</Button></> : p.status === 'suspended' ? <><Button size="small" type="primary" onClick={() => void ws.resume([p.id])}>恢复</Button><Button size="small" onClick={() => batchStop([p.id])}>关机</Button></> : <Button size="small" type="primary" disabled={blocksStart(ws.issuesOf(p))} onClick={() => batchStart([p.id])}>开机</Button>}<Button size="small" onClick={() => setEditing(p)}>编辑</Button></Space> }
             ]}
           />
         )}
