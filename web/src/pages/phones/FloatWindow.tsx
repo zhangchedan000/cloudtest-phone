@@ -16,8 +16,9 @@ export function FloatWindow({ title, index, z, onFocus, onClose, children }: {
   children: ReactNode
 }) {
   const [box, setBox] = useState(() => {
-    const w = 420
-    const h = Math.min(820, Math.max(420, window.innerHeight - 90))
+    // 默认尺寸按竖屏手机的比例来（宽 ≈ 画面高×0.46 + 右侧功能栏），尽量少留黑边
+    const h = Math.min(820, Math.max(460, window.innerHeight - 80))
+    const w = Math.round((h - 80) * 0.46 + 48)
     return {
       x: clamp(70 + index * 34, 8, Math.max(8, window.innerWidth - w - 8)),
       y: clamp(64 + index * 34, 8, Math.max(8, window.innerHeight - 120)),
