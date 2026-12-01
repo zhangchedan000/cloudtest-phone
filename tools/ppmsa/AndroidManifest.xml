@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- com.mdid.msa：移动安全联盟统一补充设备标识服务（OAID）。真机由 OEM 预装，这里我们自己做一个塞进系统镜像，
+     让 App 里的 MSA SDK（miit_mdid）在找不到各厂商专属接口时兜底连到这个服务、读到我们按机生成的 OAID。
+     targetSdk 25：避开安卓 8+「startForegroundService 必须 startForeground」的强制（客户端会用它拉起 MsaKlService）；
+     ≥23 所以安卓 14/15/16 都能装。两个服务名必须和 SDK 里写死的 ComponentName 完全一致。 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.mdid.msa"
+    android:versionCode="1"
+    android:versionName="1.0.0">
+
+    <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="25" />
+
+    <application
+        android:label="MSA"
+        android:allowBackup="false"
+        android:hasCode="true">
+
+        <!-- 唤醒服务：客户端先 start 它（触发标识生成），我们的值早已由管家注入属性，这里是个空壳即可 -->
+        <service
+            android:name="com.mdid.msa.service.MsaKlService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.bun.msa.action.start.service" />
+            </intent-filter>
+        </service>
+
+        <!-- 取标识服务：客户端 bind 它，通过 AIDL MsaIdInterface.getOAID() 拿 OAID -->
+        <service
+            android:name="com.mdid.msa.service.MsaIdService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.bun.msa.action.bindto.service" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

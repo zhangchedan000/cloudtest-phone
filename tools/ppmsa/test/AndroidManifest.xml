@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- OAID 测试读端（只用于验收，不进生产镜像）。装了后 am start 启动，读 logcat PPOAIDTEST 看 OAID。 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.pp.oaidtest"
+    android:versionCode="1"
+    android:versionName="1.0">
+
+    <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="28" />
+
+    <application android:label="OAID Test" android:allowBackup="false">
+        <activity android:name="com.pp.oaidtest.MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
