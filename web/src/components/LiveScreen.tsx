@@ -19,9 +19,11 @@ function savedQuality(): Quality {
   return 'normal'
 }
 
-// 实时拖拽（dobox 那样鼠标跟手，踩坑 #186）：后端已实现并验证连续手势能用，但「从抽屉拎图标到桌面」
-// 的长按拾取时序还没在真机上调稳，暂时关掉、右键拖拽先走稳定的一次性 draganddrop。调好再开。
-const LIVE_DRAG = false
+// 实时拖拽（dobox 那样鼠标跟手，踩坑 #186）：右键按下在手机里按下真手指、鼠标移动实时跟手、松开抬手。
+// 实机验证（手机-3）：忠实流 + 按下后先按住 DRAG_HOLD_MS（手指停在图标上触发长按拾取）再开始跟手，
+// 能把 App 从抽屉拎到桌面。按住期间不送移动，手指就停在起点，和真手机「长按拎起再拖」一个道理。
+const LIVE_DRAG = true
+const DRAG_HOLD_MS = 480 // 按住多久算拎起（实测 0.5s 稳；小于桌面长按阈值拎不起来）
 
 /**
  * 运行中设备的实时画面。
@@ -45,7 +47,7 @@ export function LiveScreen({ id, size }: { id: string; size: 'thumb' | 'large' }
   const down = useRef<{ x: number; y: number; landscape: boolean; at: number; moveAt: number; right: boolean } | null>(null)
   // 右键实时拖拽会话（dobox 那样鼠标跟手，踩坑 #186）：按下开 dragstart，移动实时发 dragmove，松开 dragend。
   // mode: pending=还在开；stream=小助手支持、走实时流；fallback=老小助手不支持、松手时退回一次性 draganddrop。
-  const dragSess = useRef<{ mode: 'pending' | 'stream' | 'fallback'; start: Promise<unknown>; sx: number; sy: number; moved: boolean; lastSent: number } | null>(null)
+  const dragSess = useRef<{ mode: 'pending' | 'stream' | 'fallback'; start: Promise<unknown>; sx: number; sy: number; moved: boolean; lastSent: number; downAt: number } | null>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const imgRef = useRef<HTMLImageElement>(null)
@@ -204,7 +206,7 @@ export function LiveScreen({ id, size }: { id: string; size: 'thumb' | 'large' }
       try { event.currentTarget.setPointerCapture(event.pointerId) } catch { /* 忽略 */ }
       if (event.button === 2 && LIVE_DRAG) {
         // 右键：当场在手机里按下一个真手指，开实时拖拽会话（跟手）
-        const sess = { mode: 'pending' as 'pending' | 'stream' | 'fallback', sx: p.x, sy: p.y, moved: false, lastSent: 0, start: Promise.resolve() as Promise<unknown> }
+        const sess = { mode: 'pending' as 'pending' | 'stream' | 'fallback', sx: p.x, sy: p.y, moved: false, lastSent: 0, downAt: Date.now(), start: Promise.resolve() as Promise<unknown> }
         sess.start = ws.input(id, { kind: 'dragstart', x: p.x, y: p.y, landscape: p.landscape })
           .then(() => { if (dragSess.current === sess && sess.mode === 'pending') sess.mode = 'stream' })
           .catch(() => { if (dragSess.current === sess) sess.mode = 'fallback' }) // 老小助手不支持：松手时走一次性兜底
@@ -225,7 +227,8 @@ export function LiveScreen({ id, size }: { id: string; size: 'thumb' | 'large' }
       if (d.right && sess) {
         if (Math.hypot(p.x - sess.sx, p.y - sess.sy) >= 8) sess.moved = true
         const now = Date.now()
-        if (sess.mode === 'stream' && now - sess.lastSent >= 25) {
+        // 先按住 DRAG_HOLD_MS（手指停在起点、不送移动）把图标拎起来，之后再实时跟手，节流 ~25ms
+        if (sess.mode === 'stream' && now - sess.downAt >= DRAG_HOLD_MS && now - sess.lastSent >= 25) {
           sess.lastSent = now
           void ws.input(id, { kind: 'dragmove', x: p.x, y: p.y, landscape: p.landscape }).catch(() => {})
         }
