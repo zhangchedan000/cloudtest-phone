@@ -31,6 +31,9 @@
     { "key": "wifiMac", "group": "ids", "label": "WiFi MAC", "type": "mac", "modes": ["random", "manual"], "apply": "restart", "sink": { "kind": "netif", "names": ["wlan0"] } },
     { "key": "bluetoothMac", "group": "ids", "label": "蓝牙 MAC", "type": "mac", "modes": ["random", "manual"], "apply": "restart", "sink": { "kind": "setting", "names": ["secure:bluetooth_address"] } },
     { "key": "gaid", "group": "ids", "label": "广告 ID", "type": "uuid", "modes": ["random", "manual"], "apply": "restart", "sink": { "kind": "app-data", "names": ["gms:adid"] } },
+    { "key": "oaid", "group": "ids", "label": "OAID（国内广告 ID）", "type": "uuid", "modes": ["random", "manual"], "apply": "restart", "sink": { "kind": "prop", "names": ["ro.pp.oaid"] }, "note": "移动安全联盟匿名设备标识，国内 App 用它追踪/去重设备；经内置 com.mdid.msa 服务提供给 App" },
+    { "key": "vaid", "group": "ids", "label": "VAID（开发者内）", "type": "uuid", "modes": ["random", "manual"], "apply": "restart", "sink": { "kind": "prop", "names": ["ro.pp.vaid"] }, "note": "同一开发者下的设备标识，随 OAID 一起由 com.mdid.msa 提供" },
+    { "key": "aaid", "group": "ids", "label": "AAID（应用内）", "type": "uuid", "modes": ["random", "manual"], "apply": "restart", "sink": { "kind": "prop", "names": ["ro.pp.aaid"] }, "note": "单应用内的设备标识，随 OAID 一起由 com.mdid.msa 提供" },
 
     { "key": "socModel", "group": "hardware", "label": "芯片型号", "type": "string", "modes": ["model", "manual"], "apply": "restart", "sink": { "kind": "prop", "names": ["ro.soc.model"] } },
     { "key": "boardPlatform", "group": "hardware", "label": "硬件平台名（ro.hardware / ro.board.platform）", "type": "string", "modes": ["model", "manual"], "apply": "image", "stage": "later", "note": "安卓按这两个名字加载硬件驱动，启动参数改了会开不了机（实测）。要编译镜像时连驱动文件名一起改。", "sink": { "kind": "image", "names": ["ro.hardware", "ro.board.platform"] } },
