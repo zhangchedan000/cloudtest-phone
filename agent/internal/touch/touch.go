@@ -320,22 +320,17 @@ func (d *Device) up() error {
 }
 
 // 实时拖拽（dobox 那样的鼠标跟手）：按下一个手指、持续移动、最后抬起——全程不松手，图标被拎起来跟着走。
-// 关键时序（踩坑 #186，在带谷歌桌面上调）：
-//   - 按下后先在起点「按住」dragPickup 这么久（手指不动），谷歌桌面才会把图标「拎起来」（长按拾取）；之前来的移动先攒着不发。
-//   - 要是整个过程一下都没动过（纯右键单击），就当「长按菜单」：保持到 dragLongPress 再抬起。
-const (
-	dragPickup    = 320 * time.Millisecond // 拎起图标要按住的时长（略大于桌面长按阈值）
-	dragLongPress = 500 * time.Millisecond // 没拖动时当长按，保持到这个时长再抬
-)
+// 原则（踩坑 #186）：像 dobox 一样「忠实流」——每一下移动立刻执行、不丢不攒、不自作主张合成按住。
+// 「按住拎起图标」交给调用方（前端）把握：按住到位了再开始送移动（手指就停在起点触发长按拾取），
+// 这样时序在前端调、不用反复重启手机。只保留一条：整个过程一下都没动过（纯右键单击）= 长按菜单。
+const dragLongPress = 500 * time.Millisecond // 没拖动时当长按，保持到这个时长再抬
 
 // Drag 一次实时拖拽会话（持有触摸屏锁，直到 End/Abort）。
 type Drag struct {
-	d      *Device
-	f      finger
-	down   time.Time
-	moved  bool
-	lastX  float64
-	lastY  float64
+	d     *Device
+	f     finger
+	down  time.Time
+	moved bool
 }
 
 // StartDrag 按下手指开始一次拖拽（之后 Move/End）。会一直占着触摸屏，直到 End 或 Abort。
@@ -347,27 +342,20 @@ func (d *Device) StartDrag(x, y int) (*Drag, error) {
 		d.mu.Unlock()
 		return nil, err
 	}
-	return &Drag{d: d, f: f, down: time.Now(), lastX: fx, lastY: fy}, nil
+	return &Drag{d: d, f: f, down: time.Now()}, nil
 }
 
-// Move 手指移到新位置。拎起图标之前（dragPickup 内）手指先停在起点、只记录意图，到点后才真的跟手。
+// Move 手指移到新位置——立刻执行，忠实跟手（像真手指 / dobox）。
 func (g *Drag) Move(x, y int) error {
 	g.moved = true
-	g.lastX, g.lastY = float64(x), float64(y)
-	if time.Since(g.down) < dragPickup {
-		return nil // 还在「按住拎起」阶段，手指先不动
-	}
 	g.f.wobble(g.d.rnd)
-	return g.d.move(g.lastX, g.lastY, g.f)
+	return g.d.move(float64(x), float64(y), g.f)
 }
 
-// End 抬起手指结束拖拽。拖过=移到终点再抬；一下没动过=当长按，保持够时长再抬。
+// End 抬起手指结束拖拽。拖过=直接抬（最后一帧已经在终点）；一下没动过=当长按，保持够时长再抬。
 func (g *Drag) End(x, y int) error {
 	defer g.d.mu.Unlock()
 	if g.moved {
-		if wait := dragPickup - time.Since(g.down); wait > 0 {
-			time.Sleep(wait) // 太快了也先让它拎起来
-		}
 		g.f.wobble(g.d.rnd)
 		_ = g.d.move(float64(x), float64(y), g.f)
 		return g.d.up()
