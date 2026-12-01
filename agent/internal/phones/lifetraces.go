@@ -3,6 +3,7 @@ package phones
 import (
 	"context"
 	"fmt"
+	"log"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -48,23 +49,34 @@ func (s *Service) seedLifeTraces(ctx context.Context, id string, p store.Phone) 
 	if !wasOn {
 		_, _ = s.run.Run(ctx, "docker", "exec", name, "settings", "put", "global", "adb_enabled", "1")
 		_, _ = s.run.Run(ctx, "docker", "exec", name, "setprop", "persist.sys.usb.config", "adb")
-		time.Sleep(2 * time.Second) // 等 adbd 起来
 	}
 	defer func() {
 		if !wasOn {
-			_, _ = s.run.Run(ctx, "docker", "exec", name, "settings", "put", "global", "adb_enabled", "0")
-			_, _ = s.run.Run(ctx, "docker", "exec", name, "setprop", "persist.sys.usb.config", "none")
+			_, _ = s.run.Run(context.Background(), "docker", "exec", name, "settings", "put", "global", "adb_enabled", "0")
+			_, _ = s.run.Run(context.Background(), "docker", "exec", name, "setprop", "persist.sys.usb.config", "none")
 		}
 	}()
-	// 3) adb 连上，灌数据
+	// 3) 等 adbd 起来、授权生效，连上（开机刚完成时 adbd 可能还没起、key 还没加载，要重试）
 	target := p.IP + ":5555"
-	_, _ = s.run.Run(ctx, "adb", "disconnect", target)
-	if out, err := s.run.Run(ctx, "adb", "connect", target); err != nil || !strings.Contains(out, "connected") {
+	defer func() { _, _ = s.run.Run(context.Background(), "adb", "disconnect", target) }()
+	ready := false
+	for i := 0; i < 20 && ctx.Err() == nil; i++ {
+		_, _ = s.run.Run(ctx, "adb", "disconnect", target)
+		_, _ = s.run.Run(ctx, "adb", "connect", target)
+		if out, err := s.run.Run(ctx, "adb", "-s", target, "shell", "echo pp_ready"); err == nil && strings.Contains(out, "pp_ready") {
+			ready = true
+			break
+		}
+		time.Sleep(3 * time.Second)
+	}
+	if !ready {
+		log.Printf("手机 %s：生活痕迹——adb 一直连不上/没授权，跳过", id)
 		return
 	}
-	defer func() { _, _ = s.run.Run(ctx, "adb", "disconnect", target) }()
+	// 4) 灌通讯录 + 通话
 	script := lifeInjectScript(lifeSeed(id, p))
-	if _, err := s.run.Run(ctx, "adb", "-s", target, "shell", script); err != nil {
+	if out, err := s.run.Run(ctx, "adb", "-s", target, "shell", script); err != nil || !strings.Contains(out, "pp_life_ok") {
+		log.Printf("手机 %s：生活痕迹——灌数据失败：%v %s", id, err, out)
 		return
 	}
 	// 4) 几条短信（modem 注入，走正规收信路；时间就是现在，当作「最近收到的」）
@@ -178,7 +190,7 @@ func lifeInjectScript(contacts []lifeContact, calls []string) string {
 	b.WriteString("set +e\n")
 	for _, c := range contacts {
 		// 建 raw_contact → 取刚建的 _id → 插姓名、电话
-		b.WriteString(`rid=$(content insert --uri content://com.android.contacts/raw_contacts --bind account_name:n: --bind account_type:n: >/dev/null 2>&1; content query --uri content://com.android.contacts/raw_contacts --projection _id --sort "_id DESC" 2>/dev/null | head -1 | grep -oE "[0-9]+")` + "\n")
+		b.WriteString(`rid=$(content insert --uri content://com.android.contacts/raw_contacts --bind account_name:n: --bind account_type:n: >/dev/null 2>&1; content query --uri content://com.android.contacts/raw_contacts --projection _id --sort "_id DESC" 2>/dev/null | head -1 | grep -oE "_id=[0-9]+" | grep -oE "[0-9]+")` + "\n")
 		b.WriteString(`[ -n "$rid" ] && content insert --uri content://com.android.contacts/data --bind raw_contact_id:i:$rid --bind mimetype:s:vnd.android.cursor.item/name --bind data1:s:` + shq(c.name) + ` >/dev/null 2>&1` + "\n")
 		b.WriteString(`[ -n "$rid" ] && content insert --uri content://com.android.contacts/data --bind raw_contact_id:i:$rid --bind mimetype:s:vnd.android.cursor.item/phone_v2 --bind data1:s:` + shq(c.num) + ` --bind data2:i:2 >/dev/null 2>&1` + "\n")
 	}
