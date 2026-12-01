@@ -22,6 +22,7 @@ import (
 // 短信 provider 只许默认短信 App 写，content 插不进 → 用管家现成的 modem 注入几条（走正规收信路）。marker 防重复。
 
 const lifeMarker = "/data/local/tmp/.pp_life_seeded"
+const lifeSMSMarker = "/data/local/tmp/.pp_life_sms" // 短信删不掉（镜像只许默认短信 App 删），单独记「已发过」防重试重发
 
 // seedLifeTraces 开机后一次性灌通讯录 + 通话记录 + 几条短信。失败不影响别的（尽力而为）。
 func (s *Service) seedLifeTraces(ctx context.Context, id string, p store.Phone) {
@@ -33,9 +34,26 @@ func (s *Service) seedLifeTraces(ctx context.Context, id string, p store.Phone) 
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	name := containerName(id)
-	if out, _ := s.run.Run(ctx, "docker", "exec", name, "sh", "-c", "[ -f "+lifeMarker+" ] && echo y"); strings.TrimSpace(out) == "y" {
+	has := func(marker string) bool {
+		out, _ := s.run.Run(ctx, "docker", "exec", name, "sh", "-c", "[ -f "+marker+" ] && echo y")
+		return strings.TrimSpace(out) == "y"
+	}
+	contactsDone, smsDone := has(lifeMarker), has(lifeSMSMarker)
+	if contactsDone && smsDone {
 		return
 	}
+	// 一、通讯录 + 通话（走 adb，marker 没置位才做；灌入本身幂等，重试不会重复）
+	if !contactsDone {
+		s.seedContactsCalls(ctx, id, p, name)
+	}
+	// 二、短信（走 modem，不需要 adb；自己的子 marker 防重发，telephony 没就绪就等下次开机补）
+	if !smsDone {
+		s.seedHistorySMS(ctx, id)
+	}
+}
+
+// seedContactsCalls 走 adb 把通讯录 + 通话记录灌进去，成功后置 lifeMarker。
+func (s *Service) seedContactsCalls(ctx context.Context, id string, p store.Phone, name string) {
 	pub, err := boardADBPub(ctx, s)
 	if err != nil || pub == "" {
 		return
@@ -74,15 +92,12 @@ func (s *Service) seedLifeTraces(ctx context.Context, id string, p store.Phone) 
 		log.Printf("手机 %s：生活痕迹——adb 一直连不上/没授权，跳过", id)
 		return
 	}
-	// 4) 灌通讯录 + 通话
+	// 4) 灌通讯录 + 通话（幂等：脚本开头先按本机号码删旧的再插）
 	script := lifeInjectScript(lifeSeed(id, p))
 	if out, err := s.run.Run(ctx, "adb", "-s", target, "shell", script); err != nil || !strings.Contains(out, "pp_life_ok") {
 		log.Printf("手机 %s：生活痕迹——灌数据失败：%v %s", id, err, out)
 		return
 	}
-	// 4) 几条短信（modem 注入，走正规收信路；时间就是现在，当作「最近收到的」）
-	s.seedHistorySMS(ctx, id)
-	// 5) marker
 	_, _ = s.run.Run(ctx, "docker", "exec", name, "sh", "-c", "touch "+lifeMarker)
 }
 
@@ -108,8 +123,13 @@ func (s *Service) waitTelephonyReady(ctx context.Context, name string) bool {
 // seedHistorySMS 用 modem 注入几条「最近收到的」短信（验证码 / 运营商通知），走正规收信路。
 // 短信 provider 只许默认短信 App 用 content 写，所以借管家现成的 SendSMS（+CMT 上报）。
 func (s *Service) seedHistorySMS(ctx context.Context, id string) {
+	name := containerName(id)
+	// 短信删不掉，靠子 marker 防重试重发（踩坑 #189）：发过就别再发。
+	if out, _ := s.run.Run(ctx, "docker", "exec", name, "sh", "-c", "[ -f "+lifeSMSMarker+" ] && echo y"); strings.TrimSpace(out) == "y" {
+		return
+	}
 	// 先等 telephony 就绪，否则 +CMT 被丢（踩坑 #188）。等不到就不发（宁可没短信，也别发了不落库看着像成功）。
-	if !s.waitTelephonyReady(ctx, containerName(id)) {
+	if !s.waitTelephonyReady(ctx, name) {
 		log.Printf("手机 %s：生活痕迹——telephony 没就绪，跳过短信", id)
 		return
 	}
@@ -132,9 +152,15 @@ func (s *Service) seedHistorySMS(ctx context.Context, id string) {
 		{"12306", "【铁路12306】您的验证码" + code(6) + "，用于登录验证，10分钟内有效，请勿泄露。"},
 	}
 	k := 2 + r.Intn(2) // 发 2~3 条
+	ok := true
 	for i := 0; i < k && i < len(msgs); i++ {
-		_ = s.SendSMS(ctx, id, msgs[i].from, msgs[i].body)
+		if err := s.SendSMS(ctx, id, msgs[i].from, msgs[i].body); err != nil {
+			ok = false
+		}
 		time.Sleep(300 * time.Millisecond)
+	}
+	if ok {
+		_, _ = s.run.Run(ctx, "docker", "exec", name, "sh", "-c", "touch "+lifeSMSMarker)
 	}
 }
 
@@ -210,9 +236,25 @@ func lifeSeed(id string, p store.Phone) ([]lifeContact, []string) {
 }
 
 // lifeInjectScript 生成一段 adb shell 脚本：把通讯录、通话记录用 content insert 灌进去。
+// 幂等（踩坑 #189）：开头先按本机确定性号码删掉已有的联系人/通话——seed 跑一半被 kill（marker 没置位）、
+// 下次重试会用同一批确定性号码再插一遍，不先删就重复（实测 46 条、号码两两重复）。全新机器无匹配=空操作。
 func lifeInjectScript(contacts []lifeContact, calls []string) string {
 	var b strings.Builder
 	b.WriteString("set +e\n")
+	// 先清掉本机这批号码的旧痕迹（联系人按号码查 raw_contact_id 删整条；通话按号码删）
+	nums := map[string]bool{}
+	for _, c := range contacts {
+		nums[c.num] = true
+	}
+	for _, c := range calls {
+		if f := strings.Split(c, "|"); len(f) == 4 {
+			nums[f[0]] = true
+		}
+	}
+	for num := range nums {
+		b.WriteString(`for r in $(content query --uri content://com.android.contacts/data/phones --where "data1='` + num + `'" --projection raw_contact_id 2>/dev/null | grep -oE "raw_contact_id=[0-9]+" | grep -oE "[0-9]+"); do content delete --uri content://com.android.contacts/raw_contacts --where "_id=$r" >/dev/null 2>&1; done` + "\n")
+		b.WriteString(`content delete --uri content://call_log/calls --where "number='` + num + `'" >/dev/null 2>&1` + "\n")
+	}
 	for _, c := range contacts {
 		// 建 raw_contact → 取刚建的 _id → 插姓名、电话
 		b.WriteString(`rid=$(content insert --uri content://com.android.contacts/raw_contacts --bind account_name:n: --bind account_type:n: >/dev/null 2>&1; content query --uri content://com.android.contacts/raw_contacts --projection _id --sort "_id DESC" 2>/dev/null | head -1 | grep -oE "_id=[0-9]+" | grep -oE "[0-9]+")` + "\n")
