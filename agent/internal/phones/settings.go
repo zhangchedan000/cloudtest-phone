@@ -209,8 +209,10 @@ func (s *Service) applySettings(ctx context.Context, id string) {
 		}
 	}
 	// 生活痕迹：新手机没有通讯录/通话/短信，灌一批假数据（对齐魔云腾 baseCfg，lifetraces.go，踩坑 #187）。
-	// 走 adb（shell 域）、一次性，marker 防重复；失败不影响别的。放最后，别拖慢别的开机设置。
-	s.seedLifeTraces(ctx, id, *p)
+	// 走 adb（shell 域）、一次性，marker 防重复；失败不影响别的。**后台 goroutine**：它要分把钟（content
+	// insert 每条经 adb 1~2s + 等 telephony 发短信），绝不能阻塞 applySettings 里后面的设置（尤其预装 #191）。
+	// 用自己的 context.Background()（+ 内部 5min 超时），免得 applySettings 一返回就被取消（踩坑 #192）。
+	go s.seedLifeTraces(context.Background(), id, *p)
 	// 蓝牙：这台有模拟的蓝牙芯片（bluetooth.go）就不管，开关随用户；没有就关掉——安卓默认 bluetooth_on=1，
 	// 开机自动开蓝牙，没芯片时蓝牙 HAL 和 com.android.bluetooth 会连崩几次才放弃（踩坑 #48）。
 	if cur, _ := s.run.Run(ctx, "docker", "exec", name, "settings", "get", "global", "bluetooth_on"); strings.TrimSpace(cur) != "0" && !s.btRunning(ctx, id) {
