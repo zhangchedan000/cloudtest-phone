@@ -22,7 +22,12 @@ fi
 export TMPDIR="${TMPDIR:-${PP_BUILD:-/tmp}/tmp}"; mkdir -p "$TMPDIR"
 W=$(mktemp -d "${PP_BUILD:-/tmp}/tmp-oaid.XXXX")
 trap 'rm -rf "$W"' EXIT
-mkdir -p "$W/overlay/product/app/PpMsa"
+# 放 /system/product/app（= /product/app 的真实路径，短信/浏览器等就在这，开机会被 restorecon 打成
+# system_file 标签 App 才读得了）。踩坑 #191：
+#   ① 直接写 /product 不行——它是指向 /system/product 的符号链接，docker COPY 报「cannot copy to non-directory」；
+#   ② 写 /system/app 也不行——那目录开机不被 restorecon，docker COPY 进去的 apk 没 SELinux 标签，
+#      App 进程读不了 → com.mdid.msa 一绑定就「Failed to open APK: I/O error」崩溃。
+mkdir -p "$W/overlay/system/product/app/PpMsa"
 
 APK="$root/tools/ppmsa/PpMsa.apk"
 if [ ! -s "$APK" ]; then
@@ -32,7 +37,7 @@ if [ ! -s "$APK" ]; then
     || die "拉 PpMsa.apk 失败（也可以先在能联网的机器上 bash tools/ppmsa/build.sh 编好提交）"
   APK="$W/PpMsa.apk"
 fi
-cp "$APK" "$W/overlay/product/app/PpMsa/PpMsa.apk"
+cp "$APK" "$W/overlay/system/product/app/PpMsa/PpMsa.apk"
 log "PpMsa.apk $(stat -c %s "$APK") 字节，sha256 $(sha256sum "$APK" | cut -d' ' -f1 | cut -c1-16)…"
 
 printf 'FROM %s\nCOPY overlay/ /\nLABEL prism.oaid=1\n' "$img" > "$W/Dockerfile"
