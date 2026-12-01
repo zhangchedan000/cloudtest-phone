@@ -84,5 +84,7 @@ log "装 dex + 对齐 + 签名"
 $APKSIGNER sign --key "$KEYDIR/platform.pk8" --cert "$KEYDIR/platform.x509.pem" \
   --out "$OUT" "$WORK/aligned.apk"
 
-log "完成：$OUT（$(stat -c %s "$OUT") 字节，sha256 $(sha256sum "$OUT" | cut -d' ' -f1)）"
+# 同步到管家内嵌位置（管家 go:embed 它，开机放进 preinstall 目录给每台装）
+cp "$OUT" "$ROOT/agent/internal/phones/pp-msa.apk"
+log "完成：$OUT（$(stat -c %s "$OUT") 字节，sha256 $(sha256sum "$OUT" | cut -d' ' -f1)）；已同步到 agent/internal/phones/pp-msa.apk"
 $APKSIGNER verify --print-certs "$OUT" 2>/dev/null | head -2 || true
