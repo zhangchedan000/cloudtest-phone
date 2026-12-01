@@ -129,14 +129,10 @@ func (s *Service) seedHistorySMS(ctx context.Context, id string) {
 		return
 	}
 	// 先等 telephony 就绪，否则 +CMT 被丢（踩坑 #188）。等不到就不发（宁可没短信，也别发了不落库看着像成功）。
+	// telephony 就绪就是能收短信的真正前提；发信走 sendSMS(..., false) 不卡「开机中」，不用再等管家翻 running（踩坑 #190）。
 	if !s.waitTelephonyReady(ctx, name) {
 		log.Printf("手机 %s：生活痕迹——telephony 没就绪，跳过短信", id)
 		return
-	}
-	// 再等这台「运行中」——SendSMS 在 starting 态会被 requireRunning 挡掉（ErrNotReady），
-	// 而 seed 正好跑在开机那阵（踩坑 #190）。等它翻成 running 再发，最多等 90s。
-	for i := 0; i < 30 && s.State(ctx, id) == "starting" && ctx.Err() == nil; i++ {
-		time.Sleep(3 * time.Second)
 	}
 	var sd int64
 	for _, c := range id {
@@ -160,8 +156,8 @@ func (s *Service) seedHistorySMS(ctx context.Context, id string) {
 	ok := true
 	for i := 0; i < k && i < len(msgs); i++ {
 		var err error
-		for try := 0; try < 6 && ctx.Err() == nil; try++ { // 刚 running 时 modem 偶尔还没准备好，重试几次
-			if err = s.SendSMS(ctx, id, msgs[i].from, msgs[i].body); err == nil {
+		for try := 0; try < 6 && ctx.Err() == nil; try++ { // modem 偶尔还没准备好，重试几次
+			if err = s.sendSMS(ctx, id, msgs[i].from, msgs[i].body, false); err == nil {
 				break
 			}
 			time.Sleep(3 * time.Second)

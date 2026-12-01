@@ -21,8 +21,14 @@ var smsSenderRe = regexp.MustCompile(`^\+?[0-9]{1,20}$`)
 // MaxSMSBody 正文字数上限（超了基带会自动拆成几条）。
 const MaxSMSBody = 1000
 
-// SendSMS 让这台手机收到一条来自 sender 的短信。
+// SendSMS 让这台手机收到一条来自 sender 的短信（网页/API 用：要求这台「已就绪」）。
 func (s *Service) SendSMS(ctx context.Context, id, sender, body string) error {
+	return s.sendSMS(ctx, id, sender, body, true)
+}
+
+// sendSMS 实际发信。requireReady=false 时不卡「开机中(starting)」——给生活痕迹用：
+// 它自己已经确认 telephony 注册好了（真正能收 +CMT 的前提），不该再被管家的 boot 探针状态挡（踩坑 #190）。
+func (s *Service) sendSMS(ctx context.Context, id, sender, body string, requireReady bool) error {
 	sender = strings.TrimSpace(sender)
 	if sender == "" {
 		sender = "10000"
@@ -36,7 +42,7 @@ func (s *Service) SendSMS(ctx context.Context, id, sender, body string) error {
 	if len([]rune(body)) > MaxSMSBody {
 		return fmt.Errorf("%w：短信太长", ErrInvalid)
 	}
-	if err := s.requireRunning(ctx, id, true); err != nil {
+	if err := s.requireRunning(ctx, id, requireReady); err != nil {
 		return err
 	}
 	info, err := s.docker.InspectContainer(ctx, containerName(id))
