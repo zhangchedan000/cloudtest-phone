@@ -133,6 +133,11 @@ func (s *Service) seedHistorySMS(ctx context.Context, id string) {
 		log.Printf("手机 %s：生活痕迹——telephony 没就绪，跳过短信", id)
 		return
 	}
+	// 再等这台「运行中」——SendSMS 在 starting 态会被 requireRunning 挡掉（ErrNotReady），
+	// 而 seed 正好跑在开机那阵（踩坑 #190）。等它翻成 running 再发，最多等 90s。
+	for i := 0; i < 30 && s.State(ctx, id) == "starting" && ctx.Err() == nil; i++ {
+		time.Sleep(3 * time.Second)
+	}
 	var sd int64
 	for _, c := range id {
 		sd = sd*131 + int64(c)
@@ -154,8 +159,16 @@ func (s *Service) seedHistorySMS(ctx context.Context, id string) {
 	k := 2 + r.Intn(2) // 发 2~3 条
 	ok := true
 	for i := 0; i < k && i < len(msgs); i++ {
-		if err := s.SendSMS(ctx, id, msgs[i].from, msgs[i].body); err != nil {
+		var err error
+		for try := 0; try < 6 && ctx.Err() == nil; try++ { // 刚 running 时 modem 偶尔还没准备好，重试几次
+			if err = s.SendSMS(ctx, id, msgs[i].from, msgs[i].body); err == nil {
+				break
+			}
+			time.Sleep(3 * time.Second)
+		}
+		if err != nil {
 			ok = false
+			log.Printf("手机 %s：生活痕迹——发短信失败：%v", id, err)
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
