@@ -30,7 +30,7 @@ func (s *Service) seedLifeTraces(ctx context.Context, id string, p store.Phone) 
 	}
 	// 整个灌数据限时，adb 卡住也绝不拖累开机流程。content insert 每条经 adb 约 1~2 秒（app_process 启动），
 	// 几十条要分把钟，给足预算（后台 goroutine，不挡别的）。
-	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	name := containerName(id)
 	if out, _ := s.run.Run(ctx, "docker", "exec", name, "sh", "-c", "[ -f "+lifeMarker+" ] && echo y"); strings.TrimSpace(out) == "y" {
@@ -86,9 +86,33 @@ func (s *Service) seedLifeTraces(ctx context.Context, id string, p store.Phone) 
 	_, _ = s.run.Run(ctx, "docker", "exec", name, "sh", "-c", "touch "+lifeMarker)
 }
 
+// waitTelephonyReady 等 telephony 注册好（SIM 加载 + 入网），modem 的 +CMT 才会被框架收下写进短信库。
+// 开机 boot_completed 时 RIL 往往还没注册完，这时发短信会被静默丢弃（踩坑 #188）。getprop 走内核域能读。
+func (s *Service) waitTelephonyReady(ctx context.Context, name string) bool {
+	for i := 0; i < 20 && ctx.Err() == nil; i++ {
+		out, _ := s.run.Run(ctx, "docker", "exec", name, "sh", "-c",
+			`echo "$(getprop gsm.sim.state)|$(getprop gsm.operator.numeric)"`)
+		out = strings.TrimSpace(out)
+		f := strings.SplitN(out, "|", 2)
+		if len(f) == 2 {
+			st := strings.ToUpper(f[0])
+			if (strings.Contains(st, "READY") || strings.Contains(st, "LOADED")) && strings.TrimSpace(f[1]) != "" {
+				return true
+			}
+		}
+		time.Sleep(3 * time.Second)
+	}
+	return false
+}
+
 // seedHistorySMS 用 modem 注入几条「最近收到的」短信（验证码 / 运营商通知），走正规收信路。
 // 短信 provider 只许默认短信 App 用 content 写，所以借管家现成的 SendSMS（+CMT 上报）。
 func (s *Service) seedHistorySMS(ctx context.Context, id string) {
+	// 先等 telephony 就绪，否则 +CMT 被丢（踩坑 #188）。等不到就不发（宁可没短信，也别发了不落库看着像成功）。
+	if !s.waitTelephonyReady(ctx, containerName(id)) {
+		log.Printf("手机 %s：生活痕迹——telephony 没就绪，跳过短信", id)
+		return
+	}
 	var sd int64
 	for _, c := range id {
 		sd = sd*131 + int64(c)
