@@ -1,0 +1,218 @@
+package phones
+
+import (
+	"context"
+	"fmt"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/zhangchedan000/prism-phone/agent/internal/store"
+)
+
+// 生活痕迹（2026-12-01，对齐魔云腾 baseCfg.json，踩坑 #187）：新开的手机通讯录/通话记录/短信都是空的——
+// 风控/社交 App 一读这些空空如也，是「刚造出来的虚拟机」的破绽。开机后按这台的种子生成一批固定的假数据灌进去。
+//
+// 注入走 adb shell（shell 域）：管家在手机里跑命令的小助手(cmdd)是内核域(u:r:kernel:s0)，content provider 碰不了
+// （#185 同源）；手机的 adbd 把 shell 跑在 u:r:shell:s0，content 在这个域里能正常插（通讯录还能正确聚合）。
+// 把板子自己的 adb 公钥授权进这台手机（cmdd 能写 /data/misc/adb/adb_keys），adb connect 后灌，完事恢复 adb 开关。
+// 短信 provider 只许默认短信 App 写，content 插不进 → 用管家现成的 modem 注入几条（走正规收信路）。marker 防重复。
+
+const lifeMarker = "/data/local/tmp/.pp_life_seeded"
+
+// seedLifeTraces 开机后一次性灌通讯录 + 通话记录 + 几条短信。失败不影响别的（尽力而为）。
+func (s *Service) seedLifeTraces(ctx context.Context, id string, p store.Phone) {
+	if s.cfg.SELinux == "" || s.cfg.InitHelper == "" || p.IP == "" {
+		return // 老镜像/没开 SELinux 不折腾；没 IP 连不上 adb
+	}
+	// 整个灌数据限时，adb 卡住也绝不拖累开机流程
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	name := containerName(id)
+	if out, _ := s.run.Run(ctx, "docker", "exec", name, "sh", "-c", "[ -f "+lifeMarker+" ] && echo y"); strings.TrimSpace(out) == "y" {
+		return
+	}
+	pub, err := boardADBPub(ctx, s)
+	if err != nil || pub == "" {
+		return
+	}
+	// 1) 授权板子 adb 公钥进这台手机（照 adbkey.go）
+	authScript := `f=/data/misc/adb/adb_keys; mkdir -p /data/misc/adb && touch $f && (grep -qxF "$1" $f || echo "$1" >> $f) && chown system:shell $f && chmod 640 $f`
+	if _, err := s.run.Run(ctx, "docker", "exec", name, "sh", "-c", authScript, "adbkey", pub); err != nil {
+		return
+	}
+	// 2) 临时确保 adb 开着（记下原状态，完事恢复——别改了用户这台的 adb 开关）
+	wasOn := p.Adb
+	if !wasOn {
+		_, _ = s.run.Run(ctx, "docker", "exec", name, "settings", "put", "global", "adb_enabled", "1")
+		_, _ = s.run.Run(ctx, "docker", "exec", name, "setprop", "persist.sys.usb.config", "adb")
+		time.Sleep(2 * time.Second) // 等 adbd 起来
+	}
+	defer func() {
+		if !wasOn {
+			_, _ = s.run.Run(ctx, "docker", "exec", name, "settings", "put", "global", "adb_enabled", "0")
+			_, _ = s.run.Run(ctx, "docker", "exec", name, "setprop", "persist.sys.usb.config", "none")
+		}
+	}()
+	// 3) adb 连上，灌数据
+	target := p.IP + ":5555"
+	_, _ = s.run.Run(ctx, "adb", "disconnect", target)
+	if out, err := s.run.Run(ctx, "adb", "connect", target); err != nil || !strings.Contains(out, "connected") {
+		return
+	}
+	defer func() { _, _ = s.run.Run(ctx, "adb", "disconnect", target) }()
+	script := lifeInjectScript(lifeSeed(id, p))
+	if _, err := s.run.Run(ctx, "adb", "-s", target, "shell", script); err != nil {
+		return
+	}
+	// 4) 几条短信（modem 注入，走正规收信路；时间就是现在，当作「最近收到的」）
+	s.seedHistorySMS(ctx, id)
+	// 5) marker
+	_, _ = s.run.Run(ctx, "docker", "exec", name, "sh", "-c", "touch "+lifeMarker)
+}
+
+// seedHistorySMS 用 modem 注入几条「最近收到的」短信（验证码 / 运营商通知），走正规收信路。
+// 短信 provider 只许默认短信 App 用 content 写，所以借管家现成的 SendSMS（+CMT 上报）。
+func (s *Service) seedHistorySMS(ctx context.Context, id string) {
+	var sd int64
+	for _, c := range id {
+		sd = sd*131 + int64(c)
+	}
+	r := rand.New(rand.NewSource(sd ^ 0x5a5a))
+	code := func(n int) string {
+		b := make([]byte, n)
+		for i := range b {
+			b[i] = byte('0' + r.Intn(10))
+		}
+		return string(b)
+	}
+	msgs := []struct{ from, body string }{
+		{"10086", "【中国移动】尊敬的用户，您本月已使用数据流量" + fmt.Sprintf("%d", 3+r.Intn(20)) + ".5GB，剩余" + fmt.Sprintf("%d", 1+r.Intn(10)) + "GB，详情请登录中国移动APP查询。"},
+		{"95588", "【工商银行】您尾号" + code(4) + "的账户" + fmt.Sprintf("%02d", 1+r.Intn(28)) + "日支出人民币" + fmt.Sprintf("%d.00", 10+r.Intn(500)) + "元，余额" + fmt.Sprintf("%d.%02d", 100+r.Intn(9000), r.Intn(100)) + "元。"},
+		{"1069" + code(6), "【淘宝】您的验证码是" + code(6) + "，10分钟内有效，请勿泄露给他人。"},
+		{"12306", "【铁路12306】您的验证码" + code(6) + "，用于登录验证，10分钟内有效，请勿泄露。"},
+	}
+	k := 2 + r.Intn(2) // 发 2~3 条
+	for i := 0; i < k && i < len(msgs); i++ {
+		_ = s.SendSMS(ctx, id, msgs[i].from, msgs[i].body)
+		time.Sleep(300 * time.Millisecond)
+	}
+}
+
+// boardADBPub 板子上管家自己的 adb 公钥（没有就生成一份）。
+func boardADBPub(ctx context.Context, s *Service) (string, error) {
+	home, _ := os.UserHomeDir()
+	if home == "" {
+		home = "/root"
+	}
+	key := filepath.Join(home, ".android", "adbkey")
+	pubPath := key + ".pub"
+	if b, err := os.ReadFile(pubPath); err == nil && len(b) > 100 {
+		return strings.TrimSpace(string(b)), nil
+	}
+	_ = os.MkdirAll(filepath.Dir(key), 0o700)
+	if _, err := s.run.Run(ctx, "adb", "keygen", key); err != nil {
+		return "", err
+	}
+	b, err := os.ReadFile(pubPath)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(b)), nil
+}
+
+// lifeContact 一个假联系人。
+type lifeContact struct {
+	name string
+	num  string
+}
+
+// lifeSeed 按这台手机生成一批固定的生活痕迹（通讯录 + 通话记录）。
+func lifeSeed(id string, p store.Phone) ([]lifeContact, []string) {
+	var sd int64
+	for _, c := range id {
+		sd = sd*131 + int64(c)
+	}
+	r := rand.New(rand.NewSource(sd))
+	n := 16 + r.Intn(16) // 16~31 个联系人
+	contacts := make([]lifeContact, 0, n)
+	used := map[string]bool{}
+	for i := 0; i < n; i++ {
+		num := cnMobile(r)
+		if used[num] {
+			continue
+		}
+		used[num] = true
+		contacts = append(contacts, lifeContact{name: cnName(r), num: num})
+	}
+	// 通话记录：12~24 条，近 45 天内，六成是通讯录里的号、四成陌生号
+	m := 12 + r.Intn(13)
+	calls := make([]string, 0, m)
+	now := p.CreatedAt
+	if now.IsZero() {
+		now = time.Now()
+	}
+	for i := 0; i < m; i++ {
+		var num string
+		if len(contacts) > 0 && r.Intn(10) < 6 {
+			num = contacts[r.Intn(len(contacts))].num
+		} else {
+			num = cnMobile(r)
+		}
+		typ := 1 + r.Intn(3)   // 1 来电 2 去电 3 未接
+		dur := 0               // 未接时长 0
+		if typ != 3 {
+			dur = 5 + r.Intn(600)
+		}
+		ms := now.Add(-time.Duration(r.Intn(45*24*60)) * time.Minute).UnixMilli()
+		calls = append(calls, fmt.Sprintf("%s|%d|%d|%d", num, ms, dur, typ))
+	}
+	return contacts, calls
+}
+
+// lifeInjectScript 生成一段 adb shell 脚本：把通讯录、通话记录用 content insert 灌进去。
+func lifeInjectScript(contacts []lifeContact, calls []string) string {
+	var b strings.Builder
+	b.WriteString("set +e\n")
+	for _, c := range contacts {
+		// 建 raw_contact → 取刚建的 _id → 插姓名、电话
+		b.WriteString(`rid=$(content insert --uri content://com.android.contacts/raw_contacts --bind account_name:n: --bind account_type:n: >/dev/null 2>&1; content query --uri content://com.android.contacts/raw_contacts --projection _id --sort "_id DESC" 2>/dev/null | head -1 | grep -oE "[0-9]+")` + "\n")
+		b.WriteString(`[ -n "$rid" ] && content insert --uri content://com.android.contacts/data --bind raw_contact_id:i:$rid --bind mimetype:s:vnd.android.cursor.item/name --bind data1:s:` + shq(c.name) + ` >/dev/null 2>&1` + "\n")
+		b.WriteString(`[ -n "$rid" ] && content insert --uri content://com.android.contacts/data --bind raw_contact_id:i:$rid --bind mimetype:s:vnd.android.cursor.item/phone_v2 --bind data1:s:` + shq(c.num) + ` --bind data2:i:2 >/dev/null 2>&1` + "\n")
+	}
+	for _, c := range calls {
+		f := strings.Split(c, "|")
+		if len(f) != 4 {
+			continue
+		}
+		b.WriteString(fmt.Sprintf(`content insert --uri content://call_log/calls --bind number:s:%s --bind date:l:%s --bind duration:l:%s --bind type:i:%s --bind new:i:0 >/dev/null 2>&1`+"\n", f[0], f[1], f[2], f[3]))
+	}
+	b.WriteString("echo pp_life_ok\n")
+	return b.String()
+}
+
+// shq 单引号包起来给 shell（联系人名含中文，数字号码也一并包）。
+func shq(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+var cnSurnames = []rune("李王张刘陈杨赵黄周吴徐孙胡朱高林何郭马罗梁宋郑谢韩唐冯于董萧程曹袁邓许傅沈曾彭吕苏卢蒋蔡贾丁魏薛叶阎余潘杜戴夏钟汪田任姜范方石姚谭廖邹熊金陆郝孔白崔康毛邱秦江史顾侯邵孟龙万段")
+var cnGiven = []rune("伟芳娜秀英敏静丽强磊军洋勇艳杰娟涛明超秀兰霞平刚桂香文华金成飞红玉振国建民永健世广志义思福生龙元全胜学祥才发武新利清飞彬富顺信子杰涛昌成康星光天达安岩中茂进林有坚和彪博诚先敬雷震霖才梅欣雅琴云莲")
+
+func cnName(r *rand.Rand) string {
+	n := string(cnSurnames[r.Intn(len(cnSurnames))])
+	gl := 1 + r.Intn(2) // 1~2 个名字
+	for i := 0; i < gl; i++ {
+		n += string(cnGiven[r.Intn(len(cnGiven))])
+	}
+	return n
+}
+
+func cnMobile(r *rand.Rand) string {
+	pre := []byte{'3', '5', '7', '8', '9'}[r.Intn(5)]
+	b := []byte("1" + string(pre))
+	for i := 0; i < 9; i++ {
+		b = append(b, byte('0'+r.Intn(10)))
+	}
+	return string(b)
+}
