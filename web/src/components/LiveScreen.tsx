@@ -19,6 +19,10 @@ function savedQuality(): Quality {
   return 'normal'
 }
 
+// 实时拖拽（dobox 那样鼠标跟手，踩坑 #186）：后端已实现并验证连续手势能用，但「从抽屉拎图标到桌面」
+// 的长按拾取时序还没在真机上调稳，暂时关掉、右键拖拽先走稳定的一次性 draganddrop。调好再开。
+const LIVE_DRAG = false
+
 /**
  * 运行中设备的实时画面。
  * - 大屏：视频流（H.264 + 浏览器 WebCodecs 解码），浏览器不支持或连不上时退回定时截屏（1 秒一张）。
@@ -198,7 +202,7 @@ export function LiveScreen({ id, size }: { id: string; size: 'thumb' | 'large' }
       if (!p) return
       down.current = { x: p.x, y: p.y, landscape: p.landscape, at: Date.now(), moveAt: 0, right: event.button === 2 }
       try { event.currentTarget.setPointerCapture(event.pointerId) } catch { /* 忽略 */ }
-      if (event.button === 2) {
+      if (event.button === 2 && LIVE_DRAG) {
         // 右键：当场在手机里按下一个真手指，开实时拖拽会话（跟手）
         const sess = { mode: 'pending' as 'pending' | 'stream' | 'fallback', sx: p.x, sy: p.y, moved: false, lastSent: 0, start: Promise.resolve() as Promise<unknown> }
         sess.start = ws.input(id, { kind: 'dragstart', x: p.x, y: p.y, landscape: p.landscape })
@@ -238,17 +242,18 @@ export function LiveScreen({ id, size }: { id: string; size: 'thumb' | 'large' }
         dragSess.current = null
         const ex = end ? end.x : start.x, ey = end ? end.y : start.y
         const moved = Math.hypot(ex - start.x, ey - start.y)
-        if (!sess) return
-        // 等 dragstart 落定再收尾：支持实时流就 dragend；老小助手不支持就退回一次性 draganddrop / 长按
+        // 一次性拖拽（稳的那条，踩坑 #184）：点一下=长按（0.6s 原地 swipe），拖=拎起拖走（1.8s draganddrop）
+        const oneShot = () => {
+          const req: InputRequest = moved < 24
+            ? { kind: 'swipe', x: start.x, y: start.y, x2: start.x, y2: start.y, durationMs: 600, landscape: start.landscape }
+            : { kind: 'drag', x: start.x, y: start.y, x2: ex, y2: ey, durationMs: 1800, landscape: start.landscape }
+          void ws.input(id, req).then(() => setTick((t) => t + 1)).catch(() => {})
+        }
+        if (!sess) { oneShot(); return } // 没开实时流（LIVE_DRAG 关）：走一次性
+        // 等 dragstart 落定再收尾：支持实时流就 dragend；老小助手不支持就退回一次性
         void sess.start.finally(() => {
-          if (sess.mode === 'fallback') {
-            const req: InputRequest = moved < 24
-              ? { kind: 'swipe', x: start.x, y: start.y, x2: start.x, y2: start.y, durationMs: 600, landscape: start.landscape }
-              : { kind: 'drag', x: start.x, y: start.y, x2: ex, y2: ey, durationMs: 1800, landscape: start.landscape }
-            void ws.input(id, req).then(() => setTick((t) => t + 1)).catch(() => {})
-          } else {
-            void ws.input(id, { kind: 'dragend', x: ex, y: ey, landscape: start.landscape }).then(() => setTick((t) => t + 1)).catch(() => {})
-          }
+          if (sess.mode === 'fallback') oneShot()
+          else void ws.input(id, { kind: 'dragend', x: ex, y: ey, landscape: start.landscape }).then(() => setTick((t) => t + 1)).catch(() => {})
         })
         return
       }
