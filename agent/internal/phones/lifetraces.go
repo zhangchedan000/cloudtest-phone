@@ -28,8 +28,9 @@ func (s *Service) seedLifeTraces(ctx context.Context, id string, p store.Phone) 
 	if s.cfg.SELinux == "" || s.cfg.InitHelper == "" || p.IP == "" {
 		return // 老镜像/没开 SELinux 不折腾；没 IP 连不上 adb
 	}
-	// 整个灌数据限时，adb 卡住也绝不拖累开机流程
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	// 整个灌数据限时，adb 卡住也绝不拖累开机流程。content insert 每条经 adb 约 1~2 秒（app_process 启动），
+	// 几十条要分把钟，给足预算（后台 goroutine，不挡别的）。
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
 	name := containerName(id)
 	if out, _ := s.run.Run(ctx, "docker", "exec", name, "sh", "-c", "[ -f "+lifeMarker+" ] && echo y"); strings.TrimSpace(out) == "y" {
@@ -60,7 +61,7 @@ func (s *Service) seedLifeTraces(ctx context.Context, id string, p store.Phone) 
 	target := p.IP + ":5555"
 	defer func() { _, _ = s.run.Run(context.Background(), "adb", "disconnect", target) }()
 	ready := false
-	for i := 0; i < 20 && ctx.Err() == nil; i++ {
+	for i := 0; i < 10 && ctx.Err() == nil; i++ {
 		_, _ = s.run.Run(ctx, "adb", "disconnect", target)
 		_, _ = s.run.Run(ctx, "adb", "connect", target)
 		if out, err := s.run.Run(ctx, "adb", "-s", target, "shell", "echo pp_ready"); err == nil && strings.Contains(out, "pp_ready") {
@@ -148,7 +149,7 @@ func lifeSeed(id string, p store.Phone) ([]lifeContact, []string) {
 		sd = sd*131 + int64(c)
 	}
 	r := rand.New(rand.NewSource(sd))
-	n := 16 + r.Intn(16) // 16~31 个联系人
+	n := 12 + r.Intn(7) // 12~18 个联系人（每个要 4 次 content 调用、约 6 秒，别太多拖太久）
 	contacts := make([]lifeContact, 0, n)
 	used := map[string]bool{}
 	for i := 0; i < n; i++ {
@@ -159,8 +160,8 @@ func lifeSeed(id string, p store.Phone) ([]lifeContact, []string) {
 		used[num] = true
 		contacts = append(contacts, lifeContact{name: cnName(r), num: num})
 	}
-	// 通话记录：12~24 条，近 45 天内，六成是通讯录里的号、四成陌生号
-	m := 12 + r.Intn(13)
+	// 通话记录：8~15 条，近 45 天内，六成是通讯录里的号、四成陌生号
+	m := 8 + r.Intn(8)
 	calls := make([]string, 0, m)
 	now := p.CreatedAt
 	if now.IsZero() {
