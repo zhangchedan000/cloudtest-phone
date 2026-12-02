@@ -24,6 +24,7 @@
 typedef unsigned int GLenum;
 typedef unsigned int GLuint;
 typedef int GLint;
+typedef int GLsizei;
 typedef unsigned char GLubyte;
 typedef void (*fn_t)(void);
 
@@ -55,6 +56,20 @@ extern int close(int fd);
 
 /* 管家改写的区域：开头 8 字节标记，后面是开关 + 5 个字符串。volatile：别让编译器把内容当常量折叠掉 */
 __attribute__((used, aligned(16))) volatile char pp_glshim_cfg[CFG_SIZE] = "PPGLCFG1";
+
+/* glReadPixels 扰动配置（和显卡名伪装解耦，单独一块）：标记(8) 开关(1) 每台独立种子(4 小端)。
+ * 板子上所有手机共用同一块 Mali GPU，canvas / WebGL 指纹（读回像素哈希）会一模一样 → 多台被关联到一起。
+ * 做法：glReadPixels 读回后，按「像素坐标 + 每台种子」确定性地翻极少数像素的最低位（约 1/64，只 RGB 不动 A），
+ * 肉眼看不出、不影响功能，但指纹哈希每台不同、且同一台每次一样（稳定，不是每次随机——随机本身也是破绽）。
+ * 只对 App 生效（进程名像包名：含'.'、不以'/'开头），系统进程 / surfaceflinger / 投屏截图不碰。开关为 0 时完全透传。 */
+__attribute__((used, aligned(16))) volatile char pp_glpert_cfg[16] = "PPGLPERT";
+static int pert_on;
+static unsigned pert_seed;
+static int is_app_proc; /* 1 = 进程名像 App 包名，才扰动 */
+static void (*real_readPixels)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *);
+
+#define GL_RGBA 0x1908
+#define GL_UNSIGNED_BYTE 0x1401
 
 static int inited;
 static int spoof;
@@ -98,6 +113,51 @@ static int is_surfaceflinger(void) {
 	return ends_with(cmd, "surfaceflinger");
 }
 
+/* 进程名像 App 包名吗（含 '.'、不以 '/' 开头、不是 system_server）：只有 App 才做 glReadPixels 扰动，
+ * 系统进程 / 原生守护（/system/bin/*、surfaceflinger、system_server）、投屏截图都不碰。 */
+static int proc_is_app(void) {
+	char cmd[256];
+	int fd = open("/proc/self/cmdline", 0);
+	if (fd < 0) return 0;
+	long n = read(fd, cmd, sizeof(cmd) - 1);
+	close(fd);
+	if (n <= 0) return 0;
+	cmd[n] = 0;
+	if (cmd[0] == '/') return 0;                 /* /system/bin/... 原生进程 */
+	if (str_eq(cmd, "system_server")) return 0;
+	int dot = 0;
+	for (int i = 0; cmd[i] && i < 256; i++) {
+		if (cmd[i] == '.') dot = 1;
+		if (cmd[i] == ' ') break;                /* 只看第一段 */
+	}
+	return dot;                                  /* com.xxx.yyy 这类才算 App */
+}
+
+/* 32 位整数散列（murmur 终混合变体），用来按坐标+种子确定性地挑要翻位的像素和通道 */
+static unsigned hash32(unsigned x) {
+	x ^= x >> 16; x *= 0x7feb352du;
+	x ^= x >> 15; x *= 0x846ca68bu;
+	x ^= x >> 16;
+	return x;
+}
+
+/* 对 RGBA8 读回缓冲做极微扰动：按「绝对像素坐标 + 种子」散列，约 1/64 的像素翻某个 RGB 通道的最低位。
+ * 确定性（同坐标同种子永远同结果）→ 指纹稳定；换种子（换手机）结果不同 → 指纹解关联。改动 ≤1 LSB、不碰 A。*/
+static void perturb_rgba(unsigned char *p, GLint x0, GLint y0, GLsizei w, GLsizei h, unsigned seed) {
+	for (GLsizei row = 0; row < h; row++) {
+		for (GLsizei col = 0; col < w; col++) {
+			unsigned px = (unsigned)(x0 + col) * 73856093u;
+			unsigned py = (unsigned)(y0 + row) * 19349663u;
+			unsigned hv = hash32(seed ^ hash32(px ^ py));
+			if ((hv & 0x3f) == 0) {                 /* 约 1/64 像素 */
+				unsigned ch = (hv >> 6) % 3u;        /* 只动 R/G/B，不动 A */
+				unsigned long idx = ((unsigned long)row * (unsigned)w + col) * 4u + ch;
+				p[idx] ^= 1u;                        /* 翻最低位，肉眼不可见 */
+			}
+		}
+	}
+}
+
 static void init(void) {
 	if (__atomic_load_n(&inited, __ATOMIC_ACQUIRE)) return;
 	real = dlopen(REAL_DRIVER, RTLD_NOW);
@@ -107,6 +167,15 @@ static void init(void) {
 		real_getStringi = (const GLubyte *(*)(GLenum, GLuint))dlsym(real, "glGetStringi");
 		real_getIntegerv = (void (*)(GLenum, GLint *))dlsym(real, "glGetIntegerv");
 		if (!real_getStringi && real_gpa) real_getStringi = (const GLubyte *(*)(GLenum, GLuint))real_gpa("glGetStringi");
+		real_readPixels = (void (*)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *))dlsym(real, "glReadPixels");
+		if (!real_readPixels && real_gpa) real_readPixels = (void (*)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *))real_gpa("glReadPixels");
+	}
+	/* glReadPixels 扰动配置：标记(8) 开关(1) 种子(4 小端)。只对 App 生效。 */
+	if (pp_glpert_cfg[8] == 1) {
+		pert_seed = (unsigned)(unsigned char)pp_glpert_cfg[9] | ((unsigned)(unsigned char)pp_glpert_cfg[10] << 8)
+			| ((unsigned)(unsigned char)pp_glpert_cfg[11] << 16) | ((unsigned)(unsigned char)pp_glpert_cfg[12] << 24);
+		is_app_proc = proc_is_app();
+		pert_on = is_app_proc && pert_seed != 0;
 	}
 	/* cfg：标记(8) 开关(1) 厂商\0 显卡名\0 版本\0 GLSL\0 扩展\0 */
 	int on = pp_glshim_cfg[8] == 1;
@@ -207,6 +276,15 @@ EXPORT void glGetIntegerv(GLenum pname, GLint *data) {
 	if (real_getIntegerv) real_getIntegerv(pname, data);
 }
 
+/* glReadPixels：先让真驱动读回，再对 RGBA8 结果做每台独立的极微扰动（解 canvas/WebGL 指纹关联）。
+ * 只在开关开 + 是 App + 格式是 RGBA/UNSIGNED_BYTE 时动；其它一律原样（深度读回、系统进程、投屏截图都不碰）。*/
+EXPORT void glReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum fmt, GLenum type, void *pixels) {
+	init();
+	if (real_readPixels) real_readPixels(x, y, w, h, fmt, type, pixels);
+	if (pert_on && pixels && w > 0 && h > 0 && fmt == GL_RGBA && type == GL_UNSIGNED_BYTE)
+		perturb_rgba((unsigned char *)pixels, x, y, w, h, pert_seed);
+}
+
 /* 真机扩展里有、Mali 驱动没有的函数：什么都不做，返回 0 */
 static long noop(void) { return 0; }
 
@@ -216,6 +294,7 @@ EXPORT fn_t eglGetProcAddress(const char *name) {
 	if (str_eq(name, "glGetString")) return (fn_t)glGetString;
 	if (str_eq(name, "glGetStringi")) return (fn_t)glGetStringi;
 	if (str_eq(name, "glGetIntegerv")) return (fn_t)glGetIntegerv;
+	if (str_eq(name, "glReadPixels")) return (fn_t)glReadPixels;
 	fn_t f = real ? (fn_t)dlsym(real, name) : 0;
 	if (!f && real_gpa) f = real_gpa(name);
 	if (!f && spoof && *s_fake_exts && name[0] == 'g' && name[1] == 'l') f = (fn_t)noop; /* 只在报了真机扩展列表时 */

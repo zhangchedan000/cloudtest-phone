@@ -91,6 +91,35 @@ func shimConfig(lib []byte, g *GPUInfo) ([]byte, error) {
 	return out, nil
 }
 
+// patchGLPert 写 pp_glshim.c 的 glReadPixels 扰动配置区（标记 "PPGLPERT"、开关 1、每台独立种子 4 字节小端）。
+// 种子每台唯一、稳定（canvas/WebGL 指纹解关联，见 pp_glshim.c）；种子为 0 的话凑成 1（shim 把 0 当没开）。
+func patchGLPert(lib []byte, seed uint32) []byte {
+	i := bytes.Index(lib, []byte("PPGLPERT"))
+	if i < 0 || i+13 > len(lib) {
+		return lib // 老 shim 没这块，跳过（不影响显卡名伪装）
+	}
+	if seed == 0 {
+		seed = 1
+	}
+	out := append([]byte{}, lib...)
+	out[i+8] = 1
+	out[i+9] = byte(seed)
+	out[i+10] = byte(seed >> 8)
+	out[i+11] = byte(seed >> 16)
+	out[i+12] = byte(seed >> 24)
+	return out
+}
+
+// glPertSeed 按手机 id 生成稳定的每台扰动种子（FNV-1a）。
+func glPertSeed(id string) uint32 {
+	var h uint32 = 2166136261
+	for i := 0; i < len(id); i++ {
+		h ^= uint32(id[i])
+		h *= 16777619
+	}
+	return h
+}
+
 // disguiseBinds 伪装档开机前要挂的东西和要加的属性。返回的 hw 非空时替代机型芯片名当 ro.hardware。
 // have = 镜像带了驱动的芯片名（镜像标签 prism.hw），没有（老镜像）就什么都不做。
 func (s *Service) disguiseBinds(ctx context.Context, id, image string, m *Model, have []string) (binds, props []string, hw string) {
@@ -125,6 +154,7 @@ func (s *Service) disguiseBinds(ctx context.Context, id, image string, m *Model,
 		if real, err := s.hwModules(ctx, image, map[string]string{"lib64/egl/gles": "/vendor/lib64/egl/libGLES_mali.so"}); err == nil {
 			if lib, err := fs.ReadFile(s.cfg.Tools, "libGLES_pp.so"); err == nil {
 				if patched, err := shimConfig(lib, m.GPU); err == nil {
+					patched = patchGLPert(patched, glPertSeed(id)) // glReadPixels 指纹扰动（每台独立种子）
 					dir := filepath.Join(s.phoneDir(id), "glshim")
 					_ = os.MkdirAll(dir, 0o755)
 					p := filepath.Join(dir, "libGLES.so")
