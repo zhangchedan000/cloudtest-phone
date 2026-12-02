@@ -1143,6 +1143,8 @@ func (s *Service) Start(ctx context.Context, id string) error {
 	if err != nil {
 		return fmt.Errorf("创建容器：%w", err)
 	}
+	// 系统共享库名照真机（syslibs.go）：容器建好、安卓 init 读权限文件之前 docker cp 进去。
+	s.injectSysLibs(ctx, p.ID, image, s.model(p.ModelID))
 	if err := s.docker.StartContainer(ctx, name); err != nil {
 		return fmt.Errorf("启动容器：%w", err)
 	}

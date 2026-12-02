@@ -495,6 +495,30 @@ def features_of(pkg):
     return out
 
 
+def syslibs_of(pkg):
+    """真机系统共享库名（getSystemSharedLibraryNames）。魔云腾包 systemLib.json
+    {"systemSharedLibraryNames":[...]}；兜底用 libraries.txt（pm list libraries 原样，"library:X" 行）。
+    管家开机前生成权限 XML 注入，让 pm list libraries 和真机一致（见 syslibs.go）。"""
+    out = []
+    try:
+        j = json.loads(pkg.text("systemLib.json") or "{}")
+        out = j.get("systemSharedLibraryNames") or []
+    except ValueError:
+        out = []
+    if not out:
+        for line in (pkg.text("libraries.txt") or "").splitlines():
+            line = line.strip()
+            if line.startswith("library:"):
+                out.append(line[len("library:"):])
+    seen, res = set(), []
+    for n in out:
+        n = (n or "").strip()
+        if n and n not in seen:
+            seen.add(n)
+            res.append(n)
+    return res
+
+
 def sensors_of(pkg):
     """真机传感器清单：[{type, name, vendor, version, maxRange, resolution, power, minDelay, maxDelay, fifoRes, fifoMax, flags}]。
     魔云腾包 sensor.json 有全套；我们的采集包是 dumpsys sensorservice 文本（没有量程 / 精度 / 功耗，留 0 = 用 HAL 自己的）。"""
@@ -803,6 +827,9 @@ def convert(path, tac_db, host_gpu, host_cpus, loose=False):
     feats = features_of(pkg)
     if feats:
         prof["features"] = feats
+    slibs = syslibs_of(pkg)
+    if slibs:
+        prof["systemLibs"] = slibs
     bp = scrub_eng_build_props(build_props_from(pkg, props))
     if bp:
         prof["buildProps"] = {rel: bp}

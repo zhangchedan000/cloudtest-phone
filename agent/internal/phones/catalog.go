@@ -76,6 +76,9 @@ type Model struct {
 	DataBytes int64 `json:"dataBytes,omitempty"`
 	// Features 真机的系统特性列表（pm list features：「名字」或「名字=版本」；见 features.go）
 	Features []string `json:"features,omitempty"`
+	// SystemLibs 真机的系统共享库名（getSystemSharedLibraryNames / pm list libraries；见 syslibs.go）。
+	// 开机前生成权限 XML 注入，让这台报的库清单和真机一致（我们镜像默认只有 16 个光秃 AOSP 库）。
+	SystemLibs []string `json:"systemLibs,omitempty"`
 	// Sensors 真机的传感器清单（见 sensorshim.go）
 	Sensors []SensorInfo `json:"sensors,omitempty"`
 	// Codecs 真机的硬件编解码器（见 codecs.go）
