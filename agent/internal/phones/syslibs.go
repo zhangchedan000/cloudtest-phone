@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // 系统共享库名（getSystemSharedLibraryNames / pm list libraries）照真机（2026-12-02，学魔云腾）。
@@ -173,5 +174,36 @@ func (s *Service) injectSysLibs(ctx context.Context, id, image string, m *Model)
 		log.Printf("手机 %s：注入系统库清单失败（照镜像默认）：%v %s", id, err, out)
 		return
 	}
+	s.labelInjectedSysEtc(ctx, name)
 	log.Printf("手机 %s：注入系统库清单 +%d（基线外新名）", id, len(add))
+}
+
+// labelInjectedSysEtc 修复注入 pp-syslibs.xml 造成的 /system/etc SELinux 标签丢失（踩坑 #201）。
+// docker cp 把文件塞进 /system/etc/permissions 会在容器 Docker 可写层 copy-up 出 /system/etc、
+// /system/etc/permissions 两个目录——copy-up 不带 security.selinux → 变 unlabeled。App（untrusted_app 等域）
+// 没法 search 没标签的 /system/etc，开机读 /system/etc/llndk.libraries.txt 直接 EACCES → SIGABRT
+// （输入法 / 拨号 / 搜索等 product 预装 App 开机就崩）。安卓又是强制模式（踩坑 #135），挡死。
+// 这步在 start 之前、宿主机侧给可写层这几个节点补回 system_file（实测安卓认宿主机写的 security.selinux：
+// 同一 inode，xattr 存的就是上下文字符串，由安卓自己的策略在访问时解释）。失败只记日志、不挡开机。
+func (s *Service) labelInjectedSysEtc(ctx context.Context, container string) {
+	up, err := s.run.Run(ctx, "docker", "inspect", "-f", "{{.GraphDriver.Data.UpperDir}}", container)
+	if err != nil {
+		log.Printf("容器 %s：取可写层目录失败，/system/etc 标签不补：%v", container, err)
+		return
+	}
+	up = strings.TrimSpace(up)
+	if up == "" {
+		return
+	}
+	// 注入文件本身，以及被 copy-up 出来的两级父目录，都要补 system_file（和镜像里一致）。
+	for _, rel := range []string{"system/etc", "system/etc/permissions", strings.TrimPrefix(sysLibInjected, "/")} {
+		p := filepath.Join(up, rel)
+		if _, e := os.Lstat(p); e != nil {
+			continue // 没 copy-up 就不用补
+		}
+		// 值带末尾 0，和 cputree / phonecmd 里 lsetxattr 的写法一致。
+		if e := syscall.Setxattr(p, "security.selinux", append([]byte("u:object_r:system_file:s0"), 0), 0); e != nil {
+			log.Printf("容器 %s：给 %s 补 SELinux 标签失败：%v", container, rel, e)
+		}
+	}
 }

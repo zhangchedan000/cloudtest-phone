@@ -221,8 +221,12 @@ bton=$(axd 'settings get global bluetooth_on')
 if [ "$bton" = 1 ]; then
   if systemctl is-active "ppbt-${C#pp-}" >/dev/null 2>&1; then
     hid "bluetooth_on=1，但这台有模拟蓝牙芯片在跑（rootcanal/ppbt active），蓝牙可用——正常，不是破绽"
+  elif axd 'ps -A' | grep -qE 'bluetooth-service|com\.android\.bluetooth'; then
+    # 有的镜像蓝牙走安卓里的 vendor HAL（build-wifi-image.sh 的蓝牙段），不是宿主机 ppbt 单元：
+    # HAL / 蓝牙 App 进程在跑、没崩就是正常（崩的话上面「本次开机崩溃」会报出来）
+    hid "bluetooth_on=1，蓝牙 HAL / 进程在安卓里正常跑（没崩）——正常，不是破绽"
   else
-    now "bluetooth_on=1 但没有蓝牙芯片在跑：开机蓝牙进程会连崩（踩坑 #48）"
+    now "bluetooth_on=1 但没有蓝牙芯片 / HAL 在跑：开机蓝牙进程会连崩（踩坑 #48）"
   fi
 else
   info "bluetooth_on=${bton:-?}"
@@ -246,7 +250,9 @@ hw=$(echo "$senslog" | grep -oE "Total [0-9]+ h/w sensors" | grep -oE "[0-9]+")
 if [ "${hw:-0}" -ge 1 ]; then
   hid "有 $hw 个硬件传感器（加速度 / 陀螺仪 / 磁力计 / 距离 / 光线等）"
   echo "$senslog" | grep -qiE "goldfish|Android Open Source Project" && now "传感器名字 / 厂商还带模拟器字样（镜像没用 patch-ranchu.py 重建）"
-  ev=$(echo "$senslog" | grep -A2 "^Accelerometer: last" | tail -1)
+  # dump 里这行带芯片名前缀（如「LSM6DSVTR Accelerometer: last 50 events」），不能用 ^ 锚定；
+  # 事件数据在下一行（ts=.../wall=... x, y, z）。
+  ev=$(echo "$senslog" | grep -A1 "Accelerometer: last" | grep -E "ts=|wall=" | head -1 | sed 's/^[[:space:]]*//')
   [ -n "$ev" ] && info "加速度最近一条：$ev" || now "加速度计没有数据（看手机里 vendor.sensord 进程在不在）"
   info "传感器名字、量程是通用值（各机型真实芯片名要真机数据）"
 else
