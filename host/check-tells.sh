@@ -140,8 +140,16 @@ esac
 inp=$(ax 'cat /proc/bus/input/devices 2>/dev/null | grep -icE "QEMU|virtio|VMware|VirtualBox|goldfish"')
 [ "${inp:-0}" -gt 0 ] && now "/proc/bus/input/devices 有 $inp 行虚拟机输入设备（QEMU/virtio 等）：装/重载 pp_mnt 后重启手机（踩坑 #82）" || hid "/proc/bus/input/devices 没有虚拟机输入设备（pp_mnt 过滤生效）"
 
-# cgroup：容器路径
-cg=$(ax 'cat /proc/1/cgroup'); echo "$cg" | grep -qiE 'docker|containerd|/pp-' && now "/proc/1/cgroup 露出 docker/containerd 路径"
+# cgroup：容器路径。必须进「安卓 init 的 cgroup 命名空间」读才是 App 视角——redroid 的 init 自己
+# unshare 了 cgroup 命名空间，App 都是 init 的子进程、在那个命名空间里，/proc/*/cgroup 显示的是
+# cgroup 根相对路径（/），干净。用 docker exec（ax）读是宿主机 cgroup 命名空间，会看到
+# /docker/<64位id>，那是测量错觉、不是任何 App 能看到的（踩坑 #198：为此一度想上 cgroupns=private，
+# 结果板子是安卓混合 cgroup、有 cpuctl 非标准 v1 控制器，private 下 runc 挂不了它、容器直接起不来）。
+cpid0=$(docker inspect -f '{{.State.Pid}}' "$C" 2>/dev/null)
+cg=$(nsenter -t "$cpid0" -C cat /proc/1/cgroup 2>/dev/null)
+if [ -z "$cg" ]; then info "cgroup：nsenter 读不到（内核不支持？），跳过——别用 docker exec 读，那是宿主机视角会误报（踩坑 #198）"
+elif echo "$cg" | grep -qiE 'docker|containerd|/pp-'; then now "/proc/1/cgroup（App 视角）露出 docker/containerd 路径：cgroupns=private 板子起不来，要内核模块过滤（踩坑 #198）"
+else hid "/proc/1/cgroup 干净（App 在 init 的 cgroup 命名空间里只看到 / 相对路径；docker exec 读会有 /docker 是宿主机视角、不是 App 视角，踩坑 #198）"; fi
 
 # SELinux：容器里常是 Permissive，真机是 Enforcing
 se=$(ax 'getenforce'); info "SELinux：${se:-读不到}"
