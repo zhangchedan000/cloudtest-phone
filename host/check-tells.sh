@@ -38,12 +38,13 @@ gp()  { docker exec "$C" getprop "$1" 2>/dev/null; }
 # （dumpsys 全报 "Can't find service"、sensorservice/battery 都量不到），量到的是错的，会误报
 # 「没传感器 / 电池读不到 / 没崩溃」（踩坑 #200，同 #198 的 cgroup）。改用管家 pp-cmdc 进安卓域跑。
 # 只传「命令本身」，管道/grep 在宿主机侧接（pp-cmdc 跑单条命令、不是 shell 管道）。
-PPID=${C#pp-}
+# 注意：变量名不能用 PPID —— 那是 bash 内置只读变量，赋值会失败，socket 路径就错了（踩坑 #200）。
+PNUM=${C#pp-}
 AGENT=$(command -v prism-phone-agent 2>/dev/null)
 [ -z "$AGENT" ] && for p in /opt/prism-phone/prism-phone-agent ./agent/bin/prism-phone-agent; do [ -x "$p" ] && AGENT=$p && break; done
 DATADIR=$(pgrep -af 'prism-phone-agent' 2>/dev/null | grep -oE '\-data [^ ]+' | head -1 | awk '{print $2}')
 [ -z "$DATADIR" ] && DATADIR=/mmc/pp-data
-PPC="$DATADIR/phones/$PPID/ppc/s"
+PPC="$DATADIR/phones/$PNUM/ppc/s"
 axd() {  # 安卓域跑 binder 相关命令；pp-cmdc 不可用时兜底 docker exec（可能错域、会标注）
   if [ -n "$AGENT" ] && [ -S "$PPC" ]; then "$AGENT" pp-cmdc "$PPC" -- $1 2>/dev/null
   else docker exec "$C" sh -c "$1" 2>/dev/null; fi
