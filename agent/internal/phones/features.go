@@ -237,6 +237,15 @@ func (s *Service) featureBinds(ctx context.Context, id, image string, m *Model, 
 		// 没录真机特性的（内置机型）：至少去掉「有线网口」，手机没有（检测器 #154）
 		remove = []string{"android.hardware.ethernet"}
 	}
+	// A14 老 NFC 栈没硬件会 enableInternal 崩溃死循环（踩坑 #202，nfc.go 盖掉了 NfcNci App）：
+	// 这里同步把 nfc 一家子特性标成没有，hasSystemFeature(NFC)=false，和「没 NFC 的真机」一致。
+	if nfcDisabledVersion(androidVersion) {
+		for _, f := range nfcFeatures {
+			if !contains(remove, f) {
+				remove = append(remove, f)
+			}
+		}
+	}
 	if len(add) == 0 && len(remove) == 0 {
 		return nil
 	}

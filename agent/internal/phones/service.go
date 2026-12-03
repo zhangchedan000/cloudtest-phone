@@ -1068,6 +1068,7 @@ func (s *Service) Start(ctx context.Context, id string) error {
 	}
 	binds = append(binds, dBinds...)
 	binds = append(binds, s.featureBinds(ctx, p.ID, image, s.model(p.ModelID), p.AndroidVersion)...)
+	binds = append(binds, s.nfcDisableBinds(p.ID, p.AndroidVersion)...) // A14 老 NFC 栈没硬件会崩溃死循环（踩坑 #202）
 	binds = append(binds, s.sensorShimBinds(ctx, p.ID, image, s.model(p.ModelID))...)
 	binds = append(binds, s.codecBinds(ctx, p.ID, image, s.model(p.ModelID))...)
 	binds = append(binds, s.cameraBinds(ctx, p.ID, image, s.model(p.ModelID))...)
