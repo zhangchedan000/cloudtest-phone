@@ -112,6 +112,12 @@ func (c *Client) CreateContainer(ctx context.Context, spec ContainerSpec) (strin
 			"NanoCpus":      spec.NanoCPUs,
 			"NetworkMode":   spec.Network,
 			"RestartPolicy": map[string]any{"Name": "no"},
+			// cgroup 命名空间用私有：不设时跟宿主机 Docker 默认（这台板子默认是 host），
+			// host 下容器里 /proc/1/cgroup、/proc/self/cgroup 露出完整 /docker/<64位id> 路径，
+			// App 一看就知道在容器里（踩坑 #198）。private 下所有进程只看到 cgroup 根相对路径（0::/），
+			// 和真机一模一样，一次盖住所有 pid（fakefs 盖不了：/proc/self 是每进程动态的）。
+			// 内存/CPU 记账走宿主机侧 cgroup 路径、不受容器内命名空间影响，照常工作。
+			"CgroupnsMode": "private",
 		},
 		"NetworkingConfig": map[string]any{
 			"EndpointsConfig": map[string]any{
