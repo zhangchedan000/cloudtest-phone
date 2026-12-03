@@ -31,8 +31,23 @@ echo "自检容器：$C"
 
 # ---------- 小工具 ----------
 hide=0; nowfix=0; board=0; cant=0
-ax()  { docker exec "$C" sh -c "$1" 2>/dev/null; }                 # 在安卓容器里跑
+ax()  { docker exec "$C" sh -c "$1" 2>/dev/null; }                 # 在安卓容器里跑（内核/root 域，文件读、getprop 没问题）
 gp()  { docker exec "$C" getprop "$1" 2>/dev/null; }
+# axd：要访问 servicemanager（binder）的命令——dumpsys / service / pm / settings / am / cmd / logcat——
+# 必须在正确的 SELinux 域里跑。docker exec 跑在内核/root 域，enforcing 下连不上 servicemanager
+# （dumpsys 全报 "Can't find service"、sensorservice/battery 都量不到），量到的是错的，会误报
+# 「没传感器 / 电池读不到 / 没崩溃」（踩坑 #200，同 #198 的 cgroup）。改用管家 pp-cmdc 进安卓域跑。
+# 只传「命令本身」，管道/grep 在宿主机侧接（pp-cmdc 跑单条命令、不是 shell 管道）。
+PPID=${C#pp-}
+AGENT=$(command -v prism-phone-agent 2>/dev/null)
+[ -z "$AGENT" ] && for p in /opt/prism-phone/prism-phone-agent ./agent/bin/prism-phone-agent; do [ -x "$p" ] && AGENT=$p && break; done
+DATADIR=$(pgrep -af 'prism-phone-agent' 2>/dev/null | grep -oE '\-data [^ ]+' | head -1 | awk '{print $2}')
+[ -z "$DATADIR" ] && DATADIR=/mmc/pp-data
+PPC="$DATADIR/phones/$PPID/ppc/s"
+axd() {  # 安卓域跑 binder 相关命令；pp-cmdc 不可用时兜底 docker exec（可能错域、会标注）
+  if [ -n "$AGENT" ] && [ -S "$PPC" ]; then "$AGENT" pp-cmdc "$PPC" -- $1 2>/dev/null
+  else docker exec "$C" sh -c "$1" 2>/dev/null; fi
+}
 hid() { echo "  [已遮住]  $*"; hide=$((hide+1)); }
 now() { echo "  [现在可做] $*"; nowfix=$((nowfix+1)); }
 # [容器改不了]：实测在容器里没有干净办法，要靠拦系统调用（脆弱）或改镜像/容器运行方式，归到镜像/板子阶段
@@ -171,7 +186,7 @@ ifs=$(ax 'ip -o addr show 2>/dev/null || cat /proc/net/fib_trie 2>/dev/null | he
 if echo "$ifs" | grep -qE '10\.88\.|veth|eth0'; then
   now "网卡是容器虚拟网卡 eth0 / 10.88 内网段，安卓看到的是「以太网」（真机是 WiFi）。换成带 WiFi 的镜像（host/build-wifi-image.sh，agent.env 里指过去）后管家自动配虚拟 WiFi"
 elif echo "$ifs" | grep -q wlan0; then
-  wst=$(ax 'cmd wifi status 2>/dev/null | grep -m1 "connected to"')
+  wst=$(axd 'cmd wifi status' | grep -m1 "connected to")
   [ -n "$wst" ] && hid "手机走 WiFi（只有 wlan0，${wst#*Wifi is }），没有 eth0" || now "有 wlan0 但 WiFi 没连上（看管家日志里的 WiFi 行）"
 fi
 
@@ -184,24 +199,24 @@ sect "2b. 开机后处理（防复发）"
 ax 'ls /.dockerenv' | grep -q dockerenv && now "/.dockerenv 还在（开机后 removeTraces 应删掉）" || hid "/.dockerenv 已删"
 ax 'ls /pp-init' | grep -q pp-init && now "根目录还有 /pp-init（应已搬进 /data）" || hid "/pp-init 不在根目录（启动器已搬 /data，App 看不到）"
 ax 'ls -ad /.ppfake /.pplxcfs 2>/dev/null' | grep -qE '\.ppfake|\.pplxcfs' && now "根目录残留 /.ppfake 或 /.pplxcfs 挂载点（应搬到 /data 下，App 看不到）" || hid "伪造/LXCFS 挂载点不在根目录（已在 /data 下）"
-ax 'pm list packages org.chromium.webview_shell' | grep -q webview_shell && now "AOSP 测试 App org.chromium.webview_shell 还在（开机设置应卸掉）" || hid "AOSP 测试 App webview_shell 已卸"
+axd 'pm list packages org.chromium.webview_shell' | grep -q webview_shell && now "AOSP 测试 App org.chromium.webview_shell 还在（开机设置应卸掉）" || hid "AOSP 测试 App webview_shell 已卸"
 ch=$(gp ro.build.characteristics); [ "$ch" = default ] && now "ro.build.characteristics=default（模拟器默认值）" || hid "ro.build.characteristics=$ch"
 for p in dalvik.vm.isa.arm64.variant ro.bionic.cpu_variant; do
   v=$(gp "$p"); [ "$v" = generic ] && now "$p=generic（通用编译，真机写具体核心）" || info "$p=${v:-空}"
 done
-fps=$(ax 'dumpsys SurfaceFlinger 2>/dev/null | grep -m1 refresh-rate' | grep -oE '[0-9]+\.[0-9]+'); info "屏幕刷新率：${fps:-读不到} Hz"
+fps=$(axd 'dumpsys SurfaceFlinger' | grep -m1 refresh-rate | grep -oE '[0-9]+\.[0-9]+'); info "屏幕刷新率：${fps:-读不到} Hz"
 [ -n "$fps" ] && awk "BEGIN{exit !($fps < 50)}" && now "刷新率只有 $fps Hz（redroid_fps 超过 120 会变 15Hz，见踩坑 #44）"
 parts=$(ax 'grep "CPU part" /proc/cpuinfo | sort -u | wc -l'); info "cpuinfo 里不同核心类型数：${parts:-?}"
 [ "${parts:-0}" = 1 ] && info "↑ 只有一种核心：宿主机核少时 fitCPUs 应按比例保留大核（8 核机型应看到 2 种以上）"
 cpid=$(docker inspect -f '{{.State.Pid}}' "$C")
 if [ "$(readlink /proc/$cpid/ns/time 2>/dev/null)" != "$(readlink /proc/self/ns/time)" ]; then hid "安卓在自己的时间命名空间里（开机时长从 0 开始；注意 docker exec 读 /proc/uptime 仍是宿主机值，要用 adb shell 看）"
 else now "安卓和宿主机共用时钟：uptime 显示宿主机开了多久（管家 -no-timens？内核不支持 CONFIG_TIME_NS？见踩坑 #49）"; fi
-bpres=$(ax 'dumpsys battery 2>/dev/null' | grep -m1 'present:' | awk '{print $2}'); [ "$bpres" = false ] && now "电池 present=false（真机永远 true，开机设置应设 present 1）" || info "电池 present=${bpres:-?}"
-adbon=$(ax 'settings get global adb_enabled'); [ "$adbon" = 1 ] && info "USB 调试开着（adb_enabled=1，App 能读到）：这台在管理页打开了 ADB；平时用完关掉" || hid "USB 调试关着（adb_enabled=${adbon:-?}）"
+bpres=$(axd 'dumpsys battery' | grep -m1 'present:' | awk '{print $2}'); [ "$bpres" = false ] && now "电池 present=false（真机永远 true，开机设置应设 present 1）" || info "电池 present=${bpres:-?}"
+adbon=$(axd 'settings get global adb_enabled'); [ "$adbon" = 1 ] && info "USB 调试开着（adb_enabled=1，App 能读到）：这台在管理页打开了 ADB；平时用完关掉" || hid "USB 调试关着（adb_enabled=${adbon:-?}）"
 desc=$(gp ro.build.description); echo "$desc" | grep -qiE 'redroid|userdebug|test-keys' || hid "ro.build.description 已是真机格式：$desc"
 pb=$(docker exec -u 10100 "$C" sh -c 'cat /product/etc/build.prop /system_ext/etc/build.prop' 2>/dev/null | grep -ciE 'redroid|userdebug|test-keys')
 [ "${pb:-0}" -gt 0 ] && now "App 能直接读的 /product、/system_ext 的 build.prop 里还有 $pb 行 redroid / userdebug / test-keys（开机应按最终身份改写，踩坑 #55）" || hid "App 能读的 build.prop 文件里没有 redroid 痕迹"
-bton=$(ax 'settings get global bluetooth_on')
+bton=$(axd 'settings get global bluetooth_on')
 if [ "$bton" = 1 ]; then
   if systemctl is-active "ppbt-${C#pp-}" >/dev/null 2>&1; then
     hid "bluetooth_on=1，但这台有模拟蓝牙芯片在跑（rootcanal/ppbt active），蓝牙可用——正常，不是破绽"
@@ -211,24 +226,26 @@ if [ "$bton" = 1 ]; then
 else
   info "bluetooth_on=${bton:-?}"
 fi
-crash=$(ax 'logcat -b crash -d 2>/dev/null' | grep -cE 'Fatal signal|FATAL EXCEPTION')
-[ "${crash:-0}" -gt 0 ] && { now "这次开机有 $crash 次崩溃（下面是崩的进程）"; ax 'logcat -b crash -d 2>/dev/null' | grep -oE 'Process: [a-z0-9._:]+|pid [0-9]+ \([^)]*\)' | sort | uniq -c | sort -rn | head -5 | sed 's/^/             /'; } || hid "这次开机没有崩溃"
+crashlog=$(axd 'logcat -b crash -d')
+crash=$(echo "$crashlog" | grep -cE 'Fatal signal|FATAL EXCEPTION')
+[ "${crash:-0}" -gt 0 ] && { now "这次开机有 $crash 次崩溃（下面是崩的进程）"; echo "$crashlog" | grep -oE 'Process: [a-z0-9._:]+|pid [0-9]+ \([^)]*\)' | sort | uniq -c | sort -rn | head -5 | sed 's/^/             /'; } || hid "这次开机没有崩溃"
 
 # ========== 3. 硬件缺的（和显卡一个性质，等板子）==========
 sect "3. 硬件缺失（等板子，和显卡同类）"
 
 # 显卡 / 渲染器
-rend=$(ax 'dumpsys SurfaceFlinger 2>/dev/null | grep -iE "GLES|renderer" | head -1')
+rend=$(axd 'dumpsys SurfaceFlinger' | grep -iE "GLES|renderer" | head -1)
 info "渲染器：${rend:-读不到}"
 echo "$rend" | grep -qiE 'swiftshader|software|llvmpipe|android emulator' && brd "GPU 是软件渲染（SwiftShader）——最大差异项，等板子上真 Mali 解决" || info "渲染器未见软件渲染字样（到板子上再确认是硬件 Mali）"
 ls_dri=$(ax 'ls /dev/dri 2>/dev/null'); [ -z "$ls_dri" ] && brd "没有 /dev/dri（没有 GPU 设备节点）" || info "/dev/dri：$ls_dri"
 
 # 传感器（踩坑 #59：模拟器 HAL + 管家喂数据）
-hw=$(ax 'dumpsys sensorservice 2>/dev/null | grep -oE "Total [0-9]+ h/w sensors" | grep -oE "[0-9]+"')
+senslog=$(axd 'dumpsys sensorservice')
+hw=$(echo "$senslog" | grep -oE "Total [0-9]+ h/w sensors" | grep -oE "[0-9]+")
 if [ "${hw:-0}" -ge 1 ]; then
   hid "有 $hw 个硬件传感器（加速度 / 陀螺仪 / 磁力计 / 距离 / 光线等）"
-  ax 'dumpsys sensorservice 2>/dev/null' | grep -qiE "goldfish|Android Open Source Project" && now "传感器名字 / 厂商还带模拟器字样（镜像没用 patch-ranchu.py 重建）"
-  ev=$(ax 'dumpsys sensorservice 2>/dev/null | grep -A2 "^Accelerometer: last" | tail -1')
+  echo "$senslog" | grep -qiE "goldfish|Android Open Source Project" && now "传感器名字 / 厂商还带模拟器字样（镜像没用 patch-ranchu.py 重建）"
+  ev=$(echo "$senslog" | grep -A2 "^Accelerometer: last" | tail -1)
   [ -n "$ev" ] && info "加速度最近一条：$ev" || now "加速度计没有数据（看手机里 vendor.sensord 进程在不在）"
   info "传感器名字、量程是通用值（各机型真实芯片名要真机数据）"
 else
@@ -236,12 +253,12 @@ else
 fi
 
 # 摄像头
-cam=$(ax 'dumpsys media.camera 2>/dev/null | grep -ciE "Camera [0-9]|device id"')
+cam=$(axd 'dumpsys media.camera' | grep -ciE "Camera [0-9]|device id")
 [ "${cam:-0}" -ge 1 ] && info "摄像头条目：$cam" || brd "没有摄像头（模拟器的摄像头服务依赖模拟器显存，云上编不了真的，踩坑 #66）"
 
 # 电话 / SIM / IMEI
 simop=$(gp gsm.sim.operator.alpha); brd_sim=$(gp gsm.operator.alpha); simstate=$(gp gsm.sim.state)
-tel=$(ax 'pm list features 2>/dev/null | grep -c "android.hardware.telephony"')
+tel=$(axd 'pm list features' | grep -c "android.hardware.telephony")
 rild=$(gp init.svc.vendor.ril-daemon)
 if [ -n "$simop$brd_sim" ] || [ "$simstate" = LOADED ] || [ "$simstate" = READY ]; then hid "SIM 已加载：运营商 ${simop:-$brd_sim}（state=${simstate:-?}）"
 elif [ "$rild" = running ]; then info "SIM 还在加载（rild 在跑、state=${simstate:-空}）——SIM 在开机后 10~30 秒才就绪；这是开机早期查的，稍等再跑一次（踩坑 #65，不是破绽）"
@@ -249,11 +266,11 @@ elif [ "${tel:-0}" -ge 1 ]; then now "有电话子系统但 rild 没在跑、SIM
 else now "没有电话子系统（ro.radio.noril=yes，真机即便无卡也有）：换新镜像（host/build-wifi-image.sh，踩坑 #65）"; fi
 
 # 蓝牙
-ax 'command -v dumpsys >/dev/null && dumpsys bluetooth_manager 2>/dev/null | grep -qi "enabled\|address" && echo yes' | grep -q yes && info "有蓝牙子系统" || cnt "蓝牙开不了：Redroid 自带的蓝牙 HAL（rootcanal）编译产物有问题，原版也崩（踩坑 #48）；要自己编 rootcanal + HAL。现在蓝牙保持关闭（真机常见状态）"
+axd 'dumpsys bluetooth_manager' | grep -qi "enabled\|address" && info "有蓝牙子系统" || cnt "蓝牙开不了：Redroid 自带的蓝牙 HAL（rootcanal）编译产物有问题，原版也崩（踩坑 #48）；要自己编 rootcanal + HAL。现在蓝牙保持关闭（真机常见状态）"
 
 # 电池：已由管家的电池漂移处理（随机 60% 放电/40% 充电，插口+status 一致，后台慢漂）。
 # 这里只做提示：显示 AC 本身不是差异项（真机充电时也是 AC）；真正的差异项是"永远 AC、电量不动"。
-batt=$(ax 'dumpsys battery 2>/dev/null')
+batt=$(axd 'dumpsys battery')
 bl=$(echo "$batt" | grep -iE 'level|AC powered|status' | tr '\n' ' '); info "电池：${bl:-读不到}"
 if echo "$batt" | grep -qi 'AC powered: true'; then
   info "↑ 这台当前是充电态（AC）。注：电池漂移已实现（battery.go），放电态会显示 false；若所有手机永远 AC 才是问题"
@@ -280,7 +297,7 @@ case "$phy" in "") ;; phy[0-9]*) hid "无线网卡名 $phy" ;; *) now "无线网
 lst=$(ax 'cat /proc/net/tcp /proc/net/tcp6 /proc/net/udp 2>/dev/null' | awk '{print $2}' | grep -ciE ':(1901|1902|1903|1904|2580)$|^0B00007F:')
 [ "${lst:-0}" -gt 0 ] && now "/proc/net 里能看到 $lst 个自己的监听端口 / Docker DNS（127.0.0.11）：装 pp_mnt 后重启手机（踩坑 #77）" || hid "/proc/net 里看不到自己的端口和 Docker DNS"
 # 电池类型
-tech=$(ax 'dumpsys battery 2>/dev/null' | sed -n 's/^ *technology: *//p' | head -1)
+tech=$(axd 'dumpsys battery' | sed -n 's/^ *technology: *//p' | head -1)
 [ -z "$tech" ] && now "电池类型是空的（真机 Li-ion / Li-poly）：更新管家后重启手机（踩坑 #78）" || hid "电池类型 $tech"
 # 分区属性里的 generic
 gen=$(ax 'getprop' | grep -E '^\[ro\.(product\.[a-z_]+\.device|bionic\.2nd_cpu_variant|bionic\.cpu_variant)\]: \[generic\]' | head -3 | tr '\n' ' ')
