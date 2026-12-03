@@ -144,6 +144,9 @@ func (s *Service) prepareFakes(p store.Phone, st store.State) (bool, error) {
 		spec.GPURenderer = m.GPU.Renderer
 		spec.GPUCoresFallback = boardGPUCores(readHost("/sys/class/misc/mali0/device/gpuinfo"))
 	}
+	// eMMC 硬件 ID：盖住板子真实 cid/serial（所有手机共用一块板子 eMMC → App 读到的全一样，多台被关联，踩坑 #197）。
+	// 每台按 id 派生、固定不变；保留板子真 CID 的厂商/产品前缀、只换序列号+日期段。板子读不到这文件（开发机）就不伪造。
+	spec.EMMCCID, spec.EMMCSerial = emmcFakeCID(readHost("/sys/block/mmcblk0/device/cid"), p.ID)
 	files, err := fakefs.Build(spec)
 	if err != nil {
 		return false, err

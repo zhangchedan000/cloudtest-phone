@@ -48,6 +48,11 @@ type Spec struct {
 	// 核心数标注的机型（Pixel 的 Mali-G715/G78、三星 Mali-G720-Immortalis 等）用它兜底：至少把 gpuinfo
 	// 型号名盖成声称的、核心数用板子真实的（反正性能就是板子那几个核），免得只因缺 MCn 就还露「Mali-G610」。
 	GPUCoresFallback int
+	// EMMCCID / EMMCSerial 盖住板子真实 eMMC 硬件 ID（/sys/block/mmcblk0/device/cid、serial，App 不要权限就能读）。
+	// 所有云手机共用同一块板子 eMMC，不盖的话 App 读到的 cid 全一样 → 多台被关联到同一台机器（踩坑 #197，魔云腾按台伪造）。
+	// 每台一个、固定不变；保留真 CID 的厂商/产品前缀、只换序列号+日期段，看着像同型号 eMMC 的不同个体。空则不盖。
+	EMMCCID    string // 32 位十六进制（16 字节 CID 寄存器）
+	EMMCSerial string // 序列号，"0x" + 8 位十六进制（内核从 CID 的 PSN 段派生）
 }
 
 // File 一个伪造文件：容器里的路径 → 内容。
@@ -140,6 +145,13 @@ func Build(s Spec) ([]File, error) {
 	// 两条读法都生效；标签 sysfs（App 可读）由小助手照新挂 sysfs 同路径补（label.go）。
 	if gi := MaliGPUInfo(s.GPURenderer, s.GPUCoresFallback); gi != "" {
 		files = append(files, File{Target: "/sys/class/misc/mali0/device/gpuinfo", Name: "gpuinfo", Content: gi})
+	}
+	// eMMC 硬件 ID：盖住板子真实 cid/serial（所有手机共用同一块板子 eMMC，不盖 App 读到的全一样 → 关联破绽，踩坑 #197）。
+	if s.EMMCCID != "" {
+		files = append(files, File{Target: "/sys/block/mmcblk0/device/cid", Name: "emmc_cid", Content: s.EMMCCID + "\n"})
+	}
+	if s.EMMCSerial != "" {
+		files = append(files, File{Target: "/sys/block/mmcblk0/device/serial", Name: "emmc_serial", Content: s.EMMCSerial + "\n"})
 	}
 	return files, nil
 }
