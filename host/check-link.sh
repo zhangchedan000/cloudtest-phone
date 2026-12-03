@@ -159,7 +159,8 @@ for id in "${ids[@]}"; do check_phone "$id"; done
 if [ ${#ids[@]} -gt 1 ]; then
   echo; echo "== 多台手机互查（不能有重复的身份值）"
   for item in "boot_id|cat /proc/sys/kernel/random/boot_id" "androidId|settings get secure android_id" "序列号|getprop ro.serialno" \
-              "WiFi MAC|cat /sys/class/net/wlan0/address" "蓝牙地址|settings get secure bluetooth_address"; do
+              "WiFi MAC|cat /sys/class/net/wlan0/address" "蓝牙地址|settings get secure bluetooth_address" \
+              "eMMC CID|cat /sys/block/mmcblk0/device/cid" "eMMC serial|cat /sys/block/mmcblk0/device/serial"; do
     label=${item%%|*}; cmd=${item#*|}
     vals=$(for id in "${ids[@]}"; do v=$(docker exec "pp-$id" sh -c "$cmd" 2>/dev/null | tr -d '\r'); [ -n "$v" ] && [ "$v" != null ] && echo "$v"; done)
     dup=$(echo "$vals" | sort | uniq -d | head -1)

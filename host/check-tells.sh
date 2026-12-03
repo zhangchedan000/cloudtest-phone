@@ -71,18 +71,35 @@ bootimg=$(gp ro.bootimage.build.fingerprint); vendfp=$(gp ro.vendor.build.finger
 # 注意：真机各分区指纹本来就不一样（小米 / 联发科的 vendor、odm 指纹停在出厂安卓版本，system 是通用镜像），
 # 有真机分区数据（机型档案 buildProps）的机型照搬真机，不一致是对的（踩坑 #52）；这里只列出来看。
 info "vendor 指纹：${vendfp:-空}"; info "bootimage 指纹：${bootimg:-空}"
-# 全分区扫描：各分区的 fingerprint / build.id / product.name 不能残留 redroid / test-keys / userdebug / eng.frank
+# 全分区扫描：各分区的 fingerprint / build.id / product.name 不能残留 redroid / userdebug / eng.frank
 # （system_ext / vendor_dlkm / odm_dlkm / system_dlkm 这些分区容易漏，魔云腾改机 SDK 也处理，2026-11-15 已覆盖）
+#
+# test-keys 要单独看（踩坑 #199）：真机各分区本就不一样，system_dlkm 装的是 GKI 通用内核模块、
+# 很多真机这个分区照搬 AOSP 通用构建、build.tags 就是 test-keys、版本号也比 system 分区旧一代
+# （samsung SM-F7660 实测：system=安卓16 BP2A/release-keys，system_dlkm=安卓15 AP3A/test-keys）。
+# 有真机档案（主指纹是干净 release-keys）时照搬真机 dump 是对的，不是破绽——改成 release-keys 反而和真机不一样。
+# 所以：redroid/userdebug/eng./UD2A（redroid 基础镜像默认值）永远当残留报；单纯 test-keys 只在「没真机档案」时才当残留。
 partleak=0
+mainfp=$(gp ro.build.fingerprint)
+realdump=0
+echo "$mainfp" | grep -qiE 'release-keys' && ! echo "$mainfp" | grep -qiE 'redroid|userdebug|generic' && realdump=1
 for part in system vendor odm product system_ext vendor_dlkm odm_dlkm system_dlkm bootimage; do
   for attr in build.fingerprint build.id build.tags build.type; do
     v=$(gp "ro.${part}.${attr}")
-    echo "$v" | grep -qiE 'redroid|test-keys|userdebug|eng\.frank|UD2A' && { now "分区属性 ro.${part}.${attr}=$v 残留默认镜像痕迹，fingerprintProps 应覆盖"; partleak=$((partleak+1)); }
+    if echo "$v" | grep -qiE 'redroid|userdebug|eng\.|UD2A'; then
+      now "分区属性 ro.${part}.${attr}=$v 残留默认镜像痕迹，fingerprintProps 应覆盖"; partleak=$((partleak+1))
+    elif echo "$v" | grep -qiE 'test-keys'; then
+      if [ "$realdump" = 1 ]; then
+        info "ro.${part}.${attr}=$v（真机档案里 ${part} 分区就是 test-keys，GKI/dlkm 分区常见，照搬真机、不是破绽，踩坑 #199）"
+      else
+        now "分区属性 ro.${part}.${attr}=$v 带 test-keys 且这台没真机档案（主指纹不干净），fingerprintProps 应覆盖"; partleak=$((partleak+1))
+      fi
+    fi
   done
   n=$(gp "ro.product.${part}.name")
   echo "$n" | grep -qiE 'redroid' && { now "ro.product.${part}.name=$n 还是 redroid_arm64_only，应盖成真实产品名"; partleak=$((partleak+1)); }
 done
-[ "$partleak" = 0 ] && hid "全部 9 个分区的 fingerprint/build/product.name 都已盖干净（无 redroid/test-keys/userdebug/eng.frank 残留）"
+[ "$partleak" = 0 ] && hid "全部 9 个分区的 fingerprint/build/product.name 都已盖干净（无 redroid/userdebug/eng. 残留；真机档案里的 test-keys 是照搬真机）"
 # ro.build.description 含空格，启动参数传不了，是已知的镜像阶段残留
 desc=$(gp ro.build.description); echo "$desc" | grep -qiE 'redroid|userdebug|test-keys' && brd "ro.build.description=$desc 残留（含空格，启动参数传不了，要镜像阶段改 build.prop；魔云腾 build.prop 剥离层一并处理）"
 
@@ -262,6 +279,13 @@ gen=$(ax 'getprop' | grep -E '^\[ro\.(product\.[a-z_]+\.device|bionic\.2nd_cpu_v
 [ -n "$gen" ] && now "属性里还有 generic：$gen" || hid "分区设备名、CPU 类型属性没有 generic"
 # boot_id（单台看不出重复，多台互查在 check-link.sh）
 info "boot_id：$(ax 'cat /proc/sys/kernel/random/boot_id')（多台手机互查用 bash host/check-link.sh，踩坑 #79）"
+# eMMC CID / serial（硬件 ID，-r--r--r-- App 不要权限就能读）：所有云手机共用一块板子 eMMC，
+# 不伪造就全一样→多台被关联（踩坑 #197）。管家按手机 id 每台伪造，这里和板子真值比：一样=没盖住。
+cid=$(ax 'cat /sys/block/mmcblk0/device/cid 2>/dev/null')
+boardcid=$(cat /sys/block/mmcblk0/device/cid 2>/dev/null)
+if [ -z "$cid" ]; then info "读不到 /sys/block/mmcblk0/device/cid（这镜像可能没这节点）"
+elif [ -n "$boardcid" ] && [ "$cid" = "$boardcid" ]; then now "eMMC CID=$cid 和板子真值一样（多台会被这固定硬件 ID 关联）：更新管家后重启手机（踩坑 #197）"
+else hid "eMMC CID 已按台伪造（$cid，和板子真值不同；多台互查用 bash host/check-link.sh）"; fi
 # 服务器内核模块（板子阶段）
 vm=$(ax 'ls /sys/module' | grep -cE '^(xen|kvm|virtio_|vmw_|mac80211_hwsim)')
 [ "${vm:-0}" -gt 0 ] && cnt "/sys/module 里能看到 $vm 个服务器 / 虚拟机的内核模块（xen、kvm、virtio、hwsim）：要改内核，板子不是虚拟机，大部分自然没有"
