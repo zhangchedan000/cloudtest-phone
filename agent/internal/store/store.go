@@ -83,6 +83,22 @@ type Proxy struct {
 	Address  string      `json:"address"`
 	Note     string      `json:"note,omitempty"`
 	Check    *ProxyCheck `json:"check,omitempty"`
+	// Sub 节点是从哪个订阅来的（订阅那一条的 ID）：订阅自动更新按它找自己的节点。空 = 手动加的，或老版本导入的。
+	Sub string `json:"sub,omitempty"`
+	// SubStatus 只有订阅那一条（Protocol=subscription）有：上次更新的结果。
+	SubStatus *SubStatus `json:"subStatus,omitempty"`
+}
+
+// SubStatus 订阅上次更新的结果（2026-12-04 订阅自动更新）。
+type SubStatus struct {
+	UpdatedAt time.Time `json:"updatedAt"`
+	OK        bool      `json:"ok"`
+	Error     string    `json:"error,omitempty"`
+	Nodes     int       `json:"nodes"`             // 订阅里拉到几个节点
+	Added     int       `json:"added,omitempty"`   // 新加的
+	Updated   int       `json:"updated,omitempty"` // 地址变了、原地改的（机场换了服务器 IP）
+	Removed   int       `json:"removed,omitempty"` // 订阅里没了、又没手机在用，删掉的
+	Kept      int       `json:"kept,omitempty"`    // 订阅里没了、但还有手机在用，先留着的
 }
 
 type Group struct {

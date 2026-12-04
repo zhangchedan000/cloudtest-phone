@@ -1,11 +1,11 @@
 import { App } from 'antd'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { api, ApiError, LOCAL, rememberPhoneServer, saveToken, savedToken, setClipboard, setRemoteServers, writeTokenCookie, type HostInfo, type InputRequest, type ServerRef } from './api'
+import { api, ApiError, LOCAL, rememberPhoneServer, saveToken, savedToken, setClipboard, setRemoteServers, writeTokenCookie, type HostInfo, type ImportResult, type InputRequest, type ServerRef } from './api'
 import { scaleInput, screenOf } from './groupControl'
 import { models as builtinModels } from './catalog'
 import { checkPhone, type Issue } from './consistency'
 import * as mock from './mock'
-import type { DeviceModel, FieldSetting, Group, Host, Phone, PhoneStatus, Proxy } from './types'
+import type { DeviceModel, FieldSetting, Group, Host, Phone, PhoneStatus, Proxy, SubStatus } from './types'
 
 /**
  * 所有页面共用的数据。
@@ -49,7 +49,9 @@ interface Workspace {
   removeProxy: (id: string, serverId?: string) => Promise<void>
   saveGroup: (group: Omit<Group, 'id'> & { id?: string }) => Promise<void>
   removeGroup: (id: string, serverId?: string) => Promise<void>
-  importProxies: (req: { url?: string; text?: string; note?: string }, serverId?: string) => Promise<{ added: number; duplicates: number; skipped?: string[] }>
+  importProxies: (req: { url?: string; text?: string; note?: string }, serverId?: string) => Promise<ImportResult>
+  /** 订阅立即更新（重拉订阅，按节点名原地改地址）。 */
+  refreshSubscription: (id: string, serverId?: string) => Promise<SubStatus>
   /** 返回领头这台的结果（旋转时有 landscape：转完是不是横的） */
   input: (id: string, req: InputRequest) => Promise<{ landscape?: boolean; wantLandscape?: boolean } | undefined>
   /** 粘贴文字到手机当前输入框（群控时其他手机一起粘贴）。 */
@@ -290,6 +292,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         const result = await api.importProxies(req, sid)
         await load().catch(() => undefined)
         return result
+      },
+      refreshSubscription: async (id, sid) => {
+        if (!live) throw new Error('预览模式：接上管家程序后才能更新订阅')
+        const r = await api.refreshSubscription(id, sid)
+        await load().catch(() => undefined)
+        return r.status
       },
       saveGroup: async (group) => {
         if (!live) {

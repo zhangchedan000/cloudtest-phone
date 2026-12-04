@@ -6,7 +6,7 @@ import { LOCAL } from '@/data/api'
 import { DataTable } from '@/components/DataTable'
 import { onServer, ServerSelect } from '@/components/ServerSelect'
 import { useWorkspace } from '@/data/store'
-import type { Proxy } from '@/data/types'
+import type { Proxy, SubStatus } from '@/data/types'
 import { AddProxyModal } from './AddProxyModal'
 
 /** 代理库：每条代理只存一份，设备只引用。底层用 mihomo，协议都支持。 */
@@ -55,8 +55,8 @@ export function ProxiesPage() {
     setImportBusy(true)
     try {
       const r = await ws.importProxies(v, sid)
-      const extra = [r.duplicates ? `${r.duplicates} 个已存在跳过` : '', r.skipped?.length ? `${r.skipped.length} 个不支持跳过` : ''].filter(Boolean).join('，')
-      message.success(`导入了 ${r.added} 个节点${extra ? `（${extra}）` : ''}`)
+      const extra = [r.updated ? `${r.updated} 个换了地址已更新` : '', r.removed ? `${r.removed} 个已下线删掉` : '', r.duplicates ? `${r.duplicates} 个已存在跳过` : '', r.skipped?.length ? `${r.skipped.length} 个不支持跳过` : ''].filter(Boolean).join('，')
+      message.success(`导入了 ${r.added} 个节点${extra ? `（${extra}）` : ''}${v.url?.trim() ? '；订阅已记住，之后每 6 小时自动更新' : ''}`)
       setImporting(false); importForm.resetFields()
     } catch (error) { message.error((error as Error).message) } finally { setImportBusy(false) }
   }
@@ -68,6 +68,15 @@ export function ProxiesPage() {
     try {
       await ws.checkProxies(ids, sid, (done, total) => { if (total > 1) setProgress({ done, total }) })
     } finally { setChecking([]); setProgress(undefined) }
+  }
+
+  const [refreshing, setRefreshing] = useState<string>()
+  const refresh = async (p: Proxy) => {
+    setRefreshing(p.id)
+    try {
+      const r = await ws.refreshSubscription(p.id, sid)
+      message.success(`订阅「${p.name}」更新好了：${subSummary(r)}`)
+    } catch (error) { message.error((error as Error).message) } finally { setRefreshing(undefined) }
   }
 
   const del = (p: Proxy) => {
@@ -153,9 +162,14 @@ export function ProxiesPage() {
           pagination={false}
           locale={{ emptyText: '还没有订阅。点「批量导入」添加 Clash 订阅链接。' }}
           columns={[
-            { key: 'name', title: '名称', dataIndex: 'name', width: 200 },
-            { key: 'addr', title: '订阅地址', width: 360, render: (_: unknown, p: Proxy) => <span className="pp-mono pp-small pp-ellip">{p.address}</span> },
-            { key: 'actions', title: '操作', width: 100, resizable: false, reorderable: false, render: (_: unknown, p: Proxy) => <Button size="small" type="link" danger onClick={() => del(p)}>删除</Button> },
+            { key: 'name', title: '名称', dataIndex: 'name', width: 180 },
+            { key: 'addr', title: '订阅地址', width: 300, render: (_: unknown, p: Proxy) => <span className="pp-mono pp-small pp-ellip">{p.address}</span> },
+            { key: 'nodes', title: '节点', width: 90, render: (_: unknown, p: Proxy) => `${all.filter((x) => x.sub === p.id).length} 个` },
+            { key: 'updated', title: '上次自动更新', width: 260, render: (_: unknown, p: Proxy) => <SubStatusCell s={p.subStatus} /> },
+            { key: 'actions', title: '操作', width: 150, resizable: false, reorderable: false, render: (_: unknown, p: Proxy) => <Space size={0}>
+              <Button size="small" type="link" loading={refreshing === p.id} onClick={() => void refresh(p)}>立即更新</Button>
+              <Button size="small" type="link" danger onClick={() => del(p)}>删除</Button>
+            </Space> },
           ]}
         />
       )}
@@ -164,6 +178,7 @@ export function ProxiesPage() {
 
       <Modal open={importing} title="批量导入 / 订阅" okText="导入" confirmLoading={importBusy} onCancel={() => setImporting(false)} onOk={() => importForm.submit()} destroyOnHidden>
         <p className="pp-muted pp-small">订阅里的节点会拆成代理库里的一条条代理，每台云手机固定用其中一个。支持 Clash 订阅和分享链接列表；已经有的节点自动跳过。</p>
+        <p className="pp-muted pp-small">填订阅地址的会记住（「订阅」页），之后每 6 小时自动更新：机场换了服务器地址，节点原地跟着改，手机不用重新选代理。</p>
         <Form form={importForm} layout="vertical" onFinish={(v) => void doImport(v)}>
           <Form.Item label="订阅地址" name="url" extra="由服务器去下载"><Input placeholder="https://…" /></Form.Item>
           <Form.Item label="或者粘贴订阅内容 / 多行分享链接" name="text"><Input.TextArea autoSize={{ minRows: 3, maxRows: 10 }} placeholder={'vless://…\ntrojan://…'} /></Form.Item>
@@ -216,4 +231,17 @@ function shortTime(iso: string): string {
   const now = new Date()
   if (d.toDateString() === now.toDateString()) return `今天 ${hm}`
   return `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${hm}`
+}
+
+function subSummary(s: SubStatus) {
+  const parts = [s.added ? `新加 ${s.added}` : '', s.updated ? `换地址 ${s.updated}` : '', s.removed ? `下线删掉 ${s.removed}` : '', s.kept ? `下线但有手机在用先留着 ${s.kept}` : ''].filter(Boolean)
+  return `${s.nodes} 个节点${parts.length ? `，${parts.join('，')}` : '，没有变化'}`
+}
+
+function SubStatusCell({ s }: { s?: SubStatus }) {
+  if (!s) return <span className="pp-muted">还没更新过</span>
+  const when = new Date(s.updatedAt).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+  return s.ok
+    ? <div><div className="pp-small">{when} · 成功</div><div className="pp-muted pp-small pp-ellip">{subSummary(s)}</div></div>
+    : <Tooltip title={s.error}><div><div className="pp-small pp-danger-text">{when} · 失败</div><div className="pp-muted pp-small pp-ellip">{s.error}</div></div></Tooltip>
 }

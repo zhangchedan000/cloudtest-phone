@@ -158,6 +158,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/proxies/{id}", s.deleteProxy)
 	mux.HandleFunc("POST /api/proxies/{id}/check", s.checkProxy)
 	mux.HandleFunc("POST /api/proxies/import", s.importProxies)
+	mux.HandleFunc("POST /api/proxies/{id}/refresh", s.refreshSubscription)
 	mux.HandleFunc("GET /api/backups", s.listBackups)
 	mux.HandleFunc("POST /api/phones/{id}/backup", s.createBackup)
 	mux.HandleFunc("POST /api/phones/{id}/restore", s.restoreBackup)
@@ -833,6 +834,12 @@ func (s *Server) deleteProxy(w http.ResponseWriter, r *http.Request) {
 			}
 			st.Phones[i].ProxyIDs = keep
 		}
+		// 删的是订阅：它的节点留着（可能有手机在用），只是不再跟着这条订阅自动更新
+		for i := range st.Proxies {
+			if st.Proxies[i].Sub == id {
+				st.Proxies[i].Sub = ""
+			}
+		}
 		for i := range st.Proxies {
 			if st.Proxies[i].ID == id {
 				st.Proxies = append(st.Proxies[:i], st.Proxies[i+1:]...)
@@ -905,8 +912,8 @@ func (s *Server) RunProxyRecheck(ctx context.Context, tick time.Duration) {
 		now := time.Now()
 		var due []string
 		for _, p := range s.store.Snapshot().Proxies {
-			if p.ID == "" || p.ID == "direct-dev" {
-				continue // 直连不用测
+			if p.ID == "" || p.ID == "direct-dev" || p.Protocol == "subscription" {
+				continue // 直连不用测；订阅那条不是节点，由订阅自动更新管
 			}
 			age := okAge
 			if p.Check == nil || !p.Check.OK {
@@ -981,18 +988,24 @@ func (s *Server) importProxies(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	body := req.Text
 	note := strings.TrimSpace(req.Note)
-	if strings.TrimSpace(req.URL) != "" {
-		var err error
-		if body, err = netcfg.FetchSubscription(r.Context(), strings.TrimSpace(req.URL)); err != nil {
+	// 给了订阅地址：记成一条订阅，之后自动更新（subscriptions.go）；节点按名字合并（机场换 IP 原地改）
+	if u := strings.TrimSpace(req.URL); u != "" {
+		id, err := s.upsertSubscription(u, note)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		res, skipped, err := s.RefreshSubscription(r.Context(), id)
+		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if note == "" {
-			note = "订阅导入"
-		}
+		writeJSON(w, http.StatusOK, map[string]any{"added": res.Added, "updated": res.Updated, "removed": res.Removed,
+			"duplicates": res.Nodes - res.Added - res.Updated, "skipped": skipped, "subscription": id})
+		return
 	}
+	body := req.Text
 	// 自动跟进 proxy-providers：有的机场订阅顶层 proxies 是空的，节点挂在二级 provider 地址上。
 	nodes, skipped, err := netcfg.ParseSubscriptionWithProviders(r.Context(), body, netcfg.FetchSubscription)
 	if err != nil {
