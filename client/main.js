@@ -249,23 +249,116 @@ function fetchText(url) {
 }
 
 // 下载文件到本地，onProgress(0~1)。
-function downloadFile(url, dest, onProgress) {
+// 先用 Chromium 网络栈（走系统代理）下，失败重试一次；还不行换 Node 自己的 https（不走系统代理）再下。
+// 曾经遇到：检查版本号能成功、下安装包却 HTTP 400（同一网络里 curl、Linux 上的 Electron 都正常），
+// 疑似电脑上的代理软件处理大文件 / 跳转有问题；换一条路下就能绕开。报错里带上每一路失败在哪个地址。
+async function downloadFile(url, dest, onProgress) {
+  const part = dest + '.part'
+  const errs = []
+  const tries = [() => downloadViaNet(url, part, onProgress), () => downloadViaNet(url, part, onProgress), () => downloadViaNode(url, part, onProgress, 5)]
+  for (let i = 0; i < tries.length; i++) {
+    try {
+      await tries[i]()
+      fs.renameSync(part, dest)
+      return
+    } catch (e) {
+      errs.push(`第 ${i + 1} 次：${e.message}`)
+      try { fs.unlinkSync(part) } catch { /* ignore */ }
+      if (i < tries.length - 1) await new Promise((r) => setTimeout(r, 2000))
+    }
+  }
+  throw new Error(errs.join('\n'))
+}
+
+// 把响应写进文件；长度对不上算失败（下了一半断掉）。
+function saveResponse(res, dest, onProgress, host, resolve, reject) {
+  const total = Number(res.headers['content-length'] || 0)
+  let got = 0
+  const out = fs.createWriteStream(dest)
+  out.on('error', reject)
+  res.on('data', (c) => { got += c.length; out.write(c); if (total && onProgress) onProgress(got / total) })
+  res.on('error', (e) => reject(new Error(`${host}：${e.message}`)))
+  res.on('end', () => out.end(() => {
+    if (total && got !== total) reject(new Error(`${host}：只下了 ${got}/${total} 字节`))
+    else resolve()
+  }))
+}
+
+function downloadViaNet(url, dest, onProgress) {
   return new Promise((resolve, reject) => {
+    let host = new URL(url).host
     const req = net.request({ url, redirect: 'follow' })
+    // 60 秒没有任何新数据就放弃这一路（网络卡住时不然会一直等）
+    let timer
+    const kick = () => { clearTimeout(timer); timer = setTimeout(() => { req.abort(); reject(new Error(`${host}：60 秒没有数据，超时`)) }, 60000) }
+    const done = (fn) => (v) => { clearTimeout(timer); fn(v) }
+    kick()
+    req.on('redirect', (_code, _method, to) => { kick(); try { host = new URL(to).host } catch { /* ignore */ } })
     req.on('response', (res) => {
-      if (res.statusCode >= 400) { reject(new Error('HTTP ' + res.statusCode)); return }
-      const total = Number(res.headers['content-length'] || 0)
-      let got = 0
-      const out = fs.createWriteStream(dest)
-      res.on('data', (c) => { got += c.length; out.write(c); if (total && onProgress) onProgress(got / total) })
-      res.on('end', () => { out.end(() => resolve()) })
-      res.on('error', reject)
+      kick()
+      if (res.statusCode >= 400) { clearTimeout(timer); reject(new Error(`HTTP ${res.statusCode}（${host}）`)); return }
+      res.on('data', kick)
+      saveResponse(res, dest, onProgress, host, done(resolve), done(reject))
     })
-    req.on('error', reject)
+    req.on('error', done((e) => reject(new Error(`${host}：${e.message}`))))
     req.end()
   })
 }
 
+function downloadViaNode(url, dest, onProgress, hops) {
+  return new Promise((resolve, reject) => {
+    const host = new URL(url).host
+    const req = require('https').get(url, { headers: { 'User-Agent': 'yuncs-client' } }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume()
+        if (hops <= 0) { reject(new Error(`${host}：跳转太多`)); return }
+        downloadViaNode(new URL(res.headers.location, url).toString(), dest, onProgress, hops - 1).then(resolve, reject)
+        return
+      }
+      if (res.statusCode >= 400) { res.resume(); reject(new Error(`HTTP ${res.statusCode}（${host}，直连）`)); return }
+      saveResponse(res, dest, onProgress, host, resolve, reject)
+    })
+    req.setTimeout(60000, () => req.destroy(new Error('超时')))
+    req.on('error', (e) => reject(new Error(`${host}（直连）：${e.message}`)))
+  })
+}
+
+// installUpdate 下载新安装包并静默安装（装完自动重开）。失败抛错；onProgress(0~1) 报下载进度。
+async function installUpdate(onProgress) {
+  if (updating) throw new Error('更新正在进行中…')
+  updating = true
+  const dest = path.join(app.getPath('temp'), 'yuncs-client-setup.exe')
+  try {
+    if (win && !win.isDestroyed()) win.setProgressBar(0)
+    await downloadFile(SETUP_URL, dest, (p) => {
+      if (win && !win.isDestroyed()) win.setProgressBar(p)
+      if (onProgress) onProgress(p)
+    })
+    if (win && !win.isDestroyed()) win.setProgressBar(-1)
+    if (!fs.existsSync(dest) || fs.statSync(dest).size < 1024 * 1024) throw new Error('下载的安装包不完整')
+    // 静默安装（NSIS /S），装完自动重开；先启动安装器再退出本程序，免得文件被占用。
+    const child = spawn(dest, ['/S'], { detached: true, stdio: 'ignore' })
+    child.unref()
+    setTimeout(() => reallyQuit(), 800)
+  } catch (e) {
+    updating = false
+    if (win && !win.isDestroyed()) win.setProgressBar(-1)
+    throw e
+  }
+}
+
+// clientUpdateStatus 客户端当前版本 / 最新版本（给管理页「升级」弹窗用）。
+async function clientUpdateStatus() {
+  const current = currentBuild()
+  try {
+    const latest = await fetchText(VER_URL)
+    return { current, latest, canUpdate: !!latest && latest !== current && current !== 'dev', updating }
+  } catch (e) {
+    return { current, canUpdate: false, updating, note: '连不上更新服务器：' + e.message }
+  }
+}
+
+// checkUpdate 托盘 / 菜单里的「检查更新」和启动时的静默检查（原生对话框）。
 async function checkUpdate({ manual } = {}) {
   if (updating) { if (manual) dialog.showMessageBox(win, { message: '更新正在进行中…' }); return }
   const cur = currentBuild()
@@ -281,26 +374,15 @@ async function checkUpdate({ manual } = {}) {
   }
   const pick = dialog.showMessageBoxSync(win, {
     type: 'info', buttons: ['现在更新', '以后再说'], defaultId: 0, cancelId: 1,
-    message: '发现新版本', detail: `有新版客户端可用（${latest}）。现在下载并安装吗？\n安装时会自动关闭本程序、装好后重开。`
+    message: '发现新版客户端', detail: `有新版客户端可用（${latest}）。现在下载并安装吗？\n安装时会自动关闭本程序、装好后重开。`
   })
   if (pick !== 0) return
-  updating = true
-  const dest = path.join(app.getPath('temp'), 'yuncs-client-setup.exe')
   try {
-    if (win && !win.isDestroyed()) win.setProgressBar(0)
-    await downloadFile(SETUP_URL, dest, (p) => { if (win && !win.isDestroyed()) win.setProgressBar(p) })
-    if (win && !win.isDestroyed()) win.setProgressBar(-1)
-    if (!fs.existsSync(dest) || fs.statSync(dest).size < 1024 * 1024) throw new Error('下载的安装包不完整')
-    // 静默安装（NSIS /S），装完自动重开；先启动安装器再退出本程序，免得文件被占用。
-    const child = spawn(dest, ['/S'], { detached: true, stdio: 'ignore' })
-    child.unref()
-    setTimeout(() => reallyQuit(), 800)
+    await installUpdate()
   } catch (e) {
-    updating = false
-    if (win && !win.isDestroyed()) win.setProgressBar(-1)
     const pick2 = dialog.showMessageBoxSync(win, {
       type: 'error', buttons: ['打开下载页', '取消'], defaultId: 0,
-      message: '自动更新失败', detail: e.message + '\n\n可以手动去下载页下载最新安装包。'
+      message: '客户端自动更新失败', detail: e.message + '\n\n可以手动去下载页下载最新安装包。'
     })
     if (pick2 === 0) shell.openExternal(RELEASE_PAGE)
   }
@@ -350,6 +432,17 @@ ipcMain.on('pp-set-pref', (_e, key, value) => {
   if (key === 'autoStart') applyAutoStart()
 })
 ipcMain.on('pp-check-update', () => checkUpdate({ manual: true }))
+// 管理页「升级」弹窗里的「电脑客户端」那一块
+ipcMain.handle('pp-client-update-status', () => clientUpdateStatus())
+ipcMain.handle('pp-client-update', async (e) => {
+  try {
+    await installUpdate((p) => { if (!e.sender.isDestroyed()) e.sender.send('pp-client-update-progress', p) })
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, error: err.message }
+  }
+})
+ipcMain.on('pp-open-release-page', () => shell.openExternal(RELEASE_PAGE))
 
 // 用户自己加过的服务器（板子）的主机名。
 function serverHosts() {
