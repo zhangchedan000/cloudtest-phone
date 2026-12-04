@@ -11,14 +11,18 @@ import (
 type resumeRunner struct {
 	fakeRunner
 	ppfake bool
+	empty  bool // /data/.ppf 在但是空的（收尾时 rmdir 没删掉）
 	mounts []string
 }
 
 func (r *resumeRunner) Run(ctx context.Context, name string, args ...string) (string, error) {
 	r.calls = append(r.calls, name+" "+strings.Join(args, " "))
-	if len(args) >= 4 && args[2] == "ls" && args[3] == fakeMount {
+	if len(args) >= 4 && args[2] == "ls" && args[len(args)-1] == fakeMount {
 		if r.ppfake {
-			return "", nil
+			if r.empty {
+				return "", nil
+			}
+			return "cpuinfo\nproc_version", nil
 		}
 		return "No such file", errors.New("exit 1")
 	}
@@ -89,6 +93,24 @@ func TestResumeFakesContinuesWithoutDoubleMount(t *testing.T) {
 	}
 	if !strings.Contains(joined, "umount -l "+fakeMount) {
 		t.Errorf("挂完要卸掉临时挂载点：\n%s", joined)
+	}
+	if st := svc.fakes.get(id); st == nil || st.State != "applied" {
+		t.Fatalf("状态应为 applied：%+v", st)
+	}
+}
+
+func TestResumeFakesEmptyDirIsDone(t *testing.T) {
+	svc, id := startForResume(t)
+	// 重启前已经全挂完，只是 /data/.ppf 空目录没删掉
+	r := &resumeRunner{ppfake: true, empty: true, mounts: []string{"/proc/cpuinfo", "/proc/version"}}
+	svc.run = r
+	svc.ResumeRunning(context.Background())
+	joined := strings.Join(r.calls, "\n")
+	if strings.Contains(joined, "mount -o bind") || strings.Contains(joined, "__pp_labeltree") {
+		t.Errorf("空目录说明已挂完，不该重做：\n%s", joined)
+	}
+	if !strings.Contains(joined, "rmdir "+fakeMount) {
+		t.Errorf("空目录要删掉：\n%s", joined)
 	}
 	if st := svc.fakes.get(id); st == nil || st.State != "applied" {
 		t.Fatalf("状态应为 applied：%+v", st)

@@ -3,6 +3,7 @@ package phones
 import (
 	"context"
 	"os"
+	"strings"
 )
 
 // 管家重启（自动更新、手动重启、崩溃）时，开机后的后台步骤会跟着中断：
@@ -57,9 +58,14 @@ func (s *Service) resumeFakes(ctx context.Context, id string) {
 		return
 	}
 	name := containerName(id)
-	if _, err := s.run.Run(ctx, "docker", "exec", name, "ls", fakeMount); err == nil {
-		s.applyFakes(ctx, id)
-		return
+	if out, err := s.run.Run(ctx, "docker", "exec", name, "ls", "-A", fakeMount); err == nil {
+		if strings.TrimSpace(out) != "" {
+			s.applyFakes(ctx, id)
+			return
+		}
+		// 空目录：重启前其实挂完了，只是收尾时 rmdir 没删掉（安卓 16 上见过）。删掉它，按已挂完处理；
+		// 不然会重做一遍，中转目录已经不是挂载点，打标签报「改可写失败：invalid argument」（踩坑 #210）
+		_, _ = s.run.Run(ctx, "docker", "exec", name, "rmdir", fakeMount)
 	}
 	mounted := mountedTargets(ctx, s.run, name)
 	var applied []string
