@@ -43,11 +43,13 @@ func startTLS(addr, dataDir string, h http.Handler) {
 
 // selfSignedCert 加载或生成自签证书（缓存在 dataDir/tls/）。证书覆盖本机所有非回环 IPv4 + 127.0.0.1 + localhost，
 // 设成 CA（装进「受信任的根」后浏览器就不报警），有效期 10 年。本机新增 / 变更 IP 后删掉 tls/ 重启即可重生成。
+// CA 带「名称约束」：只能给这台机器自己的 IP 和 localhost 签证书、不能再签下级 CA。
+// 否则 key.pem 一旦外流，别人能拿它给任意网站签证书，劫持装了这个根的电脑上所有 HTTPS（旧证书没有约束，会自动重生成）。
 func selfSignedCert(dataDir string) (tls.Certificate, error) {
 	cd := filepath.Join(dataDir, "tls")
 	certPath, keyPath := filepath.Join(cd, "cert.pem"), filepath.Join(cd, "key.pem")
 	if c, err := tls.LoadX509KeyPair(certPath, keyPath); err == nil && len(c.Certificate) > 0 {
-		if leaf, err := x509.ParseCertificate(c.Certificate[0]); err == nil && time.Now().Before(leaf.NotAfter.Add(-24*time.Hour)) && coversLocalIPs(leaf) {
+		if leaf, err := x509.ParseCertificate(c.Certificate[0]); err == nil && time.Now().Before(leaf.NotAfter.Add(-24*time.Hour)) && coversLocalIPs(leaf) && constrained(leaf) {
 			return c, nil
 		}
 	}
@@ -64,8 +66,18 @@ func selfSignedCert(dataDir string) (tls.Certificate, error) {
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
 		IsCA:                  true,
+		MaxPathLenZero:        true,
 		DNSNames:              []string{"localhost"},
 		IPAddresses:           localIPs(),
+	}
+	tmpl.PermittedDNSDomainsCritical = true
+	tmpl.PermittedDNSDomains = []string{"localhost"}
+	for _, ip := range tmpl.IPAddresses {
+		bits := 128
+		if v4 := ip.To4(); v4 != nil {
+			ip, bits = v4, 32
+		}
+		tmpl.PermittedIPRanges = append(tmpl.PermittedIPRanges, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
@@ -117,4 +129,9 @@ func coversLocalIPs(leaf *x509.Certificate) bool {
 		}
 	}
 	return true
+}
+
+// constrained 证书是不是带名称约束的新版（没有约束的旧证书要重生成）。
+func constrained(leaf *x509.Certificate) bool {
+	return !leaf.IsCA || (leaf.PermittedDNSDomainsCritical && len(leaf.PermittedIPRanges) > 0 && leaf.MaxPathLenZero)
 }
