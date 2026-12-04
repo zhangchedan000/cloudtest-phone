@@ -28,7 +28,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -66,7 +65,18 @@ func (m *mcpState) init() {
 }
 
 // SetAIToken 设置 AI 专用口令（只能用 /mcp，不能用 /api）。
-func (s *Server) SetAIToken(t string) { s.aiToken = strings.TrimSpace(t) }
+func (s *Server) SetAIToken(t string) {
+	s.aiMu.Lock()
+	s.aiToken = strings.TrimSpace(t)
+	s.aiMu.Unlock()
+}
+
+// aiState 当前 AI 专用口令、AI 控制是否被关掉。
+func (s *Server) aiState() (token string, off bool) {
+	s.aiMu.RLock()
+	defer s.aiMu.RUnlock()
+	return s.aiToken, s.aiOff
+}
 
 type rpcReq struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -107,7 +117,8 @@ func (s *Server) mcpTokenOK(got string) bool {
 		return false
 	}
 	ok := false
-	for _, want := range []string{s.aiToken, s.token} {
+	ai, _ := s.aiState()
+	for _, want := range []string{ai, s.token} {
 		if want != "" && subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1 {
 			ok = true
 		}
@@ -142,8 +153,13 @@ func (s *Server) mcpFail(ip string) {
 func (s *Server) mcpHandler(w http.ResponseWriter, r *http.Request) {
 	s.mcp.init()
 	w.Header().Set("Cache-Control", "no-store")
-	if s.aiToken == "" && s.token == "" {
+	ai, off := s.aiState()
+	if ai == "" && s.token == "" {
 		writeErr(w, http.StatusNotFound, "AI 接口没开（没设口令）")
+		return
+	}
+	if off {
+		writeErr(w, http.StatusForbidden, "AI 控制已在管理页关掉")
 		return
 	}
 	ip := clientIP(r)
@@ -156,7 +172,9 @@ func (s *Server) mcpHandler(w http.ResponseWriter, r *http.Request) {
 		got = p
 	}
 	if !s.mcpTokenOK(got) {
-		s.mcpFail(ip)
+		if got != "" { // 没带口令不算猜错（管理页测外网通不通就是不带口令来敲门）
+			s.mcpFail(ip)
+		}
 		w.Header().Set("WWW-Authenticate", `Bearer realm="prism-phone"`)
 		writeErr(w, http.StatusUnauthorized, "口令不对")
 		return
@@ -678,7 +696,7 @@ func truncRunes(s string, n int) string {
 
 // mcpAudit 记一笔 AI 操作（输入的文字只记前 50 个字）。
 func (s *Server) mcpAudit(ip, tool string, args map[string]any, err error, took time.Duration) {
-	if s.svc == nil {
+	if s.aiDir() == "" {
 		return
 	}
 	safe := map[string]any{}
@@ -695,7 +713,7 @@ func (s *Server) mcpAudit(ip, tool string, args map[string]any, err error, took 
 	line, _ := json.Marshal(rec)
 	s.mcp.logMu.Lock()
 	defer s.mcp.logMu.Unlock()
-	p := filepath.Join(s.svc.Config().DataDir, "ai-actions.log")
+	p := s.aiLogFile()
 	if fi, e := os.Stat(p); e == nil && fi.Size() > mcpLogMax {
 		_ = os.Rename(p, p+".1")
 	}

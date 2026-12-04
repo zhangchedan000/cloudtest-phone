@@ -101,7 +101,24 @@ export interface TrashItem { name: string; phoneId: string; kind: 'delete' | 're
 
 export interface InputRequest { kind: 'tap' | 'swipe' | 'drag' | 'dragstart' | 'dragmove' | 'dragend' | 'text' | 'key' | 'rotate'; /** 坐标是横屏画面上的（群控换算用） */ landscape?: boolean; x?: number; y?: number; x2?: number; y2?: number; durationMs?: number; text?: string; key?: string; /** 电脑键盘打字：按人的节奏发、中文粘完放回原剪贴板 */ human?: boolean }
 
+/** AI 接入（「API」页）：连接地址、钥匙、开关、外网隧道。 */
+export interface AIInfo {
+  enabled: boolean
+  token: string
+  lanUrl: string
+  lanUrls: string[]
+  publicUrl?: string
+  tunnel: { configured: boolean; running: boolean; reachable?: 'ok' | 'offline' | 'error'; detail?: string }
+}
+export interface AIAction { time: string; ip: string; tool: string; args?: Record<string, unknown>; ms?: number; ok: boolean; error?: string }
+
 export const api = {
+  ai: (probe = false) => call<AIInfo>('GET', `/ai${probe ? '?probe=1' : ''}`),
+  setAIEnabled: (enabled: boolean) => call<{ enabled: boolean }>('PUT', '/ai', { enabled }),
+  newAIToken: () => call<{ token: string }>('POST', '/ai/token'),
+  setAITunnel: (on: boolean) => call<AIInfo['tunnel']>('POST', '/ai/tunnel', { on }),
+  aiLog: (n = 100) => call<AIAction[]>('GET', `/ai/log?n=${n}`),
+  clearAILog: () => call<{ ok: boolean }>('DELETE', '/ai/log'),
   host: (sid?: string) => call<HostInfo>('GET', '/host', undefined, sid),
   renameHost: (name: string, sid?: string) => call<{ name: string }>('PUT', '/host', { name }, sid),
   /** 开/关这台机器正面的小屏（魔云腾 Q1 盒子）。on=true 点亮，false 熄屏。 */

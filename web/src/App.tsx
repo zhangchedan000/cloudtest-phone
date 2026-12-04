@@ -1,10 +1,11 @@
-import { ApiOutlined, AppstoreOutlined, BulbOutlined, CloseOutlined, DesktopOutlined, MobileOutlined, ProfileOutlined, SettingOutlined } from '@ant-design/icons'
+import { ApiOutlined, AppstoreOutlined, BulbOutlined, CloseOutlined, DesktopOutlined, MobileOutlined, ProfileOutlined, RobotOutlined, SettingOutlined } from '@ant-design/icons'
 import { Input, Spin, Tooltip } from 'antd'
 import { useEffect, type ReactNode } from 'react'
 import { applyTheme, useTheme } from '@/theme'
 import { HostsPage } from '@/pages/other/HostsPage'
 import { ModelsPage } from '@/pages/other/ModelsPage'
 import { ProxiesPage } from '@/pages/other/ProxiesPage'
+import { AIPage } from '@/pages/other/AIPage'
 import { PhonesPage } from '@/pages/phones/PhonesPage'
 import { ConsolePage } from '@/pages/phones/ConsolePage'
 import { useWorkspace } from '@/data/store'
@@ -20,7 +21,9 @@ const PAGES: { key: string; label: string; icon: ReactNode; render: () => ReactN
   { key: 'console', label: '多控', icon: <AppstoreOutlined />, render: () => <ConsolePage /> },
   { key: 'hosts', label: '主机', icon: <DesktopOutlined />, render: () => <HostsPage /> },
   { key: 'models', label: '机型', icon: <ProfileOutlined />, render: () => <ModelsPage /> },
-  { key: 'proxies', label: '代理', icon: <ApiOutlined />, render: () => <ProxiesPage /> }
+  { key: 'proxies', label: '代理', icon: <ApiOutlined />, render: () => <ProxiesPage /> },
+  // AI 接入（2026-12-04 用户要求放侧边栏「代理」下面）
+  { key: 'api', label: 'API', icon: <RobotOutlined />, render: () => <AIPage /> }
 ]
 
 /**

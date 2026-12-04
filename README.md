@@ -38,6 +38,7 @@
 
 让 AI（Claude 等支持 MCP 的程序）直接操作云手机：看有哪些手机、开关机、截图、读屏幕上的文字和按钮、点、滑、打字、按键、看 / 打开应用。代码 `agent/internal/api/mcp.go`（入口）、`agent/internal/phones/uidump.go`（读屏幕元素）。
 
+- **管理页「API」页（左边栏「代理」下面）**：给使用者用的入口——两种连法的地址（一键复制）、外网入口开关和通不通检测、钥匙（显示 / 复制 / 换新）、照着填的 Claude 网页版 / Claude Code / 其它软件配置、AI 最近操作记录、「允许 AI 控制」总开关。后端 `agent/internal/api/aisettings.go`，页面 `web/src/pages/other/AIPage.tsx`。页面里换过的钥匙和开关存在 `数据目录/ai-settings.json`，比下面的 `PP_AI_TOKEN` 优先。
 - **AI 专用口令**：板子 `/etc/conf.d/prism-phone-agent` 里的 `PP_AI_TOKEN`（至少 16 位、不能和管理口令一样）。这个口令**只能用 /mcp**，不能开管理页、不能删手机 / 重置 / 改代理 / 升级。管理口令也能用 /mcp。查看口令：板子上 `grep PP_AI_TOKEN /etc/conf.d/prism-phone-agent`。
 - **地址**（二选一）：
   - 外网（云端 AI）：`https://ai.orenge.ccwu.cc/mcp`。新加坡服务器只放行 `/mcp`，别的路径一律 404；板子用 SSH 反向隧道连过去（服务 `prism-phone-ai-tunnel`）。
@@ -51,7 +52,7 @@
 - **记录**：AI 每次操作都记在板子 `/mmc/pp-data/ai-actions.log`（时间、来源 IP、工具、参数、成败；打的字只记前 50 个字），超过 5MB 自动轮换。
 - **防乱试**：同一个 IP 10 分钟内口令错 20 次就暂时拒绝；同时最多 8 个操作在跑。
 - **新加坡那边的设置**：`host/singapore/setup-ai-tunnel.sh`（用户 pptunnel 只能开那一个转发、NPM 手写配置、证书每天自动续期；文件末尾有撤销步骤）。板子这边：`host/board/etc/init.d/prism-phone-ai-tunnel` + `/etc/conf.d/prism-phone-ai-tunnel`（模板 `.example` 里有一次性准备步骤）。
-- **关掉外网入口**：板子 `rc-service prism-phone-ai-tunnel stop && rc-update del prism-phone-ai-tunnel`；换口令：改 `PP_AI_TOKEN` 后 `rc-service prism-phone-agent restart`。
+- **关掉外网入口 / 换口令**：在「API」页点就行（关外网 = 板子 `rc-service prism-phone-ai-tunnel stop` + `rc-update del`，开机也不自动连）。外网地址取 `/etc/conf.d/prism-phone-ai-tunnel` 里的 `PP_AI_PUBLIC_URL`。
 
 ## 部署
 
@@ -69,7 +70,7 @@ sh /tmp/pp-install.sh --check    # 只体检：软件包、网络规则、服务
 
 令牌和启动参数在板子 `/etc/conf.d/prism-phone-agent`（权限 600），模板见 `host/board/etc/conf.d/prism-phone-agent.example`。发新版：提交代码 → `bash agent/build-dist.sh` → `git add -f tools/dist/prism-phone-agent-arm64.gz*` 提交推送 → 板子跑上面的 install.sh。
 
-**升级包签名（建议启用，一次性）**：不启用时升级只核 SHA256，GitHub 上的文件被人换了也能装上。启用后，只有持有私钥的人打的包才能装（网页「在线升级」和 install.sh 都会验）。
+**升级包签名（可选，用户决定当前不启用，见进度记录「用户的决定」）**：不启用时升级只核 SHA256。启用后只有持有私钥的人打的包才能装（网页「在线升级」和 install.sh 都会验）。步骤留在这里备查：
 
 1. 在**自己电脑**（打包的那台）上生成钥匙，私钥只放这台电脑、别提交、别发给任何人，丢了就只能重新生成并重装所有板子：
    ```bash
