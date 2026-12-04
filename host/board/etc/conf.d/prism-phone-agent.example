@@ -11,5 +11,6 @@ PP_TOKEN="改成你自己的令牌"
 # 手机里开真 SELinux（-selinux enforcing，踩坑 #135）：只对做过 host/image/add-selinux.sh 的镜像生效。
 # 安卓 13（cnflysky lineage-20 第三方底子）已退役：它的瑞芯微 gralloc 读到被伪装的平台名（ro.board.platform）
 #   就 abort、反复重启永远起不来（踩坑 #174），而且 A13 容器里蓝牙走不通。自制的 14/15/16 Mali 镜像已全面替代。
+# 不带 -dev-host（2026-12-04 用户定关掉）：带上就允许「直连（仅开发）」、网络模块没开也能开机——正式板子不要带。
 # 魔云腾 Q1 当前在用的参数（14/15/16 普通版 + 14/15/16 谷歌版、Mali 硬件加速、REDIRECT 网络模块）
-PP_ARGS="-listen 0.0.0.0:8099 -tls-listen 0.0.0.0:8443 -data /mmc/pp-data -gpu-family Mali-G610 -gpu-mode host -images 14=prism-redroid-mali:14-wifi-tel-resign-apps,15=prism-redroid-mali:15-wifi-tel-apps,16=prism-redroid-mali:16-wifi-tel-apps -max-running 0 -mem-overcommit 3.6 -mihomo-api 127.0.0.1:9090 -dns-listen 10.88.0.1:1053 -redir -gapps-images 14=prism-redroid-mali:14-gms-wifi-tel-resign-apps,15=prism-redroid-mali:15-gms-wifi-tel-apps,16=prism-redroid-mali:16-gms-wifi-tel-apps -dev-host -selinux enforcing"
+PP_ARGS="-listen 0.0.0.0:8099 -tls-listen 0.0.0.0:8443 -data /mmc/pp-data -gpu-family Mali-G610 -gpu-mode host -images 14=prism-redroid-mali:14-wifi-tel-resign-apps,15=prism-redroid-mali:15-wifi-tel-apps,16=prism-redroid-mali:16-wifi-tel-apps -max-running 0 -mem-overcommit 3.6 -mihomo-api 127.0.0.1:9090 -dns-listen 10.88.0.1:1053 -redir -gapps-images 14=prism-redroid-mali:14-gms-wifi-tel-resign-apps,15=prism-redroid-mali:15-gms-wifi-tel-apps,16=prism-redroid-mali:16-gms-wifi-tel-apps -selinux enforcing"
