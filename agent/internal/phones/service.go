@@ -1004,12 +1004,19 @@ func (s *Service) Start(ctx context.Context, id string) error {
 		if err := s.netGuard(id); err != nil {
 			return fmt.Errorf("%w：%v", ErrBlocked, err)
 		}
+	} else if !s.cfg.DevHost {
+		// 网络模块没开（-mihomo-api 为空）= 手机直接用宿主机网络。只有开发机允许这样开机。
+		return fmt.Errorf("%w：网络模块没开（管家没配 -mihomo-api），手机会直接用机房网络", ErrBlocked)
 	}
 	// 时区 / 语言跟随代理：代理没检测过就先检测，再拿最新数据算开机参数。
 	if p.ProxyID != "" {
 		s.ensureProxyChecked(ctx, p.ProxyID)
 		st = s.store.Snapshot()
 		if p, err = st.Phone(id); err != nil {
+			return err
+		}
+		// 刚检测完的结果可能是「不通」：再按最新结果查一遍，不通就禁止开机。
+		if err := blocks(s.Check(*p, st)); err != nil {
 			return err
 		}
 	}

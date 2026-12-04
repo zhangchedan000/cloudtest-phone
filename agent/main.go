@@ -12,6 +12,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
@@ -205,7 +206,15 @@ func main() {
 				syncNet()
 			}
 		}()
+		ruleTable := "prism_phone" // host/network.sh apply 加的表（含「其余流量一律丢弃」兜底）
+		if *redir {
+			ruleTable = "prism_redir" // 板子：/etc/local.d/pp-redir.start 加的表
+		}
 		svc.SetNetworkGuard(func(id string) error {
+			// 规则表不在 = 手机流量不经过代理、直接走机房网络：禁止开机。
+			if err := nftTableExists(ruleTable); err != nil {
+				return err
+			}
 			syncNet()
 			if err := net.LastError(); err != nil {
 				return err
@@ -241,8 +250,8 @@ func main() {
 	if !rep.OK {
 		log.Printf("自检有问题，管理页能打开，但开机可能失败")
 	}
-	if token == "" && !strings.HasPrefix(*listen, "127.0.0.1:") && !strings.HasPrefix(*listen, "localhost:") {
-		log.Fatal("监听非本机地址时必须设置 PP_TOKEN（防止别人直接控制你的云手机）")
+	if token == "" && (!localOnly(*listen) || (*tlsListen != "" && !localOnly(*tlsListen))) {
+		log.Fatal("监听非本机地址时必须设置 PP_TOKEN（防止别人直接控制你的云手机；-listen 和 -tls-listen 都算）")
 	}
 
 	webFS, err := fs.Sub(assets.FS, "web")
@@ -355,4 +364,26 @@ func firstNonEmpty(a, b string) string {
 		return a
 	}
 	return b
+}
+
+// nftTableExists 查网络模块的 nft 规则表在不在（开机前的硬性检查）。
+func nftTableExists(table string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if out, err := exec.CommandContext(ctx, "nft", "list", "table", "ip", table).CombinedOutput(); err != nil {
+		return fmt.Errorf("网络规则表 %s 不在（%s）：流量不会经过代理", table, strings.TrimSpace(firstLine(string(out))))
+	}
+	return nil
+}
+
+func firstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return s[:i]
+	}
+	return s
+}
+
+// localOnly 监听地址是不是只有本机能连。
+func localOnly(addr string) bool {
+	return strings.HasPrefix(addr, "127.0.0.1:") || strings.HasPrefix(addr, "localhost:") || strings.HasPrefix(addr, "[::1]:")
 }
