@@ -307,6 +307,7 @@ func main() {
 			log.Printf("AI 控制入口已开：/mcp（AI 专用口令）")
 		}
 	}
+	apiServer.LoadAISettings() // 管理页「API」页换过钥匙 / 关过 AI 控制，以那里存的为准
 	apiServer.SetBuildInfo(version, *listen) // 在线升级要用：当前版本号 + 本机监听地址
 	if net != nil && net.CanCheck() {
 		apiServer.SetNetworkCheck(net.Check)

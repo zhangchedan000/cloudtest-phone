@@ -51,8 +51,11 @@ type Server struct {
 	upgrading   bool
 
 	// AI 控制（mcp.go）：AI 专用口令（只能用 /mcp）和运行时状态
-	aiToken string
-	mcp     mcpState
+	aiMu          sync.RWMutex // 管 aiToken / aiOff：管理页能随时改（aisettings.go）
+	aiToken       string
+	aiDirOverride string // 测试用：AI 设置 / 操作记录放这里
+	aiOff         bool   // 管理页「允许 AI 控制」关掉了：/mcp 一律拒绝（管理口令也不行）
+	mcp           mcpState
 }
 
 // SetBuildInfo 接上当前版本号和监听地址（main 启动时调；在线升级要用）。
@@ -175,6 +178,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/groups/{id}", s.deleteGroup)
 	mux.HandleFunc("GET /api/phones/{id}/ui", s.uiElements)
 	// AI 控制入口（MCP），自己校验口令（不走 /api 的登录），见 mcp.go
+	mux.HandleFunc("GET /api/ai", s.aiGet)
+	mux.HandleFunc("PUT /api/ai", s.aiSet)
+	mux.HandleFunc("POST /api/ai/token", s.aiNewToken)
+	mux.HandleFunc("POST /api/ai/tunnel", s.aiTunnel)
+	mux.HandleFunc("GET /api/ai/log", s.aiLog)
+	mux.HandleFunc("DELETE /api/ai/log", s.aiClearLog)
 	mux.HandleFunc("/mcp", s.mcpHandler)
 	mux.HandleFunc("/mcp/{token}", s.mcpHandler)
 	if s.web != nil {
