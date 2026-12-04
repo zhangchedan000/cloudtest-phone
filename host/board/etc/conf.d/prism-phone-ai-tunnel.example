@@ -9,4 +9,4 @@ PP_TUNNEL_HOST="161.118.228.165"
 PP_AI_PUBLIC_URL="https://ai.orenge.ccwu.cc"   # 管理页「API」页显示的外网地址（不含 /mcp）
 #PP_TUNNEL_USER="pptunnel"
 #PP_TUNNEL_LISTEN="172.19.0.1:18099"   # 服务器上监听的地址（NPM 容器所在 docker 网络的网关）
-#PP_TUNNEL_TARGET="127.0.0.1:8099"     # 本机管家
+#PP_TUNNEL_TARGET="127.0.0.1:8098"     # 本机管家的 AI 专用口（只有 /mcp，管理接口进不来）

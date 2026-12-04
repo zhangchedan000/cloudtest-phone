@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -166,5 +167,26 @@ func TestAITunnelSwitch(t *testing.T) {
 	aiTunnelConf = filepath.Join(dir, "nope")
 	if c, _ := aiReq(t, http.MethodPost, ts+"/api/ai/tunnel", `{"on":true}`); c != http.StatusBadRequest {
 		t.Fatalf("没配外网入口应报错：%d", c)
+	}
+}
+
+func TestMCPOnlyHandler(t *testing.T) {
+	s := New(nil, nil, nil, "admin-token-0123456789", nil)
+	ts := httptest.NewServer(s.MCPHandler())
+	defer ts.Close()
+	for _, path := range []string{"/api/phones", "/api/ai", "/", "/index.html"} {
+		req, _ := http.NewRequest(http.MethodGet, ts.URL+path, nil)
+		req.Header.Set("Authorization", "Bearer admin-token-0123456789")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("AI 专用口不该有 %s：%d", path, resp.StatusCode)
+		}
+	}
+	if c, _ := mcpPost(t, ts.URL+"/mcp", "admin-token-0123456789", initBody); c != 200 {
+		t.Fatalf("/mcp 应能用：%d", c)
 	}
 }

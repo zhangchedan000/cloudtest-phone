@@ -16,7 +16,7 @@ respawn_max=0
 
 : "${PP_TUNNEL_USER:=pptunnel}"
 : "${PP_TUNNEL_LISTEN:=172.19.0.1:18099}"
-: "${PP_TUNNEL_TARGET:=127.0.0.1:8099}"
+: "${PP_TUNNEL_TARGET:=127.0.0.1:8098}"   # 管家的 AI 专用口（只有 /mcp）
 : "${PP_TUNNEL_DIR:=/etc/prism-phone-ai-tunnel}"
 command_args="-N -T -i ${PP_TUNNEL_DIR}/id_ed25519 \
  -o IdentitiesOnly=yes -o BatchMode=yes \

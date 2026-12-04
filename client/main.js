@@ -352,7 +352,8 @@ async function downloadFile(url, dest, onProgress, tag) {
   const tagFile = part + '.tag'
   let oldTag = ''
   try { oldTag = fs.readFileSync(tagFile, 'utf8').trim() } catch { /* ignore */ }
-  if (oldTag !== String(tag || '')) { try { fs.unlinkSync(part) } catch { /* ignore */ } }
+  // 不知道版本号（tag 为空）时不接上次的半截：可能是别的版本的
+  if (!tag || oldTag !== String(tag)) { try { fs.unlinkSync(part) } catch { /* ignore */ } }
   fs.writeFileSync(tagFile, String(tag || ''))
   const errs = []
   let stuck = 0
@@ -389,7 +390,7 @@ function saveResponse(res, dest, have, onProgress, host, resolve, reject) {
   if (code === 206 && have > 0) {
     // Content-Range: bytes 1000-81741178/81741179，核对起点对得上才接着写
     const m = /bytes\s+(\d+)-\d+\/(\d+)/.exec(String(res.headers['content-range'] || ''))
-    if (!m || Number(m[1]) !== have) { res.resume(); reject(new Error(`${host}：续传位置对不上`)); try { fs.unlinkSync(dest) } catch { /* ignore */ } return }
+    if (!m || Number(m[1]) !== have) { res.resume(); reject(new Error(`${host}：续传位置对不上`)); try { fs.unlinkSync(dest) } catch { /* ignore */ } return () => {} }
     base = have
     total = Number(m[2])
   }
@@ -408,6 +409,8 @@ function saveResponse(res, dest, have, onProgress, host, resolve, reject) {
       else resolve()
     })
   })
+  // 给超时用：不再往文件里写、把文件关上（不然下一次重试接着写时，这条卡住的连接要是又来了数据会写乱）
+  return (e) => { res.removeAllListeners('data'); fail(e) }
 }
 
 function downloadViaNet(url, dest, onProgress) {
@@ -418,7 +421,16 @@ function downloadViaNet(url, dest, onProgress) {
     if (have > 0) req.setHeader('Range', `bytes=${have}-`)
     // 60 秒没有任何新数据就放弃这一次（网络卡住时不然会一直等）；已下的留着
     let timer
-    const kick = () => { clearTimeout(timer); timer = setTimeout(() => { req.abort(); reject(new Error(`${host}：60 秒没有数据，超时`)) }, 60000) }
+    let cancel = null
+    const kick = () => {
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        const e = new Error(`${host}：60 秒没有数据，超时`)
+        req.abort()
+        if (cancel) cancel(e) // 等文件关好再报失败，下一次重试才接着写
+        else reject(e)
+      }, 60000)
+    }
     const done = (fn) => (v) => { clearTimeout(timer); fn(v) }
     kick()
     req.on('redirect', (_code, _method, to) => { kick(); try { host = new URL(to).host } catch { /* ignore */ } })
@@ -427,7 +439,7 @@ function downloadViaNet(url, dest, onProgress) {
       if (res.statusCode === 416) { clearTimeout(timer); res.resume(); try { fs.unlinkSync(dest) } catch { /* ignore */ } reject(new Error(`${host}：续传位置不对，从头下`)); return }
       if (res.statusCode >= 400) { clearTimeout(timer); reject(new Error(`HTTP ${res.statusCode}（${host}）`)); return }
       res.on('data', kick)
-      saveResponse(res, dest, have, onProgress, host, done(resolve), done(reject))
+      cancel = saveResponse(res, dest, have, onProgress, host, done(resolve), done(reject))
     })
     req.on('error', done((e) => reject(new Error(`${host}：${e.message}`))))
     req.end()

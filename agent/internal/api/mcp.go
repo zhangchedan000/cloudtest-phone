@@ -136,6 +136,10 @@ func (s *Server) mcpTooManyFails(ip string) bool {
 			l = append(l, t)
 		}
 	}
+	if len(l) == 0 {
+		delete(s.mcp.fails, ip) // 没错过的 IP 不留记录，防内存被刷大
+		return false
+	}
 	s.mcp.fails[ip] = l
 	return len(l) >= 20
 }
@@ -144,8 +148,16 @@ func (s *Server) mcpFail(ip string) {
 	s.mcp.failMu.Lock()
 	defer s.mcp.failMu.Unlock()
 	s.mcp.fails[ip] = append(s.mcp.fails[ip], time.Now())
-	if len(s.mcp.fails) > 10000 { // 防被刷爆内存
-		s.mcp.fails = map[string][]time.Time{}
+	if len(s.mcp.fails) > 10000 { // 防被刷爆内存：先删 10 分钟前的旧记录，还多才整个清空
+		cut := time.Now().Add(-10 * time.Minute)
+		for k, l := range s.mcp.fails {
+			if len(l) == 0 || !l[len(l)-1].After(cut) {
+				delete(s.mcp.fails, k)
+			}
+		}
+		if len(s.mcp.fails) > 10000 {
+			s.mcp.fails = map[string][]time.Time{}
+		}
 	}
 }
 
@@ -163,13 +175,15 @@ func (s *Server) mcpHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := clientIP(r)
-	if s.mcpTooManyFails(ip) {
-		writeErr(w, http.StatusTooManyRequests, "口令错误太多次，稍后再试")
-		return
-	}
 	got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if p := r.PathValue("token"); p != "" {
 		got = p
+	}
+	// 被锁的 IP：口令对照样放行。Claude 云端连接器是很多人共用出口 IP，别人乱试不能把真主人也锁在外面；
+	// 锁住时错的口令直接拒、不再计数（钥匙是 128 位随机数，靠猜猜不中）。
+	if s.mcpTooManyFails(ip) && !s.mcpTokenOK(got) {
+		writeErr(w, http.StatusTooManyRequests, "口令错误太多次，稍后再试")
+		return
 	}
 	if !s.mcpTokenOK(got) {
 		if got != "" { // 没带口令不算猜错（管理页测外网通不通就是不带口令来敲门）
@@ -512,6 +526,9 @@ func (s *Server) mcpCall(ctx context.Context, name string, a map[string]any) (ma
 		return nil, err
 	}
 	id := p.ID
+	if (name == "phone_start" || name == "phone_stop") && s.svc.JobRunning(id) {
+		return nil, fmt.Errorf("「%s」正在备份或恢复，等它做完再开关机", p.Name)
+	}
 	switch name {
 	case "phone_start":
 		if p.Status == "suspended" {

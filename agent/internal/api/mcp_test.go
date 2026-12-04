@@ -92,8 +92,21 @@ func TestMCPLockoutAfterFails(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		mcpPost(t, ts+"/mcp", "bad-token-zzzzzzzzzz", `{"jsonrpc":"2.0","id":1,"method":"ping"}`)
 	}
-	if code, _ := mcpPost(t, ts+"/mcp", "admin-token-0123456789", `{"jsonrpc":"2.0","id":1,"method":"ping"}`); code != http.StatusTooManyRequests {
+	if code, _ := mcpPost(t, ts+"/mcp", "bad-token-yyyyyyyyyy", `{"jsonrpc":"2.0","id":1,"method":"ping"}`); code != http.StatusTooManyRequests {
 		t.Fatalf("want lockout, got %d", code)
+	}
+	// 共用出口 IP 的情况：被锁住时口令对照样能用
+	if code, _ := mcpPost(t, ts+"/mcp", "admin-token-0123456789", `{"jsonrpc":"2.0","id":1,"method":"ping"}`); code != http.StatusOK {
+		t.Fatalf("锁住时对的口令应放行，got %d", code)
+	}
+	s.mcp.failMu.Lock()
+	n := len(s.mcp.fails)
+	s.mcp.failMu.Unlock()
+	mcpPost(t, ts+"/mcp", "", `{"jsonrpc":"2.0","id":1,"method":"ping"}`)
+	s.mcp.failMu.Lock()
+	defer s.mcp.failMu.Unlock()
+	if len(s.mcp.fails) != n {
+		t.Fatalf("不带口令的请求不该留记录")
 	}
 }
 

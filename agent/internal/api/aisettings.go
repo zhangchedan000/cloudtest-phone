@@ -196,6 +196,15 @@ func probePublic(ctx context.Context, pub string) (string, string) {
 	}
 }
 
+// MCPHandler 只有 /mcp 的处理器：给外网隧道专用的口（main 的 -mcp-listen）。
+// 隧道在服务器那头的端口，同一个 docker 网络里的别的容器也连得到；接这里的话它们也只能用 /mcp（还得有钥匙），碰不到 /api 和管理页。
+func (s *Server) MCPHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/mcp", s.mcpHandler)
+	mux.HandleFunc("/mcp/{token}", s.mcpHandler)
+	return mux
+}
+
 // GET /api/ai[?probe=1]
 func (s *Server) aiGet(w http.ResponseWriter, r *http.Request) {
 	tok, off := s.aiState()

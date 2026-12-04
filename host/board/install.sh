@@ -91,7 +91,9 @@ check() {
   if [ -e /proc/pp_mnt ]; then say "✓ 去痕迹 / 保护模块 pp_mnt 已加载"; else say "✗ 去痕迹 / 保护模块 pp_mnt 没加载：手机里的安卓重启时能把宿主机的盘改只读 / 停掉（#136 / #137），还能看到别的手机的痕迹（#134）。内核换过的话看 /mmc/pp-build/kmod-auto.log"; bad=1; fi
   if [ -e /proc/pp_uts ]; then say "✓ 内核版本号模块 pp_uts 已加载"; else say "· 内核版本号模块 pp_uts 没加载"; fi
   if [ -d /sys/module/pp_evtime ]; then say "✓ 触摸时间模块 pp_evtime 已加载"; elif [ -f /opt/prism-phone/kmod/pp_evtime.ko ]; then say "✗ 触摸时间模块 pp_evtime 没加载：安卓 14 / 16 的右键长按、拖动会没反应（踩坑 #209），试 rc-service prism-phone-agent kmods"; bad=1; fi
-  if [ -f /etc/conf.d/prism-phone-ai-tunnel ]; then
+  if [ -f /etc/conf.d/prism-phone-ai-tunnel ] && ! rc-update show default 2>/dev/null | grep -q prism-phone-ai-tunnel; then
+    say "· AI 外网入口已在管理页关掉（要用时到「API」页打开）"
+  elif [ -f /etc/conf.d/prism-phone-ai-tunnel ]; then
     if rc-service prism-phone-ai-tunnel status >/dev/null 2>&1; then say "✓ AI 外网入口隧道在跑"; else say "✗ AI 外网入口隧道没在跑：外面的 AI 连不上（看 /var/log/pp-ai-tunnel.log）"; bad=1; fi
   fi
   case " $(sed -n 's/^PP_ARGS="\(.*\)"$/\1/p' /etc/conf.d/prism-phone-agent 2>/dev/null) " in *" -no-wifi "*) say "· 管家带着 -no-wifi（手机走有线网）";; esac
@@ -339,7 +341,10 @@ fi
 rc-service prism-phone-agent status >/dev/null 2>&1 || rc-service prism-phone-agent start
 has /etc/init.d/prism-phone-oled && rc-service prism-phone-oled restart
 # AI 控制公网隧道：只有配过（/etc/conf.d/prism-phone-ai-tunnel 存在）才管，脚本变了重启一下
-if [ -f /etc/conf.d/prism-phone-ai-tunnel ] && has /etc/init.d/prism-phone-ai-tunnel; then rc-service prism-phone-ai-tunnel restart >/dev/null 2>&1 || say "⚠ AI 隧道重启失败，看 /var/log/pp-ai-tunnel.log"; fi
+# 在管理页「API」页关掉了外网入口（不在开机自启里）就别给它开回来
+if [ -f /etc/conf.d/prism-phone-ai-tunnel ] && has /etc/init.d/prism-phone-ai-tunnel && rc-update show default 2>/dev/null | grep -q prism-phone-ai-tunnel; then
+  rc-service prism-phone-ai-tunnel restart >/dev/null 2>&1 || say "⚠ AI 隧道重启失败，看 /var/log/pp-ai-tunnel.log"
+fi
 
 # ---------- 7. 管家起没起来，起不来就回滚 ----------
 ok=0; i=0

@@ -37,7 +37,7 @@ const TOOL_NAMES: Record<string, string> = {
   ui_elements: '读屏幕上的文字和按钮', tap: '点了一下', long_press: '长按', swipe: '滑动',
   type_text: '打字', press_key: '按键', list_apps: '看应用列表', launch_app: '打开应用', wait: '等待'
 }
-const KEY_NAMES: Record<string, string> = { back: '返回', home: '回桌面', recent: '最近任务', enter: '回车', delete: '删除', power: '电源' }
+const KEY_NAMES: Record<string, string> = { back: '返回', home: '回桌面', recents: '最近任务', volume_up: '音量+', volume_down: '音量-', enter: '回车', delete: '删除', power: '电源' }
 
 const mask = (t: string) => (t.length > 10 ? `${t.slice(0, 6)}${'•'.repeat(16)}${t.slice(-4)}` : '•'.repeat(12))
 
@@ -85,7 +85,7 @@ export function AIPage() {
   const setEnabled = (on: boolean) => {
     const go = () => {
       setBusy('enabled')
-      api.setAIEnabled(on).then(() => { setInfo({ ...info, enabled: on }); message.success(on ? 'AI 控制已打开' : 'AI 控制已关闭，所有 AI 都连不上了') })
+      api.setAIEnabled(on).then(() => { setInfo((p) => p && { ...p, enabled: on }); message.success(on ? 'AI 控制已打开' : 'AI 控制已关闭，所有 AI 都连不上了') })
         .catch((e: Error) => message.error(e.message)).finally(() => setBusy(''))
     }
     if (on) go()
@@ -94,7 +94,7 @@ export function AIPage() {
   const setTunnel = (on: boolean) => {
     const go = () => {
       setBusy('tunnel')
-      api.setAITunnel(on).then((tn) => { setInfo({ ...info, tunnel: { ...tn } }); message.success(on ? '外网入口已打开，正在检测…' : '外网入口已关闭'); if (on) setTimeout(() => void load(true), 3000) })
+      api.setAITunnel(on).then((tn) => { setInfo((p) => p && { ...p, tunnel: { ...tn } }); message.success(on ? '外网入口已打开，正在检测…' : '外网入口已关闭'); if (on) setTimeout(() => void load(true), 3000) })
         .catch((e: Error) => message.error(e.message)).finally(() => setBusy(''))
     }
     if (on) go()
@@ -104,7 +104,7 @@ export function AIPage() {
     title: token ? '换一把新钥匙？' : '生成钥匙？',
     content: token ? '旧钥匙马上失效。已经接好的 AI 要把新钥匙重新填一遍（第三步的内容会自动换成新的，重新复制即可）。' : '生成后照第三步填到 AI 里就能用。',
     okText: token ? '换新钥匙' : '生成', cancelText: '取消',
-    onOk: () => api.newAIToken().then((r) => { setInfo({ ...info, token: r.token }); setShowToken(true); message.success('新钥匙已生成') }).catch((e: Error) => { message.error(e.message) })
+    onOk: () => api.newAIToken().then((r) => { setInfo((p) => p && { ...p, token: r.token }); setShowToken(true); message.success('新钥匙已生成') }).catch((e: Error) => { message.error(e.message) })
   })
   const clearLog = () => modal.confirm({
     title: '清空 AI 操作记录？', content: '清空后无法恢复。', okText: '清空', okButtonProps: { danger: true }, cancelText: '取消',
@@ -119,9 +119,14 @@ export function AIPage() {
         : t.reachable ? { color: 'error', text: '不通', icon: <CloseCircleFilled /> }
           : { color: 'processing', text: '已打开', icon: <CheckCircleFilled /> }
 
-  const urlWithToken = `${pubUrl}/${tokenOr}`
-  const cmd = `claude mcp add --transport http yuncs ${url} --header "Authorization: Bearer ${tokenOr}"`
-  const json = JSON.stringify({ mcpServers: { yuncs: { type: 'http', url, headers: { Authorization: `Bearer ${tokenOr}` } } } }, null, 2)
+  // 第三步的内容：复制的是完整钥匙；屏幕上跟第二步一样默认藏起来（防截图泄露）
+  const build = (k: string) => ({
+    urlWithToken: `${pubUrl}/${k}`,
+    cmd: `claude mcp add --transport http yuncs ${url} --header "Authorization: Bearer ${k}"`,
+    json: JSON.stringify({ mcpServers: { yuncs: { type: 'http', url, headers: { Authorization: `Bearer ${k}` } } } }, null, 2)
+  })
+  const real = build(tokenOr)
+  const shown = showToken || !token ? real : build(mask(token))
 
   const phoneName = (id: unknown) => (typeof id === 'string' ? ws.phones.find((p) => p.id === id || p.name === id)?.name ?? id : '')
   const describe = (a: AIAction) => {
@@ -199,7 +204,7 @@ export function AIPage() {
       {/* 第三步：填到 AI 里 */}
       <section className="pp-set-card">
         <div className="pp-set-card-head"><RobotOutlined /><span>第三步：填到 AI 里（照着做就行）</span></div>
-        <div className="pp-ai-sub pp-muted">下面的内容已经按你选的「{useMode === 'public' ? '外网' : '局域网'}」和你的钥匙填好了，直接复制。</div>
+        <div className="pp-ai-sub pp-muted">下面的内容已经按你选的「{useMode === 'public' ? '外网' : '局域网'}」和你的钥匙填好了，点「复制」就是完整的（钥匙在屏幕上藏着，第二步点小眼睛才显示）。</div>
         <Tabs size="small" items={[
           {
             key: 'web', label: 'Claude 网页版 / 桌面版 / 手机 App',
@@ -207,7 +212,7 @@ export function AIPage() {
               <ol className="pp-ai-steps">
                 <li>打开 Claude，点左下角头像 →「设置」→「连接器」（Connectors）</li>
                 <li>点「添加自定义连接器」（Add custom connector）</li>
-                <li>名字随便填，比如「云测机」；地址填下面这一行：<Snippet text={urlWithToken} onCopy={() => copy(urlWithToken, '连接器地址')} />
+                <li>名字随便填，比如「云测机」；地址填下面这一行：<Snippet text={shown.urlWithToken} onCopy={() => copy(real.urlWithToken, '连接器地址')} />
                   <div className="pp-ai-note">这一行里已经带着钥匙，所以<b>别发给别人</b>。Claude 网页版在云端，只能走外网，选「局域网」也用这个地址。</div></li>
                 <li>保存，然后在对话框下方的工具里打开「云测机」，就能说「帮我看看有哪些手机」试试</li>
               </ol>
@@ -218,7 +223,7 @@ export function AIPage() {
             children: (
               <ol className="pp-ai-steps">
                 <li>在装了 Claude Code 的电脑上，打开终端（Windows 是 PowerShell）</li>
-                <li>粘贴这一行，回车：<Snippet text={cmd} onCopy={() => copy(cmd, '命令')} /></li>
+                <li>粘贴这一行，回车：<Snippet text={shown.cmd} onCopy={() => copy(real.cmd, '命令')} /></li>
                 <li>运行 <span className="pp-mono">claude</span>，输入 <span className="pp-mono">/mcp</span> 能看到 yuncs 显示已连接，就好了</li>
               </ol>
             )
@@ -228,7 +233,7 @@ export function AIPage() {
             children: (
               <ol className="pp-ai-steps">
                 <li>在软件里找到 MCP 设置（一般叫「MCP Servers」，是一个 JSON 配置文件）</li>
-                <li>把下面这段放进去（已经有别的就只把 yuncs 那一段加进 mcpServers 里）：<Snippet text={json} block onCopy={() => copy(json, '配置')} /></li>
+                <li>把下面这段放进去（已经有别的就只把 yuncs 那一段加进 mcpServers 里）：<Snippet text={shown.json} block onCopy={() => copy(real.json, '配置')} /></li>
                 <li>保存后重启这个软件</li>
               </ol>
             )
@@ -285,7 +290,7 @@ function AddrLine({ url, onCopy }: { url: string; onCopy: () => void }) {
 function Snippet({ text, onCopy, block }: { text: string; onCopy: () => void; block?: boolean }) {
   return (
     <div className={`pp-ai-snippet ${block ? 'block' : ''}`}>
-      <pre className="pp-mono">{text}</pre>
+      <pre className="pp-mono" style={{ userSelect: 'none' }}>{text}</pre>
       <Button size="small" type="primary" icon={<CopyOutlined />} onClick={onCopy}>复制</Button>
     </div>
   )
