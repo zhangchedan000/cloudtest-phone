@@ -44,7 +44,7 @@ start_pre() {
 # 自己编的内核模块（踩坑 #129 / #134）：只在内核和编它们时一模一样时加载（kernel.txt 由 install.sh 写）。
 # 都要在手机开机前加载：pp_mnt 要看着手机建触摸屏才知道是谁的。
 extra_commands="kmods"
-description_kmods="加载自己编的内核模块（WiFi 驱动 / pp_uts / pp_mnt / pp_binder）"
+description_kmods="加载自己编的内核模块（WiFi 驱动 / pp_uts / pp_mnt / pp_binder / pp_evtime）"
 kmods() {
   load_kmods
 }
@@ -55,7 +55,8 @@ load_kmods() {
   if [ ! -d /sys/module/wlan ] && [ ! -d /sys/module/mac80211_hwsim ] && [ -f "$k/wlan.ko" ]; then
     insmod "$k/wlan.ko" radios=0 || ewarn "虚拟 WiFi 驱动加载失败（手机走有线网）"
   fi
-  for m in pp_uts pp_mnt; do
+  # pp_evtime：手机读触摸事件时换成手机自己的时钟（踩坑 #209）；随时加载都行，不用赶在手机开机前
+  for m in pp_uts pp_mnt pp_evtime; do
     [ -d "/sys/module/$m" ] || [ ! -f "$k/$m.ko" ] || insmod "$k/$m.ko" || ewarn "内核模块 $m 加载失败（手机里会多些痕迹，不影响开机）"
   done
   # pp_binder：多建 binder 设备（binder37…117），把待机多开上限从 12 台抬到 39 台（踩坑 #178）。

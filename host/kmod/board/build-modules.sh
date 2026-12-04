@@ -5,6 +5,7 @@
 # 编三个：
 #   pp_mnt.ko  手机里读到的挂载表 / 输入设备 / CPU 时间 / 开机时间 / 本机端口 / 模块列表 / 网卡名去痕迹（host/kmod/pp_mnt）
 #   pp_uts.ko  每台手机自己的内核版本号 uname（host/kmod/pp_uts）
+#   pp_evtime.ko 手机读触摸事件时换成手机自己的时钟（host/kmod/pp_evtime，踩坑 #209）
 #   wlan.ko    虚拟 WiFi 驱动：内核的 mac80211_hwsim 改个名——模块名、驱动名、/sys/class 里的类名、设备名都不带 hwsim
 #              （手机里 /sys/class/net/wlan0 指向 /sys/devices/virtual/<类名>/<设备名>/…，原来一看就是 WiFi 模拟器）。
 #              管家用的 netlink 接口（MAC80211_HWSIM）不变。
@@ -20,7 +21,7 @@ log(){ echo "$(date +%T) $*"; }
 [ -s "$K/Module.symvers.board" ] || { echo "缺 $K/Module.symvers.board（build.sh 生成）"; exit 1; }
 
 rm -rf "$K/ext" "$K/out"; mkdir -p "$K/ext" "$K/out"
-for m in pp_mnt pp_uts pp_binder; do
+for m in pp_mnt pp_uts pp_binder pp_evtime; do
   mkdir -p "$K/ext/$m"
   cp "$here/$m"/*.c "$K/ext/$m/"
   for h in "$here/$m"/*.h; do [ -f "$h" ] && cp "$h" "$K/ext/$m/"; done
@@ -47,16 +48,16 @@ docker run --rm --platform linux/arm64 -v "$K:/k" -w /k/src debian:12-slim bash 
   apt-get update -qq && apt-get install -y -qq --no-install-recommends -o Dir::Cache::Archives=/k/aptcache build-essential bc flex bison libssl-dev libelf-dev kmod python3 >/dev/null
   cp /k/Module.symvers.board Module.symvers
   grep -q "CONFIG_MYT_FS 1" include/generated/autoconf.h
-  for m in pp_mnt pp_uts pp_binder wlan; do
+  for m in pp_mnt pp_uts pp_binder pp_evtime wlan; do
     echo "== $m"
     make -s M=/k/ext/$m modules 2>&1 | tail -20
     cp /k/ext/$m/$m.ko /k/out/
     modinfo -F vermagic /k/out/$m.ko
   done
 '
-for m in pp_mnt pp_uts pp_binder wlan; do
+for m in pp_mnt pp_uts pp_binder pp_evtime wlan; do
   log "$m：$(python3 "$K/compare-crcs.py" "$K/ext/$m/$m.mod.c" "$K/Module.symvers.board" | head -1)"
   python3 "$K/compare-crcs.py" "$K/ext/$m/$m.mod.c" "$K/Module.symvers.board" >/dev/null || { echo "$m 引用的内核符号板子上没有 / 对不上"; exit 1; }
 done
 ( cd "$K/out" && sha256sum *.ko )
-log "✓ 编好：$K/out/{pp_mnt,pp_uts,pp_binder,wlan}.ko"
+log "✓ 编好：$K/out/{pp_mnt,pp_uts,pp_binder,pp_evtime,wlan}.ko"

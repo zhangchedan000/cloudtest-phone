@@ -39,7 +39,7 @@ log "2/3 换板子内核的头文件、核对 CRC"
 sh host/kmod/board/build-kheaders.sh > $B/kmod-auto-2.log 2>&1 || { tail -20 $B/kmod-auto-2.log; die "头文件核对失败（$B/kmod-auto-2.log）"; }
 log "3/3 编模块"
 sh host/kmod/board/build-modules.sh > $B/kmod-auto-3.log 2>&1 || { tail -20 $B/kmod-auto-3.log; die "编模块失败（$B/kmod-auto-3.log）"; }
-for m in wlan pp_uts pp_mnt; do
+for m in wlan pp_uts pp_mnt pp_binder pp_evtime; do
   [ -s "$PP_KMOD/out/$m.ko" ] || die "没编出 $m.ko"
   vm=$(tr '\0' '\n' < "$PP_KMOD/out/$m.ko" | sed -n 's/^vermagic=//p' | head -1 | cut -d' ' -f1)   # busybox 的 modinfo 读不出
   [ "$vm" = "$ver" ] || die "$m.ko 的内核版本 $vm 和正在跑的 $ver 对不上"
@@ -48,7 +48,7 @@ log "编好了（$(( $(date +%s) - t0 )) 秒）：$(cd $PP_KMOD/out && sha256sum
 [ "${PP_KMOD_NOINSTALL:-0}" = 1 ] && { log "PP_KMOD_NOINSTALL=1：不装"; exit 0; }
 log "装到 /opt/prism-phone/kmod"
 mkdir -p /opt/prism-phone/kmod
-for m in wlan pp_uts pp_mnt; do install -m 644 "$PP_KMOD/out/$m.ko" /opt/prism-phone/kmod/; done
+for m in wlan pp_uts pp_mnt pp_binder pp_evtime; do install -m 644 "$PP_KMOD/out/$m.ko" /opt/prism-phone/kmod/; done
 cat /proc/version > /opt/prism-phone/kmod/kernel.txt
 # 有手机在跑时不换已经加载的（换了模块里「哪台手机的设备 / 端口」的记录会丢）；没加载的直接加载
 if [ "$(docker ps -q | wc -l)" = 0 ]; then
