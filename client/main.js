@@ -288,12 +288,19 @@ function downloadViaNet(url, dest, onProgress) {
   return new Promise((resolve, reject) => {
     let host = new URL(url).host
     const req = net.request({ url, redirect: 'follow' })
-    req.on('redirect', (_code, _method, to) => { try { host = new URL(to).host } catch { /* ignore */ } })
+    // 60 秒没有任何新数据就放弃这一路（网络卡住时不然会一直等）
+    let timer
+    const kick = () => { clearTimeout(timer); timer = setTimeout(() => { req.abort(); reject(new Error(`${host}：60 秒没有数据，超时`)) }, 60000) }
+    const done = (fn) => (v) => { clearTimeout(timer); fn(v) }
+    kick()
+    req.on('redirect', (_code, _method, to) => { kick(); try { host = new URL(to).host } catch { /* ignore */ } })
     req.on('response', (res) => {
-      if (res.statusCode >= 400) { reject(new Error(`HTTP ${res.statusCode}（${host}）`)); return }
-      saveResponse(res, dest, onProgress, host, resolve, reject)
+      kick()
+      if (res.statusCode >= 400) { clearTimeout(timer); reject(new Error(`HTTP ${res.statusCode}（${host}）`)); return }
+      res.on('data', kick)
+      saveResponse(res, dest, onProgress, host, done(resolve), done(reject))
     })
-    req.on('error', (e) => reject(new Error(`${host}：${e.message}`)))
+    req.on('error', done((e) => reject(new Error(`${host}：${e.message}`))))
     req.end()
   })
 }
