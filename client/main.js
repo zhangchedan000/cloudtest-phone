@@ -296,62 +296,127 @@ function openSetup() {
 // ---- 自动更新（仿管家在线升级：比对构建号 → 下载安装包 → 静默装 → 重启）----
 let updating = false
 
-// 用 electron net 取文本（自动跟随 GitHub 的重定向）。
-function fetchText(url) {
+// 取文本（版本号、校验码）：先用 electron net（走系统代理，自动跟随 GitHub 的重定向），
+// 失败再用 Node 自己的 https 直连取一次（2026-12-04 遇到过检查更新偶发 HTTP 400，过一会儿又好了）。
+async function fetchText(url) {
+  try {
+    return await fetchTextViaNet(url)
+  } catch (e1) {
+    try { return await fetchTextViaNode(url, 5) } catch (e2) { throw new Error(`${e1.message}；直连：${e2.message}`) }
+  }
+}
+
+function fetchTextViaNet(url) {
   return new Promise((resolve, reject) => {
     const req = net.request({ url, redirect: 'follow' })
+    const timer = setTimeout(() => { req.abort(); reject(new Error('超时')) }, 30000)
     req.on('response', (res) => {
-      if (res.statusCode >= 400) { reject(new Error('HTTP ' + res.statusCode)); return }
+      if (res.statusCode >= 400) { clearTimeout(timer); reject(new Error('HTTP ' + res.statusCode)); return }
       let buf = ''
       res.on('data', (c) => { buf += c.toString() })
-      res.on('end', () => resolve(buf.trim()))
+      res.on('end', () => { clearTimeout(timer); resolve(buf.trim()) })
+      res.on('error', (e) => { clearTimeout(timer); reject(e) })
     })
-    req.on('error', reject)
+    req.on('error', (e) => { clearTimeout(timer); reject(e) })
     req.end()
   })
 }
 
-// 下载文件到本地，onProgress(0~1)。
-// 先用 Chromium 网络栈（走系统代理）下，失败重试一次；还不行换 Node 自己的 https（不走系统代理）再下。
-// 曾经遇到：检查版本号能成功、下安装包却 HTTP 400（同一网络里 curl、Linux 上的 Electron 都正常），
-// 疑似电脑上的代理软件处理大文件 / 跳转有问题；换一条路下就能绕开。报错里带上每一路失败在哪个地址。
-async function downloadFile(url, dest, onProgress) {
-  const part = dest + '.part'
-  const errs = []
-  const tries = [() => downloadViaNet(url, part, onProgress), () => downloadViaNet(url, part, onProgress), () => downloadViaNode(url, part, onProgress, 5)]
-  for (let i = 0; i < tries.length; i++) {
-    try {
-      await tries[i]()
-      fs.renameSync(part, dest)
-      return
-    } catch (e) {
-      errs.push(`第 ${i + 1} 次：${e.message}`)
-      try { fs.unlinkSync(part) } catch { /* ignore */ }
-      if (i < tries.length - 1) await new Promise((r) => setTimeout(r, 2000))
-    }
-  }
-  throw new Error(errs.join('\n'))
+function fetchTextViaNode(url, hops) {
+  return new Promise((resolve, reject) => {
+    const req = require('https').get(url, { headers: { 'User-Agent': 'yuncs-client' } }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume()
+        if (hops <= 0) { reject(new Error('跳转太多')); return }
+        fetchTextViaNode(new URL(res.headers.location, url).toString(), hops - 1).then(resolve, reject)
+        return
+      }
+      if (res.statusCode >= 400) { res.resume(); reject(new Error('HTTP ' + res.statusCode)); return }
+      let buf = ''
+      res.on('data', (c) => { buf += c.toString() })
+      res.on('end', () => resolve(buf.trim()))
+      res.on('error', reject)
+    })
+    req.setTimeout(30000, () => req.destroy(new Error('超时')))
+    req.on('error', reject)
+  })
 }
 
-// 把响应写进文件；长度对不上算失败（下了一半断掉）。
-function saveResponse(res, dest, onProgress, host, resolve, reject) {
-  const total = Number(res.headers['content-length'] || 0)
+// 下载文件到本地，onProgress(0~1)，**断点续传**（2026-12-04 用户：网慢时下到 72MB 断了又从头下）：
+// 半截文件 dest.part 留着，下一次带 Range 从断开的地方接着下；服务器不支持续传（回 200）就从头写。
+// tag（新版本号）记在 dest.part.tag 里：上次没下完的如果是别的版本，扔掉重下，不会新旧拼在一起（拼错了最后的校验码也会拦住）。
+// 每次先走 Chromium 网络栈（系统代理），连着失败就换 Node 自己的 https 直连（曾经遇到下安装包 HTTP 400，换一条路能绕开）。
+// 有进展的失败不算数，连续 4 次一点没下到才放弃；最多 20 次。
+async function downloadFile(url, dest, onProgress, tag) {
+  const part = dest + '.part'
+  const tagFile = part + '.tag'
+  let oldTag = ''
+  try { oldTag = fs.readFileSync(tagFile, 'utf8').trim() } catch { /* ignore */ }
+  if (oldTag !== String(tag || '')) { try { fs.unlinkSync(part) } catch { /* ignore */ } }
+  fs.writeFileSync(tagFile, String(tag || ''))
+  const errs = []
+  let stuck = 0
+  for (let i = 0; i < 20 && stuck < 4; i++) {
+    const before = partSize(part)
+    const viaNode = stuck % 2 === 1 // 没进展就换一条路
+    try {
+      if (viaNode) await downloadViaNode(url, part, onProgress, 5)
+      else await downloadViaNet(url, part, onProgress)
+      fs.renameSync(part, dest)
+      try { fs.unlinkSync(tagFile) } catch { /* ignore */ }
+      return
+    } catch (e) {
+      const after = partSize(part)
+      errs.push(`第 ${i + 1} 次（${viaNode ? '直连' : '系统网络'}，已有 ${(after / 1048576).toFixed(1)}MB）：${e.message}`)
+      stuck = after > before ? 0 : stuck + 1
+      await new Promise((r) => setTimeout(r, Math.min(10000, 2000 * (stuck + 1))))
+    }
+  }
+  throw new Error('下载没成功（已下的部分留着，再点一次会接着下）：\n' + errs.slice(-4).join('\n'))
+}
+
+function partSize(file) {
+  try { return fs.statSync(file).size } catch { return 0 }
+}
+
+// 把响应写进文件。have = 发请求前已有的字节数：206 接着写，200 说明服务器从头给，清空重写。
+// 下了一半断掉算失败，但已写的留着（下一次接着下）。
+function saveResponse(res, dest, have, onProgress, host, resolve, reject) {
+  const code = res.statusCode
+  const len = Number(res.headers['content-length'] || 0)
+  let base = 0
+  let total = len
+  if (code === 206 && have > 0) {
+    // Content-Range: bytes 1000-81741178/81741179，核对起点对得上才接着写
+    const m = /bytes\s+(\d+)-\d+\/(\d+)/.exec(String(res.headers['content-range'] || ''))
+    if (!m || Number(m[1]) !== have) { res.resume(); reject(new Error(`${host}：续传位置对不上`)); try { fs.unlinkSync(dest) } catch { /* ignore */ } return }
+    base = have
+    total = Number(m[2])
+  }
   let got = 0
-  const out = fs.createWriteStream(dest)
-  out.on('error', reject)
-  res.on('data', (c) => { got += c.length; out.write(c); if (total && onProgress) onProgress(got / total) })
-  res.on('error', (e) => reject(new Error(`${host}：${e.message}`)))
-  res.on('end', () => out.end(() => {
-    if (total && got !== total) reject(new Error(`${host}：只下了 ${got}/${total} 字节`))
-    else resolve()
-  }))
+  const out = fs.createWriteStream(dest, { flags: base ? 'a' : 'w' })
+  let failed = false
+  const fail = (e) => { if (failed) return; failed = true; out.end(() => reject(e)) }
+  out.on('error', fail)
+  res.on('data', (c) => { got += c.length; out.write(c); if (total && onProgress) onProgress((base + got) / total) })
+  res.on('error', (e) => fail(new Error(`${host}：${e.message}`)))
+  res.on('aborted', () => fail(new Error(`${host}：连接断了`)))
+  res.on('end', () => {
+    if (failed) return
+    out.end(() => {
+      if (total && base + got !== total) reject(new Error(`${host}：只下了 ${base + got}/${total} 字节`))
+      else resolve()
+    })
+  })
 }
 
 function downloadViaNet(url, dest, onProgress) {
   return new Promise((resolve, reject) => {
     let host = new URL(url).host
+    const have = partSize(dest)
     const req = net.request({ url, redirect: 'follow' })
-    // 60 秒没有任何新数据就放弃这一路（网络卡住时不然会一直等）
+    if (have > 0) req.setHeader('Range', `bytes=${have}-`)
+    // 60 秒没有任何新数据就放弃这一次（网络卡住时不然会一直等）；已下的留着
     let timer
     const kick = () => { clearTimeout(timer); timer = setTimeout(() => { req.abort(); reject(new Error(`${host}：60 秒没有数据，超时`)) }, 60000) }
     const done = (fn) => (v) => { clearTimeout(timer); fn(v) }
@@ -359,9 +424,10 @@ function downloadViaNet(url, dest, onProgress) {
     req.on('redirect', (_code, _method, to) => { kick(); try { host = new URL(to).host } catch { /* ignore */ } })
     req.on('response', (res) => {
       kick()
+      if (res.statusCode === 416) { clearTimeout(timer); res.resume(); try { fs.unlinkSync(dest) } catch { /* ignore */ } reject(new Error(`${host}：续传位置不对，从头下`)); return }
       if (res.statusCode >= 400) { clearTimeout(timer); reject(new Error(`HTTP ${res.statusCode}（${host}）`)); return }
       res.on('data', kick)
-      saveResponse(res, dest, onProgress, host, done(resolve), done(reject))
+      saveResponse(res, dest, have, onProgress, host, done(resolve), done(reject))
     })
     req.on('error', done((e) => reject(new Error(`${host}：${e.message}`))))
     req.end()
@@ -371,17 +437,21 @@ function downloadViaNet(url, dest, onProgress) {
 function downloadViaNode(url, dest, onProgress, hops) {
   return new Promise((resolve, reject) => {
     const host = new URL(url).host
-    const req = require('https').get(url, { headers: { 'User-Agent': 'yuncs-client' } }, (res) => {
+    const have = partSize(dest)
+    const headers = { 'User-Agent': 'yuncs-client' }
+    if (have > 0) headers.Range = `bytes=${have}-`
+    const req = require('https').get(url, { headers }, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         res.resume()
         if (hops <= 0) { reject(new Error(`${host}：跳转太多`)); return }
         downloadViaNode(new URL(res.headers.location, url).toString(), dest, onProgress, hops - 1).then(resolve, reject)
         return
       }
+      if (res.statusCode === 416) { res.resume(); try { fs.unlinkSync(dest) } catch { /* ignore */ } reject(new Error(`${host}：续传位置不对，从头下`)); return }
       if (res.statusCode >= 400) { res.resume(); reject(new Error(`HTTP ${res.statusCode}（${host}，直连）`)); return }
-      saveResponse(res, dest, onProgress, host, resolve, reject)
+      saveResponse(res, dest, have, onProgress, host, resolve, reject)
     })
-    req.setTimeout(60000, () => req.destroy(new Error('超时')))
+    req.setTimeout(60000, () => req.destroy(new Error('60 秒没有数据，超时')))
     req.on('error', (e) => reject(new Error(`${host}（直连）：${e.message}`)))
   })
 }
@@ -400,17 +470,19 @@ async function installUpdate(onProgress) {
   const dest = path.join(app.getPath('temp'), 'yuncs-client-setup.exe')
   try {
     if (win && !win.isDestroyed()) win.setProgressBar(0)
+    let tag = ''
+    try { tag = await fetchText(VER_URL) } catch { /* 取不到版本号就不跨次续传（tag 为空） */ }
     await downloadFile(SETUP_URL, dest, (p) => {
       if (win && !win.isDestroyed()) win.setProgressBar(p)
       if (onProgress) onProgress(p)
-    })
+    }, tag)
     if (win && !win.isDestroyed()) win.setProgressBar(-1)
     if (!fs.existsSync(dest) || fs.statSync(dest).size < 1024 * 1024) throw new Error('下载的安装包不完整')
     // 核对校验码（CI 打包时算好的）：防下坏、防半路被换；对不上一律不装
     const want = String(await fetchText(SETUP_SHA_URL)).trim().toLowerCase().split(/\s+/)[0]
     if (!/^[0-9a-f]{64}$/.test(want)) throw new Error('取不到安装包校验码，先不装（稍后再试）')
     const got = await sha256File(dest)
-    if (got !== want) throw new Error('安装包校验码对不上（可能下坏了，或正赶上新版本在上传），稍后再试')
+    if (got !== want) { try { fs.unlinkSync(dest) } catch { /* ignore */ } throw new Error('安装包校验码对不上（可能下坏了，或正赶上新版本在上传），稍后再试') }
     // 静默安装（NSIS /S）；先启动安装器再退出本程序，免得文件被占用。
     // --updated：按原来的安装位置覆盖装；--force-run：装完自动把客户端打开（只有 /S 的话装完不会打开，用户反馈过）。
     saveResumeState() // 记下现场，新版本启动后照原样恢复
