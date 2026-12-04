@@ -3,6 +3,7 @@ package phones
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/zhangchedan000/prism-phone/agent/internal/phonecmd"
 	"log"
@@ -360,9 +361,20 @@ func readHost(path string) string {
 	return string(b)
 }
 
-// mountedTargets 容器里当前所有挂载点（读 /proc/mounts 第 2 列）。
+// mountedTargets 容器里当前所有挂载点（读 mounts 第 2 列）。
+// 要从宿主机这边读 /proc/<容器主进程>/mounts：在容器里 cat /proc/mounts 会被 pp_mnt 模块
+// 删掉伪造文件那几行（它就是干这个的），看起来像没挂上（踩坑 #210）。拿不到 pid 才退回容器里读。
 func mountedTargets(ctx context.Context, run Runner, name string) map[string]bool {
-	out, err := run.Run(ctx, "docker", "exec", name, "cat", "/proc/mounts")
+	var out string
+	err := errors.New("no pid")
+	if pid, e := run.Run(ctx, "docker", "inspect", "-f", "{{.State.Pid}}", name); e == nil {
+		if n, e := strconv.Atoi(strings.TrimSpace(pid)); e == nil && n > 0 {
+			out, err = run.Run(ctx, "cat", fmt.Sprintf("/proc/%d/mounts", n))
+		}
+	}
+	if err != nil {
+		out, err = run.Run(ctx, "docker", "exec", name, "cat", "/proc/mounts")
+	}
 	m := map[string]bool{}
 	if err != nil {
 		return m

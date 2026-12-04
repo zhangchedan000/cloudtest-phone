@@ -13,6 +13,7 @@ type resumeRunner struct {
 	ppfake bool
 	empty  bool // /data/.ppf 在但是空的（收尾时 rmdir 没删掉）
 	mounts []string
+	pid    bool // docker inspect 给 pid：挂载表从宿主机读，容器里读到的被 pp_mnt 过滤成空
 }
 
 func (r *resumeRunner) Run(ctx context.Context, name string, args ...string) (string, error) {
@@ -26,7 +27,13 @@ func (r *resumeRunner) Run(ctx context.Context, name string, args ...string) (st
 		}
 		return "No such file", errors.New("exit 1")
 	}
-	if len(args) >= 4 && args[2] == "cat" && args[3] == "/proc/mounts" {
+	if r.pid && name == "docker" && len(args) >= 1 && args[0] == "inspect" {
+		return "1234\n", nil
+	}
+	if r.pid && len(args) >= 4 && args[2] == "cat" && args[3] == "/proc/mounts" {
+		return "overlay / overlay rw 0 0\n", nil
+	}
+	if (r.pid && name == "cat" && args[0] == "/proc/1234/mounts") || (len(args) >= 4 && args[2] == "cat" && args[3] == "/proc/mounts") {
 		var b strings.Builder
 		for _, m := range r.mounts {
 			b.WriteString("tmpfs " + m + " tmpfs ro 0 0\n")
@@ -114,6 +121,17 @@ func TestResumeFakesEmptyDirIsDone(t *testing.T) {
 	}
 	if st := svc.fakes.get(id); st == nil || st.State != "applied" {
 		t.Fatalf("状态应为 applied：%+v", st)
+	}
+}
+
+// 容器里读挂载表会被 pp_mnt 删掉伪造文件那几行，要从宿主机读 /proc/<pid>/mounts，不能误报「没挂上」（踩坑 #210）。
+func TestResumeFakesReadsMountsFromHost(t *testing.T) {
+	svc, id := startForResume(t)
+	r := &resumeRunner{pid: true, mounts: []string{"/proc/cpuinfo", "/proc/version"}}
+	svc.run = r
+	svc.ResumeRunning(context.Background())
+	if st := svc.fakes.get(id); st == nil || st.State != "applied" || len(st.Applied) != 2 {
+		t.Fatalf("应按宿主机读到的挂载表恢复成 applied：%+v", st)
 	}
 }
 
