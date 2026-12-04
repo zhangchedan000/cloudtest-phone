@@ -47,6 +47,8 @@ interface Workspace {
   /** 检测代理：同时最多 6 个，每测完一个马上更新那一行；onProgress(已完成, 总数) */
   checkProxies: (ids: string[], serverId?: string, onProgress?: (done: number, total: number) => void) => Promise<void>
   removeProxy: (id: string, serverId?: string) => Promise<void>
+  /** 改代理 / 订阅的名称、地址。 */
+  updateProxy: (p: Proxy, serverId?: string) => Promise<void>
   /** 批量删代理（一条条删；有手机在用的删不掉，会报出来）。 */
   removeProxies: (ids: string[], serverId?: string) => Promise<void>
   saveGroup: (group: Omit<Group, 'id'> & { id?: string }) => Promise<void>
@@ -288,6 +290,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       removeProxy: async (id, sid) => {
         if (!live) { setProxies((list) => list.filter((p) => p.id !== id)); return }
         await each([id], '删除代理', () => api.deleteProxy(id, sid))
+      },
+      updateProxy: async (p, sid) => {
+        if (!live) { setProxies((list) => list.map((x) => (x.id === p.id ? { ...x, ...p } : x))); return }
+        await api.updateProxy({ id: p.id, name: p.name, protocol: p.protocol, address: p.address, note: p.note }, sid)
+        await load().catch(() => undefined)
       },
       removeProxies: async (ids, sid) => {
         if (!live) { setProxies((list) => list.filter((p) => !ids.includes(p.id))); return }

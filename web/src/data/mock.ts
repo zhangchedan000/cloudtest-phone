@@ -19,7 +19,11 @@ export const proxies: Proxy[] = [
   { id: 'p-us-1', name: '美国住宅 · 达拉斯', protocol: 'socks5', address: 'socks5://***@res-us-1:1080', check: { ok: true, exitIp: '72.14.xx.21', country: 'US', region: 'Texas', city: 'Dallas', timezone: 'America/Chicago', latencyMs: 182, udp: true, checkedAt: now } },
   { id: 'p-us-2', name: '美国住宅 · 纽约', protocol: 'vless', address: 'vless://***@node-ny:443', check: { ok: true, exitIp: '98.116.xx.7', country: 'US', region: 'New York', city: 'New York', timezone: 'America/New_York', latencyMs: 214, udp: false, checkedAt: now } },
   { id: 'p-us-3', name: '美国住宅 · 洛杉矶', protocol: 'http', address: 'http://***@res-la:8080', check: { ok: false, checkedAt: now, error: '认证失败（407）' } },
-  { id: 'p-sub-1', name: '订阅 · Clash 美国节点组', protocol: 'subscription', address: 'https://sub.***/clash', note: '18 个节点' }
+  { id: 'p-sub-1', name: '订阅 · Clash 美国节点组', protocol: 'subscription', address: 'https://sub.***/clash', subStatus: { updatedAt: now, ok: true, nodes: 3, updated: 2 } },
+  // 订阅来的节点（预览用）：点订阅前面的 + 展开
+  { id: 'p-sn-1', name: 'US 01 洛杉矶', protocol: 'clash', sub: 'p-sub-1', address: '{"name":"US 01","type":"anytls","server":"us1.example.net","port":35101,"udp":true}', check: { ok: true, exitIp: '38.247.xx.16', country: 'US', region: 'California', city: 'Los Angeles', timezone: 'America/Los_Angeles', latencyMs: 820, checkedAt: now } },
+  { id: 'p-sn-2', name: 'US 02 圣何塞', protocol: 'clash', sub: 'p-sub-1', address: '{"name":"US 02","type":"anytls","server":"us2.example.net","port":35102,"udp":true}', check: { ok: true, exitIp: '147.224.xx.140', country: 'US', region: 'California', city: 'San Jose', timezone: 'America/Los_Angeles', latencyMs: 921, checkedAt: now } },
+  { id: 'p-sn-3', name: 'US 03 达拉斯', protocol: 'clash', sub: 'p-sub-1', address: '{"name":"US 03","type":"hysteria2","server":"us3.example.net","port":443}', check: { ok: false, checkedAt: now, error: '连接超时（代理太慢或连不上）' } },
 ]
 
 export const phones: Phone[] = [

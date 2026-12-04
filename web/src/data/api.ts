@@ -163,6 +163,7 @@ export const api = {
   createProxy: (proxy: Omit<Proxy, 'id'>, sid?: string) => call<Proxy>('POST', '/proxies', proxy, sid),
   checkProxy: (id: string, sid?: string) => call<ProxyCheck>('POST', `/proxies/${id}/check`, undefined, sid),
   deleteProxy: (id: string, sid?: string) => call('DELETE', `/proxies/${id}`, undefined, sid),
+  updateProxy: (p: Pick<Proxy, 'id' | 'name' | 'protocol' | 'address' | 'note'>, sid?: string) => call<Proxy>('PUT', `/proxies/${p.id}`, p, sid),
   importProxies: (req: { url?: string; text?: string; note?: string }, sid?: string) => call<ImportResult>('POST', '/proxies/import', req, sid),
   refreshSubscription: (id: string, sid?: string) => call<{ status: SubStatus; skipped?: string[] }>('POST', `/proxies/${id}/refresh`, undefined, sid),
   backups: (sid?: string) => call<Backup[]>('GET', '/backups', undefined, sid),
