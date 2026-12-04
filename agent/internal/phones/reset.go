@@ -22,6 +22,7 @@ type ResetRequest struct {
 }
 
 func (s *Service) Reset(ctx context.Context, id string, req ResetRequest) error {
+	defer s.plocks.lock(id)()
 	st := s.store.Snapshot()
 	p, err := st.Phone(id)
 	if err != nil {
@@ -67,7 +68,7 @@ func (s *Service) Reset(ctx context.Context, id string, req ResetRequest) error 
 		return err
 	}
 	if wasRunning {
-		return s.Start(ctx, id)
+		return s.startLocked(ctx, id)
 	}
 	return nil
 }
