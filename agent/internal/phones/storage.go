@@ -113,18 +113,32 @@ func (s *Service) prepareData(ctx context.Context, id string, byKey map[string]a
 }
 
 // createImage 建稀疏文件并格式化成 ext4（不预留 root 空间、inode 表延迟初始化：建得快、几乎不占空间）。
+// 先在 <img>.new 上建好、格式化完再改名：中途崩溃 / 断电不会留下一个没格式化的 data.img
+// （上面「镜像在就直接挂」，那样这台手机会一直挂载失败、开不了机）。
 func createImage(ctx context.Context, run Runner, img string, size int64) error {
-	f, err := os.OpenFile(img, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	tmp := img + ".new"
+	_ = os.Remove(tmp) // 上次建到一半留下的
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("建手机存储镜像：%w", err)
 	}
 	if err := f.Truncate(size); err != nil {
 		f.Close()
+		os.Remove(tmp)
 		return fmt.Errorf("建手机存储镜像：%w", err)
 	}
 	f.Close()
-	if out, err := run.Run(ctx, "mkfs.ext4", "-q", "-F", "-m", "0", "-E", "lazy_itable_init=1,lazy_journal_init=1", img); err != nil {
+	if out, err := run.Run(ctx, "mkfs.ext4", "-q", "-F", "-m", "0", "-E", "lazy_itable_init=1,lazy_journal_init=1", tmp); err != nil {
+		os.Remove(tmp)
 		return fmt.Errorf("格式化手机存储：%v %s", err, out)
+	}
+	if err := syncFile(tmp); err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("建手机存储镜像：%w", err)
+	}
+	if err := os.Rename(tmp, img); err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("建手机存储镜像：%w", err)
 	}
 	return nil
 }
