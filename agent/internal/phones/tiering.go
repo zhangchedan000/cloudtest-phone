@@ -91,9 +91,17 @@ func (s *Service) makeRoom(ctx context.Context, id string, needMem int64, needSl
 		if victim == "" {
 			return // 没有可下沉的待机台了，让硬闸去拦（绝不硬开）
 		}
+		// 只试一下锁：那台正在被别的操作（开机/删除）占着就不动它，免得两台互相等着腾位置卡死
+		unlock, ok := s.plocks.tryLock(victim)
+		if !ok {
+			log.Printf("内存/binder 紧张：待机台 %s 正在被别的操作占用，不下沉", victim)
+			return
+		}
 		log.Printf("内存/binder 紧张：自动把待机台 %s 转休眠（下沉固态）腾位置给 %s", victim, id)
 		_ = s.markStandby(victim, "cold") // 标成休眠池，UI 显示「休眠」
-		if err := s.Stop(ctx, victim); err != nil {
+		err := s.stopLocked(ctx, victim)
+		unlock()
+		if err != nil {
 			log.Printf("自动下沉 %s 失败：%v", victim, err)
 			return // 停不掉就别死循环，让硬闸拦
 		}

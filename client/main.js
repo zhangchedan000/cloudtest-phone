@@ -12,7 +12,7 @@
 //
 // 服务器管理：第一次打开让用户「添加服务器」（把板子加进来，可加多块），连上就用；地址存在本地。
 
-const { app, BrowserWindow, Menu, Tray, nativeImage, dialog, shell, ipcMain, net } = require('electron')
+const { app, BrowserWindow, Menu, Tray, nativeImage, dialog, shell, ipcMain, net, session } = require('electron')
 const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
@@ -56,12 +56,12 @@ function normalizeServer(raw) {
   } catch { return '' }
 }
 
-// 忽略板子自签证书的错误（https:8443 用）。必须在 app ready 之前设好（Chromium 启动时读命令行）。
+// 板子的自签证书只对「用户自己加过的服务器」放行（见 trustServerCerts），不再全局忽略证书错误：
+// 全局忽略时连 GitHub（检查更新、下载安装包）也不校验证书，同一个网络里的人能换掉安装包。
 // 板子走 https:8443 本就是「安全来源」，视频解码(WebCodecs)直接能用，不用再加命令行标记——
 // 以前给每个服务器硬塞一条 http://IP:8099 当安全来源，会弹「不受支持的命令行标记」警告，已去掉
 // （2026-11-28 用户要求）。只有用户真用 http 地址的服务器才加这个标记（那是他自己的选择）。
 function applySecurity(servers) {
-  app.commandLine.appendSwitch('ignore-certificate-errors')
   const origins = servers.map((sv) => String(sv && sv.url || '')).filter((u) => /^http:\/\//i.test(u))
   if (origins.length) app.commandLine.appendSwitch('unsafely-treat-insecure-origin-as-secure', origins.join(','))
 }
@@ -139,8 +139,8 @@ function createWindow() {
   })
   if (b.maximized) win.maximize()
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (currentServer && url.startsWith(currentServer)) return { action: 'allow' }
-    shell.openExternal(url)
+    if (isCurrentServer(url)) return { action: 'allow' }
+    openOutside(url)
     return { action: 'deny' }
   })
   // 记住窗口大小和位置：改动时存起来，下次打开照上次的（2026-11-27 用户要求）
@@ -193,8 +193,8 @@ function openPhoneWindow(id, title) {
   })
   // 窗口里再开窗口（比如「截图」开原图）：本服务器的放行，其它交给系统浏览器
   w.webContents.setWindowOpenHandler(({ url }) => {
-    if (currentServer && url.startsWith(currentServer)) return { action: 'allow' }
-    shell.openExternal(url); return { action: 'deny' }
+    if (isCurrentServer(url)) return { action: 'allow' }
+    openOutside(url); return { action: 'deny' }
   })
   // 记住手机窗口大小/位置（所有手机窗口共用一套，下次打开照上次）
   const save = () => { if (!w || w.isDestroyed()) return; const c = loadConfig(); c.phoneBounds = w.getBounds(); saveConfig(c) }
@@ -351,11 +351,38 @@ ipcMain.on('pp-set-pref', (_e, key, value) => {
 })
 ipcMain.on('pp-check-update', () => checkUpdate({ manual: true }))
 
-// 自签证书：直接信任（都是用户自己局域网里的板子）。
-app.on('certificate-error', (event, _wc, _url, _err, _cert, callback) => {
-  event.preventDefault()
-  callback(true)
+// 用户自己加过的服务器（板子）的主机名。
+function serverHosts() {
+  const hosts = new Set()
+  for (const sv of loadConfig().servers || []) {
+    try { hosts.add(new URL(sv.url).hostname.replace(/^\[|\]$/g, '')) } catch { /* ignore */ }
+  }
+  return hosts
+}
+function isServerHost(host) { return serverHosts().has(String(host || '').replace(/^\[|\]$/g, '')) }
+
+// 自签证书：只信任用户自己加过的服务器；其它网站照常校验（证书不对就拒绝）。
+function trustServerCerts() {
+  session.defaultSession.setCertificateVerifyProc((req, callback) => {
+    if (req.verificationResult === 'net::OK') return callback(0)
+    if (isServerHost(req.hostname)) return callback(0)
+    callback(-3) // 按 Chromium 自己的校验结果
+  })
+}
+app.on('certificate-error', (event, _wc, url, _err, _cert, callback) => {
+  let host = ''
+  try { host = new URL(url).hostname } catch { /* ignore */ }
+  if (isServerHost(host)) { event.preventDefault(); callback(true) } else callback(false)
 })
+
+// 是不是当前服务器的页面（按 origin 比，不用前缀：https://1.2.3.4:8443.evil.com 前缀也对得上）。
+function isCurrentServer(url) {
+  try { return !!currentServer && new URL(url).origin === new URL(currentServer).origin } catch { return false }
+}
+// 交给系统浏览器打开：只放 http/https（file:、ms-xxx: 这类协议在 Windows 上可能直接执行程序）。
+function openOutside(url) {
+  try { if (/^https?:$/.test(new URL(url).protocol)) shell.openExternal(url) } catch { /* ignore */ }
+}
 
 applySecurity(loadConfig().servers)
 
@@ -367,6 +394,7 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on('second-instance', () => showWindow())
   app.whenReady().then(() => {
+    trustServerCerts()
     buildMenu()
     createTray()
     applyAutoStart()

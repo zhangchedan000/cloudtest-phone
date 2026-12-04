@@ -103,7 +103,8 @@ func (s *Service) androidState(ctx context.Context, id string) string {
 		return "running"
 	}
 	// 实测（踩坑 #15）：sys.boot_completed=1 之后安卓框架还可能重启（例如改了语言），
-	// 这段时间 input 服务不在，操作会失败。所以要「开机完成」并且「input 服务在」才算运行中。
+	// 这段时间 input 服务不在，操作会失败。这个窗口由 State() 里「设置 pending → starting」盖住；
+	// 探针本身只认 sys.boot_completed=1（踩坑：exec 里 service check 永远 not found）。
 	out, _ := s.run.Run(ctx, "docker", "exec", containerName(id), "sh", "-c", readyProbe)
 	if !readyOutput(out) {
 		return "starting"

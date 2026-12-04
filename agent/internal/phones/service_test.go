@@ -94,7 +94,7 @@ func (r *fakeRunner) Run(_ context.Context, name string, args ...string) (string
 		return "1", nil
 	}
 	if len(args) >= 5 && args[2] == "sh" && args[4] == readyProbe {
-		return "1\nService input: found", nil
+		return "1", nil
 	}
 	return "", nil
 }
@@ -180,6 +180,7 @@ func TestGPUMismatchBlocks(t *testing.T) {
 
 func TestStartCreatesContainerWithProps(t *testing.T) {
 	svc, fd, st := newTestService(t, false, "Mali-G610")
+	svc.SetNetworkGuard(func(string) error { return nil }) // 正式机器必须开网络模块
 	addProxy(t, st, "ok", true)
 	p, _ := svc.Create(CreateRequest{Name: "A", ModelID: "poco-x4-gt", AndroidVersion: 14, ProxyID: "ok"})
 	if err := svc.Start(context.Background(), p.ID); err != nil {
@@ -376,5 +377,40 @@ func TestResetRenewAndReflash(t *testing.T) {
 	}
 	if err := svc.Reset(ctx, p.ID, ResetRequest{AndroidVersion: 9}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("没有镜像的版本应该拒绝：%v", err)
+	}
+}
+
+func TestNoNetworkModuleBlocksOnProductionHost(t *testing.T) {
+	svc, _, st := newTestService(t, false, "Mali-G610")
+	addProxy(t, st, "ok", true)
+	p, _ := svc.Create(CreateRequest{Name: "A", ModelID: "poco-x4-gt", AndroidVersion: 14, ProxyID: "ok"})
+	if err := svc.Start(context.Background(), p.ID); !errors.Is(err, ErrBlocked) || !strings.Contains(err.Error(), "网络模块") {
+		t.Fatalf("正式机器没开网络模块必须禁止开机：%v", err)
+	}
+}
+
+func TestFreshProxyCheckFailureBlocks(t *testing.T) {
+	svc, _, st := newTestService(t, false, "Mali-G610")
+	svc.SetNetworkGuard(func(string) error { return nil })
+	// 从没检测过的代理：开机时现测，测出来不通就必须拦住
+	if err := st.Update(func(s *store.State) error {
+		s.Proxies = append(s.Proxies, store.Proxy{ID: "new", Name: "new", Protocol: "socks5", Address: "socks5://x"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	svc.proxyChecker = func(_ context.Context, id string) error {
+		return st.Update(func(s *store.State) error {
+			for i := range s.Proxies {
+				if s.Proxies[i].ID == id {
+					s.Proxies[i].Check = &store.ProxyCheck{OK: false}
+				}
+			}
+			return nil
+		})
+	}
+	p, _ := svc.Create(CreateRequest{Name: "A", ModelID: "poco-x4-gt", AndroidVersion: 14, ProxyID: "new"})
+	if err := svc.Start(context.Background(), p.ID); !errors.Is(err, ErrBlocked) || !strings.Contains(err.Error(), "检测不通") {
+		t.Fatalf("开机时现测代理不通必须禁止开机：%v", err)
 	}
 }

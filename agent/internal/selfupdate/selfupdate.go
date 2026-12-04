@@ -18,7 +18,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -105,6 +107,9 @@ func Start(ctx context.Context, current, healthURL string) (newVer string, err e
 	}
 	exe, _ = filepath.EvalSymlinks(exe)
 
+	if err := checkBase(Base()); err != nil {
+		return "", err
+	}
 	// 1. 下载 .gz 和 .sha256
 	dlCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
@@ -116,10 +121,23 @@ func Start(ctx context.Context, current, healthURL string) (newVer string, err e
 	if err != nil {
 		return "", err
 	}
-	want := strings.ToLower(strings.Fields(string(shaRaw))[0])
+	f := strings.Fields(string(shaRaw))
+	if len(f) == 0 || len(f[0]) != 64 {
+		return "", fmt.Errorf("校验文件格式不对（%s），没升级", shaPath)
+	}
+	want := strings.ToLower(f[0])
 	sum := sha256.Sum256(gz)
 	if got := hex.EncodeToString(sum[:]); got != want {
 		return "", fmt.Errorf("下载的程序校验不过（SHA256 对不上，可能没下全），没升级")
+	}
+	if SigningEnabled() {
+		sig, err := httpGet(dlCtx, Base()+"/"+sigPath)
+		if err != nil {
+			return "", fmt.Errorf("下载升级包签名失败（这个管家要求升级包带签名）：%w", err)
+		}
+		if err := Verify(gz, sig); err != nil {
+			return "", err
+		}
 	}
 
 	// 2. 解压成 <exe>.new
@@ -207,11 +225,18 @@ fi
 
 // spawnSwap 写出换新脚本，脱离当前进程在后台跑。
 func spawnSwap(exe, newBin, healthURL string) error {
-	script := filepath.Join(os.TempDir(), "pp-upgrade.sh")
-	if err := os.WriteFile(script, []byte(swapScript), 0o755); err != nil {
+	// 脚本放进新建的私有目录（0700），不用 /tmp 下的固定文件名：
+	// 否则本机别的用户可以先建好同名文件 / 软链接，改掉 root 要执行的脚本。
+	dir, err := os.MkdirTemp("", "pp-upgrade-")
+	if err != nil {
 		return err
 	}
-	log := filepath.Join(os.TempDir(), "pp-upgrade.log")
+	script := filepath.Join(dir, "pp-upgrade.sh")
+	if err := os.WriteFile(script, []byte(swapScript), 0o700); err != nil {
+		return err
+	}
+	// 日志放在程序旁边（root 的目录），升级失败看这里
+	log := exe + ".upgrade.log"
 	cmd := exec.Command("/bin/sh", script, exe, newBin, healthURL, log)
 	cmd.SysProcAttr = detach()
 	// 不接管家的 stdin/stdout，自己写日志文件
@@ -225,12 +250,27 @@ func spawnSwap(exe, newBin, healthURL string) error {
 
 // HealthURL 从监听地址推出本机 /api/health 地址（0.0.0.0 / :port 都换成 127.0.0.1）。
 func HealthURL(listen string) string {
-	host, port, found := strings.Cut(listen, ":")
-	if !found { // 没冒号，兜底
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil { // 格式不对，兜底
 		return "http://127.0.0.1:8099/api/health"
 	}
 	if host == "" || host == "0.0.0.0" || host == "::" {
 		host = "127.0.0.1"
 	}
-	return "http://" + host + ":" + port + "/api/health"
+	return "http://" + net.JoinHostPort(host, port) + "/api/health"
+}
+
+// checkBase 下载地址必须是 https（本机地址除外）：http 能被中间人换包，而新程序会以 root 运行。
+func checkBase(base string) error {
+	u, err := url.Parse(base)
+	if err != nil {
+		return fmt.Errorf("升级地址不对：%w", err)
+	}
+	if u.Scheme == "https" {
+		return nil
+	}
+	if h := u.Hostname(); u.Scheme == "http" && (h == "127.0.0.1" || h == "localhost" || h == "::1") {
+		return nil
+	}
+	return fmt.Errorf("升级地址必须是 https（现在是 %s），没升级", base)
 }

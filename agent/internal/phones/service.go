@@ -160,6 +160,7 @@ type Service struct {
 	screens  screenCache // 横竖屏（rotate.go）
 	usage    tracker[docker.Usage]
 	dataJobs tracker[DataJob]
+	plocks   phoneLocks            // 每台手机的开机/关机/删除/重置互斥（phonelock.go）
 	netStat  tracker[NetStatus]    // 上网健康检查（netcheck.go）
 	batt     tracker[batteryState] // 电池漂移状态（battery.go）
 	settings settingsTracker
@@ -989,6 +990,12 @@ var ErrBlocked = errors.New("禁止开机")
 // ---------- 开机 / 关机 / 删除 ----------
 
 func (s *Service) Start(ctx context.Context, id string) error {
+	defer s.plocks.lock(id)()
+	return s.startLocked(ctx, id)
+}
+
+// startLocked 开机本体（调用方已拿着这台的锁）。
+func (s *Service) startLocked(ctx context.Context, id string) error {
 	st := s.store.Snapshot()
 	p, err := st.Phone(id)
 	if err != nil {
@@ -1004,12 +1011,19 @@ func (s *Service) Start(ctx context.Context, id string) error {
 		if err := s.netGuard(id); err != nil {
 			return fmt.Errorf("%w：%v", ErrBlocked, err)
 		}
+	} else if !s.cfg.DevHost {
+		// 网络模块没开（-mihomo-api 为空）= 手机直接用宿主机网络。只有开发机允许这样开机。
+		return fmt.Errorf("%w：网络模块没开（管家没配 -mihomo-api），手机会直接用机房网络", ErrBlocked)
 	}
 	// 时区 / 语言跟随代理：代理没检测过就先检测，再拿最新数据算开机参数。
 	if p.ProxyID != "" {
 		s.ensureProxyChecked(ctx, p.ProxyID)
 		st = s.store.Snapshot()
 		if p, err = st.Phone(id); err != nil {
+			return err
+		}
+		// 刚检测完的结果可能是「不通」：再按最新结果查一遍，不通就禁止开机。
+		if err := blocks(s.Check(*p, st)); err != nil {
 			return err
 		}
 	}
@@ -1189,6 +1203,12 @@ func (s *Service) Start(ctx context.Context, id string) error {
 }
 
 func (s *Service) Stop(ctx context.Context, id string) error {
+	defer s.plocks.lock(id)()
+	return s.stopLocked(ctx, id)
+}
+
+// stopLocked 关机本体（调用方已拿着这台的锁）。
+func (s *Service) stopLocked(ctx context.Context, id string) error {
 	st := s.store.Snapshot()
 	if _, err := st.Phone(id); err != nil {
 		return err
@@ -1214,6 +1234,7 @@ func (s *Service) Stop(ctx context.Context, id string) error {
 
 // Delete 删除云手机。数据不直接删，挪到 DataDir/trash 下（误删还能找回），确认没问题再手动清。
 func (s *Service) Delete(ctx context.Context, id string) error {
+	defer s.plocks.lock(id)() // 正在开机的等它开完再删，不会删到一半又被开机建出容器
 	// 先确认真有这台：id 会拼进宿主机路径，不认识的 id 一律不碰文件系统
 	snap := s.store.Snapshot()
 	if _, err := snap.Phone(id); err != nil {

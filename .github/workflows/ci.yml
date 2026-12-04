@@ -36,7 +36,8 @@ jobs:
       - name: 管家程序：单元测试
         working-directory: agent
         run: |
-          mkdir -p internal/assets/web && cp -r ../profiles internal/assets/profiles
+          mkdir -p internal/assets/web internal/assets/tools && cp -r ../profiles internal/assets/profiles
+          touch internal/assets/tools/.keep
           echo ok > internal/assets/web/index.html
           go vet ./... && go test -race ./...
       - name: 管家程序：编译 ARM64（内嵌管理页和机型库）
@@ -48,7 +49,7 @@ jobs:
         run: |
           for f in host/*.sh host/test/*.sh; do bash -n "$f"; done
           # 板子是 Alpine，开机脚本用 sh（busybox ash）跑
-          for f in host/board/etc/local.d/*.start host/board/usr/local/bin/*.sh; do sh -n "$f"; done
+          for f in host/board/*.sh host/board/etc/local.d/*.start host/board/usr/local/bin/*.sh; do sh -n "$f"; done
       # 账号的附件存储满了时上传会失败，不影响测试结果
       - uses: actions/upload-artifact@v7
         continue-on-error: true

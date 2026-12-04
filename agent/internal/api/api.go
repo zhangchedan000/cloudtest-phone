@@ -105,7 +105,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/phones", s.createPhone)
 	mux.HandleFunc("PUT /api/phones/{id}", s.savePhone)
 	mux.HandleFunc("DELETE /api/phones/{id}", s.notDuringDataJob(s.deletePhone))
-	mux.HandleFunc("POST /api/phones/{id}/start", s.notDuringDataJob(s.action(func(r *http.Request, id string) error { return s.svc.Start(r.Context(), id) })))
+	mux.HandleFunc("POST /api/phones/{id}/start", s.notDuringDataJob(s.action(func(r *http.Request, id string) error {
+		// 已经开着的不再「开机」：Start 会强制删掉容器重建，等于不经关机直接断电（批量开机勾到开着的台、连点两下）。
+		// 「开机中」的照常放行：卡在开机中时，重新开机就是重试。
+		switch s.svc.State(r.Context(), id) {
+		case "running":
+			return nil
+		case "suspended":
+			return phones.ErrSuspended
+		}
+		return s.svc.Start(r.Context(), id)
+	})))
 	mux.HandleFunc("POST /api/phones/{id}/stop", s.notDuringDataJob(s.action(func(r *http.Request, id string) error { return s.svc.Stop(r.Context(), id) })))
 	mux.HandleFunc("POST /api/phones/{id}/suspend", s.notDuringDataJob(s.action(func(r *http.Request, id string) error { return s.svc.Suspend(r.Context(), id) })))
 	mux.HandleFunc("POST /api/phones/{id}/resume", s.notDuringDataJob(s.action(func(r *http.Request, id string) error { return s.svc.Resume(r.Context(), id) })))
@@ -242,7 +252,7 @@ func fail(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, phones.ErrInvalid):
 		writeErr(w, http.StatusBadRequest, err.Error())
-	case errors.Is(err, phones.ErrBlocked), errors.Is(err, phones.ErrNotRunning), errors.Is(err, phones.ErrNotReady), errors.Is(err, ErrInUse):
+	case errors.Is(err, phones.ErrBlocked), errors.Is(err, phones.ErrNotRunning), errors.Is(err, phones.ErrNotReady), errors.Is(err, phones.ErrSuspended), errors.Is(err, ErrInUse):
 		writeErr(w, http.StatusConflict, err.Error())
 	default:
 		writeErr(w, http.StatusInternalServerError, err.Error())

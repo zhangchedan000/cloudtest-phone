@@ -77,7 +77,7 @@ type notBooted struct{ fakeRunner }
 
 func (r *notBooted) Run(ctx context.Context, name string, args ...string) (string, error) {
 	if len(args) >= 5 && args[2] == "sh" && args[4] == readyProbe {
-		return "1\nService input: not found", nil
+		return "0", nil
 	}
 	return r.fakeRunner.Run(ctx, name, args...)
 }
@@ -146,10 +146,11 @@ func TestLogs(t *testing.T) {
 
 func TestReadyOutput(t *testing.T) {
 	for out, want := range map[string]bool{
-		"1\nService input: found":     true,
+		"1":                           true,
+		" 1\n":                        true,
+		"0":                           false,
+		"":                            false,
 		"1\nService input: not found": false,
-		"\nService input: found":      false,
-		"1":                           false,
 	} {
 		if readyOutput(out) != want {
 			t.Fatalf("%q 应为 %v", out, want)

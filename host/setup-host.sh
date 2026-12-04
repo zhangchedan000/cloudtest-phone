@@ -68,7 +68,7 @@ check_cfg PSI "否则 lmkd 反复重启"
 if ! grep -qw binder /proc/filesystems; then
   modprobe binder_linux || die "加载 binder_linux 失败"
 fi
-echo binder_linux > /etc/modules-load.d/prism-phone.conf
+echo binder_linux > /etc/modules-load.d/prism-binder.conf  # 各脚本各用一个文件，别互相覆盖（prism-phone.conf 归 build-kmod.sh）
 grep -qw binder /proc/filesystems || die "binderfs 不可用"
 [ -d /proc/pressure ] || die "PSI 没开（内核参数加 psi=1）"
 

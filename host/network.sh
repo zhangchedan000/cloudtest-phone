@@ -23,6 +23,8 @@ DNS_PORT=${PP_DNS_PORT:-1053}
 MARK=0x1b5          # 只用于被透明代理的容器流量
 TABLE=233           # 策略路由表号（不和系统已有的冲突）
 MIHOMO_VERSION=${PP_MIHOMO_VERSION:-v1.19.34}
+# 解压后程序的 sha256（和 host/board/bootstrap.sh 的 MIHOMO_SHA 一致）；换版本时用 PP_MIHOMO_SHA 给新值
+MIHOMO_SHA=${PP_MIHOMO_SHA:-022da41e03ce70641a2f50c485b4f69ade8f1c7aeeece2cf1ec45c614a029441}
 DATA=${PP_DATA:-/opt/prism-phone/data}
 CONF="$DATA/mihomo/config.yaml"
 
@@ -53,8 +55,11 @@ install_mihomo() {
     url="https://github.com/MetaCubeX/mihomo/releases/download/$MIHOMO_VERSION/mihomo-linux-arm64-$MIHOMO_VERSION.gz"
     log "下载 $url"
     curl -fsSL --retry 3 -o "$tmp/mihomo.gz" "$url"
-    log "sha256：$(sha256sum "$tmp/mihomo.gz" | cut -d' ' -f1)（第一次装时记进 docs/踩坑记录.md，以后核对）"
     gunzip "$tmp/mihomo.gz"
+    if [ "$(sha256sum "$tmp/mihomo" | cut -d' ' -f1)" != "$MIHOMO_SHA" ]; then
+      rm -rf "$tmp"
+      die "mihomo 校验不对（sha256 和 MIHOMO_SHA 不一致），没装；换了版本请同时设 PP_MIHOMO_SHA"
+    fi
     install -m 0755 "$tmp/mihomo" /usr/local/bin/mihomo
     rm -rf "$tmp"
   fi
@@ -100,7 +105,7 @@ apply_rules() {
   for m in nft_tproxy nft_socket nft_nat nft_chain_nat; do
     modprobe "$m" || die "内核没有 $m 模块，透明代理用不了"
   done
-  printf '%s\n' nft_tproxy nft_socket nft_nat nft_chain_nat > /etc/modules-load.d/prism-phone.conf
+  printf '%s\n' nft_tproxy nft_socket nft_nat nft_chain_nat > /etc/modules-load.d/prism-network.conf  # 单独一个文件：原来覆盖 prism-phone.conf，把 binder_linux / pp_uts 冲掉了
   local rules
   rules=$(cat <<EOF
 table ip prism_phone {
@@ -137,6 +142,8 @@ EOF
   keep_networkd_away
   nft delete table ip prism_phone 2>/dev/null || true
   printf '%s\n' "$rules" | nft -f -
+  # 新规则（里面自带转发兜底）已生效，再拿掉撤销时留下的「只拦转发」表
+  nft delete table ip prism_phone_block 2>/dev/null || true
   # 甲骨文镜像自带的主机防火墙（iptables INPUT）除了 SSH 全部拒绝，透明代理和 DNS 改写后的流量算「进本机」，
   # 会被拒（踩坑 #21）。只放行：从容器网桥来、已被透明代理打标的流量，和发给 mihomo DNS 端口的流量。
   input_rules "$br" -I
@@ -192,7 +199,21 @@ heal() {
   fi
 }
 
+# block_forward 撤销网络模块时留一张「只拦转发」的表：云手机网段发往外面的转发流量一律丢弃。
+# 否则删掉 prism_phone（含兜底 drop）后，正在跑的手机会经 Docker 的 NAT 直接用服务器的真实 IP 上网。
+# 只管转发（forward），宿主机自己的 SSH、管理通道不受影响，不会失联。
+block_forward() {
+  printf '%s\n' "table ip prism_phone_block {
+  chain forward {
+    type filter hook forward priority filter; policy accept;
+    ip saddr $SUBNET ip daddr != $SUBNET drop
+  }
+}" | nft -f - 2>/dev/null || nft list table ip prism_phone_block >/dev/null 2>&1
+}
+
 rollback() {
+  nft delete table ip prism_phone_block 2>/dev/null || true
+  block_forward || log "警告：「只拦转发」表没加上，正在跑的云手机可能直接用服务器网络，请关掉它们"
   nft delete table ip prism_phone 2>/dev/null || true
   ip rule del fwmark "$MARK" lookup "$TABLE" 2>/dev/null || true
   ip route flush table "$TABLE" 2>/dev/null || true
@@ -202,7 +223,7 @@ rollback() {
   [ -n "$br" ] && input_rules "$br" -D
   systemctl stop prism-phone-net-rollback.timer 2>/dev/null || true
   systemctl disable prism-phone-net.service >/dev/null 2>&1 || true
-  log "已撤销：prism_phone 表和策略路由都删了（云手机此时没有网络出口；管家程序也会禁止开机）"
+  log "已撤销：prism_phone 表和策略路由都删了；留了 prism_phone_block 拦住云手机的转发（此时没有网络出口；管家程序也会禁止开机）"
 }
 
 confirm() {
@@ -230,6 +251,7 @@ UNIT
 status() {
   systemctl is-active prism-phone-mihomo 2>/dev/null | sed 's/^/mihomo：/'
   nft list table ip prism_phone >/dev/null 2>&1 && echo "规则：已加" || echo "规则：没加"
+  nft list table ip prism_phone_block >/dev/null 2>&1 && echo "拦截表：在（撤销后留下的，云手机没有网络出口）" || true
   systemctl list-timers --all 2>/dev/null | grep -q prism-phone-net-rollback && echo "自动撤销：等待中" || echo "自动撤销：无"
 }
 

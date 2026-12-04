@@ -44,19 +44,23 @@ func (s *Service) jobRunning(id string) bool {
 	return j != nil && j.State == "running"
 }
 
+// claimJob 原子地登记一个备份 / 恢复任务；这台已经有任务在跑就返回 false。
+func (s *Service) claimJob(id string, j DataJob) bool {
+	return s.dataJobs.putIf(id, j, func(cur DataJob) bool { return cur.State == "running" })
+}
+
 // StartBackup 在后台备份（马上返回）。
 func (s *Service) StartBackup(id, note string) error {
 	st := s.store.Snapshot()
 	if _, err := st.Phone(id); err != nil {
 		return err
 	}
-	if s.jobRunning(id) {
-		return fmt.Errorf("%w：这台正在备份或恢复，等它做完", ErrInvalid)
-	}
 	if _, err := os.Stat(s.dataImage(id)); err != nil && dirEmpty(s.dataDir(id)) {
 		return fmt.Errorf("%w：这台手机还没有数据（没开过机），不用备份", ErrInvalid)
 	}
-	s.dataJobs.put(id, DataJob{Kind: "backup", State: "running", At: s.now().UTC()})
+	if !s.claimJob(id, DataJob{Kind: "backup", State: "running", At: s.now().UTC()}) {
+		return fmt.Errorf("%w：这台正在备份或恢复，等它做完", ErrInvalid)
+	}
 	go func() {
 		b, err := s.CreateBackup(context.Background(), id, note)
 		j := DataJob{Kind: "backup", State: "done", BackupID: b.ID, At: s.now().UTC()}
@@ -74,10 +78,9 @@ func (s *Service) StartRestore(id, bid string) error {
 	if err := s.checkRestore(id, bid); err != nil {
 		return err
 	}
-	if s.jobRunning(id) {
+	if !s.claimJob(id, DataJob{Kind: "restore", State: "running", BackupID: bid, At: s.now().UTC()}) {
 		return fmt.Errorf("%w：这台正在备份或恢复，等它做完", ErrInvalid)
 	}
-	s.dataJobs.put(id, DataJob{Kind: "restore", State: "running", BackupID: bid, At: s.now().UTC()})
 	go func() {
 		err := s.RestoreBackup(context.Background(), id, bid)
 		j := DataJob{Kind: "restore", State: "done", BackupID: bid, At: s.now().UTC()}
@@ -285,14 +288,27 @@ func (s *Service) RestoreBackup(ctx context.Context, id, bid string) error {
 	}
 	switch b.Kind {
 	case "image":
-		_, err = s.runOut(ctx, "cp", "--sparse=always", filepath.Join(src, "data.img"), s.dataImage(id))
+		// 先拷成临时文件、拷完再改名：中途失败（磁盘满、断电）不会留下一个截断的 data.img 被下次开机挂上
+		tmp := s.dataImage(id) + ".restoring"
+		if _, err = s.runOut(ctx, "cp", "--sparse=always", filepath.Join(src, "data.img"), tmp); err == nil {
+			err = syncFile(tmp)
+		}
+		if err == nil {
+			err = os.Rename(tmp, s.dataImage(id))
+		}
+		if err != nil {
+			os.Remove(tmp)
+		}
 	default:
 		if err = os.MkdirAll(s.dataDir(id), 0o771); err == nil {
 			_, err = s.runOut(ctx, "tar", "--numeric-owner", "--xattrs", "-xpf", filepath.Join(src, "data.tar"), "-C", s.dataDir(id))
 		}
+		if err != nil {
+			os.RemoveAll(s.dataDir(id)) // 解了一半的目录不留（原来的数据在回收站里）
+		}
 	}
 	if err != nil {
-		return fmt.Errorf("恢复失败（原来的数据在回收站里）：%w", err)
+		return fmt.Errorf("恢复失败（原来的数据在回收站里，这台手机没有重新开机）：%w", err)
 	}
 	if wasRunning {
 		return s.Start(context.WithoutCancel(ctx), id)
@@ -327,4 +343,14 @@ func (s *Service) runOut(ctx context.Context, name string, args ...string) (stri
 		return out, fmt.Errorf("%v %s", err, strings.TrimSpace(out))
 	}
 	return out, nil
+}
+
+// syncFile 把文件内容刷到盘上（改名前调用，断电后不会是半个文件）。
+func syncFile(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
 }

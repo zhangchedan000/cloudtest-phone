@@ -50,6 +50,15 @@ sh /tmp/pp-install.sh --check    # 只体检：软件包、网络规则、服务
 
 令牌和启动参数在板子 `/etc/conf.d/prism-phone-agent`（权限 600），模板见 `host/board/etc/conf.d/prism-phone-agent.example`。发新版：提交代码 → `bash agent/build-dist.sh` → `git add -f tools/dist/prism-phone-agent-arm64.gz*` 提交推送 → 板子跑上面的 install.sh。
 
+**升级包签名（建议启用，一次性）**：不启用时升级只核 SHA256，GitHub 上的文件被人换了也能装上。启用后，只有持有私钥的人打的包才能装（网页「在线升级」和 install.sh 都会验）。
+
+1. 在**自己电脑**（打包的那台）上生成钥匙，私钥只放这台电脑、别提交、别发给任何人，丢了就只能重新生成并重装所有板子：
+   ```bash
+   mkdir -p ~/.prism-phone && cd agent && go run ./tools/ppsign keygen ~/.prism-phone/update-sign.key > internal/selfupdate/update-signing.pub
+   ```
+2. 提交 `agent/internal/selfupdate/update-signing.pub`（公钥，可以公开），照常 `bash agent/build-dist.sh` 打包（会自动签出 `.sig`）、提交推送、板子跑 install.sh。
+3. 从这一版起，板子上的管家只认带正确签名的升级包；之后每次打包都要在有私钥的电脑上做（没私钥 build-dist.sh 会拒绝出包）。
+
 ### Ubuntu 服务器（原阿什本开发机的方式，systemd）
 
 ```bash

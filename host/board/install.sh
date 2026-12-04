@@ -33,8 +33,11 @@ BAK=/mmc/pp-save/board-bak-$(date +%Y%m%d-%H%M%S).tgz
 command -v rc-service >/dev/null || { echo "不是 OpenRC 系统（这个脚本只给 Alpine 板子用；Ubuntu 服务器用 host/install-agent.sh）"; exit 1; }
 # 输出同时写日志（busybox sh 没有进程替换：自己再跑一遍、经 tee 输出）
 if [ -z "${PP_INSTALL_TEED:-}" ]; then
-  PP_INSTALL_TEED=1 sh "$0" "$@" 2>&1 | tee -a "$LOG"
-  exit 0
+  # 管道的退出码是 tee 的：子进程的退出码写临时文件带出来（bootstrap.sh 靠它判断装没装好）
+  rcf=$(mktemp)
+  { PP_INSTALL_TEED=1 sh "$0" "$@" 2>&1; echo $? >"$rcf"; } | tee -a "$LOG"
+  rc=$(cat "$rcf" 2>/dev/null); rm -f "$rcf"
+  exit "${rc:-1}"
 fi
 say() { echo "$(date '+%F %T') $*"; }
 die() { say "✗ $*"; exit 1; }
@@ -115,6 +118,11 @@ fetch tools/dist/prism-phone-agent-arm64.gz.sha256 agent.gz.sha256
 want=$(awk '{print $1}' "$DL/agent.gz.sha256")
 got=$(sha256sum "$DL/agent.gz" | awk '{print $1}')
 [ -n "$want" ] && [ "$want" = "$got" ] || die "管家程序校验失败（下载不完整或被改过）：要 $want 实际 $got"
+# 签名：用板子上正在跑的旧管家（里面编着公钥）验新包；旧管家没这个功能或没启用签名就跳过（agent/tools/ppsign）
+if [ -x "$AGENT" ] && "$AGENT" -help 2>&1 | grep -q verify-update; then
+  curl -fsSL --retry 3 -m 60 -o "$DL/agent.gz.sig" "$RAW/tools/dist/prism-phone-agent-arm64.gz.sig" 2>/dev/null || : >"$DL/agent.gz.sig"
+  "$AGENT" -verify-update "$DL/agent.gz" -verify-sig "$DL/agent.gz.sig" || die "管家升级包签名验不过（不是持有私钥的人打的包），没装"
+fi
 gunzip -c "$DL/agent.gz" > "$DL/agent" && chmod 755 "$DL/agent"
 "$DL/agent" -version >/dev/null 2>&1 || die "新管家程序跑不起来（-version 失败）"
 for f in "$DL"/*.start "$DL"/*_init.d_* "$DL"/*fan-control.sh; do sh -n "$f" || die "脚本语法错：$f"; done
@@ -122,13 +130,19 @@ say "下载完成，新管家版本 $("$DL/agent" -version)"
 
 # ---------- 3. 备份 ----------
 mkdir -p /mmc/pp-save
-list="$AGENT"
+list=""
+[ -e "$AGENT" ] && list="$AGENT"  # 新板子第一次装还没有管家程序
 for line in $FILES; do dst=$(echo "$line" | cut -d: -f2); [ -e "$dst" ] && list="$list $dst"; done
 [ -e /etc/conf.d/prism-phone-agent ] && list="$list /etc/conf.d/prism-phone-agent"
 [ -e /etc/init.d/swap ] && list="$list /etc/init.d/swap"  # 待机用的 swap 要改厂商这个脚本（5.7），备份好能回滚
 # shellcheck disable=SC2086
-tar czf "$BAK" $list 2>/dev/null || die "备份失败"
-say "备份：$BAK"
+if [ -n "$list" ]; then
+  tar czf "$BAK" $list 2>/dev/null || die "备份失败"
+  say "备份：$BAK"
+else
+  BAK=""
+  say "新板子：没有旧文件要备份"
+fi
 
 # ---------- 4. 令牌和参数（/etc/conf.d/prism-phone-agent） ----------
 CONF=/etc/conf.d/prism-phone-agent
@@ -165,7 +179,9 @@ done
 agent_changed=0
 if ! cmp -s "$DL/agent" "$AGENT"; then
   [ -f "$AGENT" ] && cp -a "$AGENT" "$AGENT.prev"
-  install -m 755 "$DL/agent" "$AGENT"; agent_changed=1; say "更新管家程序"
+  mkdir -p "$(dirname "$AGENT")"
+  install -m 755 "$DL/agent" "$AGENT" || die "装管家程序失败"
+  agent_changed=1; say "更新管家程序"
 fi
 has() { case "$changed " in *" $1 "*) return 0 ;; esac; return 1; }
 
@@ -304,14 +320,18 @@ has /etc/init.d/prism-phone-oled && rc-service prism-phone-oled restart
 # ---------- 7. 管家起没起来，起不来就回滚 ----------
 ok=0; i=0
 while [ $i -lt 40 ]; do
-  [ "$(curl -s -m2 -o /dev/null -w '%{http_code}' 127.0.0.1:8099/api/health)" = 200 ] && { ok=1; break; }
+  # 503 = 管家在跑、只是自检有项不通过（如 mihomo 暂时有问题），不算没起来，不回滚
+  case "$(curl -s -m2 -o /dev/null -w '%{http_code}' 127.0.0.1:8099/api/health)" in 200|503) ok=1; break ;; esac
   sleep 1; i=$((i + 1))
 done
 if [ "$ok" != 1 ]; then
   say "✗ 管家 40 秒内没起来，用备份换回去"
   rc-service prism-phone-agent stop >/dev/null 2>&1
-  tar xzf "$BAK" -C / && rc-service prism-phone-agent start
-  die "已回滚到 $BAK；看 /var/log/pp-agent.log 找原因"
+  if [ -n "$BAK" ]; then
+    tar xzf "$BAK" -C / && rc-service prism-phone-agent start
+    die "已回滚到 $BAK（注意：mihomo、docker 配置、内核模块等已重启的服务没有跟着回退）；看 /var/log/pp-agent.log 找原因"
+  fi
+  die "新板子第一次装，没有旧版本可回滚；看 /var/log/pp-agent.log 找原因"
 fi
 say "管家已起来：$($AGENT -version)"
 check && say "===== 完成，体检全部通过 =====" || say "===== 完成，但体检有问题，见上面 ✗ ====="

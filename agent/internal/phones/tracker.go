@@ -31,3 +31,18 @@ func (t *tracker[T]) get(id string) *T {
 	}
 	return nil
 }
+
+// putIf 在同一把锁里「检查 + 写入」：busy(当前值) 为真就不写、返回 false。
+// 用来防两个请求同时通过「没在做」的检查（例如连点两下恢复）。
+func (t *tracker[T]) putIf(id string, v T, busy func(cur T) bool) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if cur, ok := t.status[id]; ok && busy(cur) {
+		return false
+	}
+	if t.status == nil {
+		t.status = map[string]T{}
+	}
+	t.status[id] = v
+	return true
+}
