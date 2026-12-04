@@ -125,16 +125,23 @@ func (s *Service) preinstall(ctx context.Context, id string) (installed, problem
 	for _, line := range strings.Split(done, "\n") {
 		have[strings.TrimSpace(line)] = true
 	}
+	verifierOff := false
 	for _, it := range items {
 		if have[it.key] {
 			continue
 		}
-		var perr error
-		if len(it.files) == 1 {
-			perr = s.preinstallOne(ctx, name, it.files[0])
-		} else {
-			perr = s.preinstallSplit(ctx, name, it.files)
+		if !verifierOff {
+			verifierOff = true
+			defer s.adbVerifierOff(ctx, name)()
 		}
+		var perr error
+		ictx, cancel := context.WithTimeout(ctx, preinstallTimeout)
+		if len(it.files) == 1 {
+			perr = s.preinstallOne(ictx, name, it.files[0])
+		} else {
+			perr = s.preinstallSplit(ictx, name, it.files)
+		}
+		cancel()
 		if perr != nil {
 			problems = append(problems, fmt.Sprintf("预装 %s 失败：%v", it.name, perr))
 			continue
@@ -146,6 +153,32 @@ func (s *Service) preinstall(ctx context.Context, id string) (installed, problem
 		s.relayoutLauncher(ctx, name)
 	}
 	return installed, problems
+}
+
+// preinstallTimeout 一个预装应用最多装多久（Chrome 分包 240MB 也就几十秒）。超时算这一个装失败，不把开机后设置整个卡住。
+var preinstallTimeout = 3 * time.Minute
+
+// adbVerifierOff 装预装应用前暂时关掉「通过 ADB 安装时验证应用」，返回改回原样的函数。
+// 谷歌版手机的 Play 保护会把我们的 OAID 组件（targetSdk 25，为兼容 MSA SDK 故意的）当「为旧版安卓构建的不安全应用」
+// 拦下并弹窗等人点，pm install 就一直不返回，开机后设置卡在「进行中」、手机一直显示开机中，画面 / AI 全用不了（踩坑 #212）。
+// 原来没设过（null）就删掉这个设置，和真机出厂一样；没有谷歌服务的手机这个设置本来就不起作用，改了也无害。
+func (s *Service) adbVerifierOff(ctx context.Context, name string) func() {
+	const key = "verifier_verify_adb_installs"
+	orig, err := s.run.Run(ctx, "docker", "exec", name, "settings", "get", "global", key)
+	if err != nil {
+		return func() {}
+	}
+	orig = strings.TrimSpace(orig)
+	_, _ = s.run.Run(ctx, "docker", "exec", name, "settings", "put", "global", key, "0")
+	return func() {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if orig == "" || orig == "null" {
+			_, _ = s.run.Run(rctx, "docker", "exec", name, "settings", "delete", "global", key)
+		} else {
+			_, _ = s.run.Run(rctx, "docker", "exec", name, "settings", "put", "global", key, orig)
+		}
+	}
 }
 
 // preinstallOne 装单个 apk。
