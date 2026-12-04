@@ -3,8 +3,10 @@
 # 只动容器网段 pp-net，不碰板子自己的 eth0/DC。手机 TCP 经 mihomo(7893) 走各自代理，DNS 交 mihomo，
 # QUIC(UDP443)立刻 reject 逼回退 TCP、放行 NTP(UDP123)校时、其余 UDP 拦掉。规则放单独的 nftables 表 prism_redir，删表即恢复。
 sysctl -w net.ipv4.conf.all.route_localnet=1 >/dev/null 2>&1
-nft delete table ip prism_redir 2>/dev/null
+# 删旧表和建新表放在同一个 nft 事务里：中间没有「没规则」的空档（原来先删再建，那一瞬间手机流量不经代理）
 nft -f - <<'NFT'
+table ip prism_redir
+delete table ip prism_redir
 table ip prism_redir {
 	chain pp_nat {
 		type nat hook prerouting priority dstnat; policy accept;
