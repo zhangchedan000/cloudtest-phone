@@ -42,11 +42,14 @@ export function ConsolePage() {
   const nextId = useRef(1)
 
   // 刷新间隔：0 = 跟默认（每 5 秒），其它按选的秒数额外刷新
+  // ws 每次刷新都会变：用 ref 取最新的，定时器只随间隔重建（不然 10 秒的定时器每 5 秒被拆掉、永远轮不到）
+  const refreshRef = useRef(ws.refresh)
+  refreshRef.current = ws.refresh
   useEffect(() => {
     if (!refreshSec) return
-    const t = setInterval(() => { void ws.refresh() }, refreshSec * 1000)
+    const t = setInterval(() => { void refreshRef.current() }, refreshSec * 1000)
     return () => clearInterval(t)
-  }, [refreshSec, ws])
+  }, [refreshSec])
 
   const keyOf = (p: { serverId?: string; groupId?: string }) => `${p.serverId ?? 'local'}|${p.groupId ?? ''}`
   const matches = (p: Phone) => !query || `${p.name} ${String(ws.modelOf(p)?.values.marketName ?? '')}`.toLowerCase().includes(query.toLowerCase())

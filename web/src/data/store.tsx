@@ -94,6 +94,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   // 机型列表大（每款带各分区 build 属性），不跟着 5 秒刷新走：第一次加载和导入 / 重新加载之后才拉
   const modelsLoaded = useRef(false)
+  const liveOnce = useRef(false)
   const loadModels = useCallback(async (serverList: ServerRef[]) => {
     const lists = await Promise.all([api.models().catch(() => undefined), ...serverList.map((sv) => api.models(sv.id).catch(() => undefined))])
     // 按 ID 合并：本机的优先，别的服务器上导入的机型也列出来（那台的手机要用）
@@ -142,10 +143,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setProxies(allProxies)
       setGroups(allGroups)
       if (!modelsLoaded.current) await loadModels(serverList ?? [])
+      liveOnce.current = true
       setMode('live')
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) { setMode('login'); return }
       if (error instanceof ApiError && error.status !== 404) throw error
+      // 已经连上过真管家：之后某次刷新出错只报错，绝不切成演示数据（否则真手机被假数据换掉，操作只改本地、看着像成功）
+      if (liveOnce.current) throw error
       // 没有 /api：页面不是管家程序提供的，进预览模式。
       setPhones(mock.phones); setProxies(mock.proxies); setGroups(mock.groups); setHosts(mock.hosts)
       setMode('demo')

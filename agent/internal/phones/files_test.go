@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestSafeFileName(t *testing.T) {
@@ -21,6 +22,24 @@ func TestSafeFileName(t *testing.T) {
 	}
 	if _, err := safeFileName("///"); !errors.Is(err, ErrInvalid) {
 		t.Fatal("空文件名应拒绝")
+	}
+}
+
+// 长文件名：扩展名特别长不能 panic，截断不能切断中文字。
+func TestSafeFileNameLong(t *testing.T) {
+	for _, in := range []string{
+		"a." + strings.Repeat("b", 200),
+		strings.Repeat("中", 100) + ".mp4",
+		strings.Repeat("中", 100) + "." + strings.Repeat("文", 30),
+		strings.Repeat("x", 119) + "中文.jpg",
+	} {
+		got, err := safeFileName(in)
+		if err != nil || len(got) > 120 || !utf8.ValidString(got) {
+			t.Fatalf("%q → %q（%d 字节）%v", in, got, len(got), err)
+		}
+	}
+	if got, _ := safeFileName(strings.Repeat("中", 100) + ".mp4"); !strings.HasSuffix(got, ".mp4") {
+		t.Fatalf("短扩展名应保留：%q", got)
 	}
 }
 

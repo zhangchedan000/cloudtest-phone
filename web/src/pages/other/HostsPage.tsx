@@ -13,6 +13,7 @@ import { BackupsCard } from './BackupsCard'
  */
 export function HostsPage() {
   const ws = useWorkspace()
+  const { message } = App.useApp()
   const [adding, setAdding] = useState(false)
   const live = ws.mode === 'live'
 
@@ -35,7 +36,7 @@ export function HostsPage() {
     title: `从列表里去掉「${name}」？`,
     content: '只是这个页面不再显示它，那台服务器上的云手机照常运行、数据不动，以后可以再添加回来。',
     okButtonProps: { danger: true },
-    onOk: async () => { await api.deleteServer(sid); await ws.refresh() }
+    onOk: async () => { try { await api.deleteServer(sid); await ws.refresh() } catch (e) { message.error(`去掉失败：${(e as Error).message}`) } }
   })
 
   return (

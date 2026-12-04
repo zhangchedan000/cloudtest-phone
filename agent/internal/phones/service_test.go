@@ -253,6 +253,29 @@ func TestSaveValidatesModes(t *testing.T) {
 	}
 }
 
+// 字段值只能是简单值；老数据里存着列表 / 对象时，查重不能 panic。
+func TestSaveRejectsNonScalarValues(t *testing.T) {
+	svc, _, _ := newTestService(t, true, "software")
+	a, _ := svc.Create(CreateRequest{Name: "A", ModelID: "poco-x4-gt", AndroidVersion: 14, ProxyID: DirectDevProxyID})
+	_, _ = svc.Create(CreateRequest{Name: "B", ModelID: "poco-x4-gt", AndroidVersion: 14, ProxyID: DirectDevProxyID})
+	for _, v := range []any{[]any{"x"}, map[string]any{"a": 1}} {
+		if err := svc.Save(a.ID, SaveRequest{Fields: map[string]store.FieldSetting{"brand": {Mode: "manual", Value: v}}}); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("%v 应该拒绝：%v", v, err)
+		}
+	}
+	_ = svc.store.Update(func(st *store.State) error {
+		for i := range st.Phones {
+			f := st.Phones[i].Fields["serial"]
+			f.Value = []any{"x"}
+			st.Phones[i].Fields["serial"] = f
+		}
+		return nil
+	})
+	st := svc.store.Snapshot()
+	pa, _ := st.Phone(a.ID)
+	_ = svc.Check(*pa, st) // 不 panic 就行
+}
+
 func TestRenewKeepsLockedFields(t *testing.T) {
 	svc, _, _ := newTestService(t, true, "software")
 	p, _ := svc.Create(CreateRequest{Name: "A", ModelID: "poco-x4-gt", AndroidVersion: 14, ProxyID: DirectDevProxyID})

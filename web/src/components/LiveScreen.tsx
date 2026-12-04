@@ -33,6 +33,9 @@ const DRAG_HOLD_MS = 480 // 按住多久算拎起（实测 0.5s 稳；小于桌�
  */
 export function LiveScreen({ id, size }: { id: string; size: 'thumb' | 'large' }) {
   const ws = useWorkspace()
+  // 滚轮监听只在 size/device/id 变时重绑：用 ref 拿最新的 ws（群控跟随列表等会变），不然发给的是旧名单
+  const wsRef = useRef(ws)
+  wsRef.current = ws
   const [tick, setTick] = useState(0)
   const [loaded, setLoaded] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -171,7 +174,7 @@ export function LiveScreen({ id, size }: { id: string; size: 'thumb' | 'large' }
       const cy = (v: number) => Math.min(dh, Math.max(0, Math.round(v)))
       // 时长跟距离走（约 2.3 像素/ms）：让它更像「拖动」而不是「甩动」，减少安卓惯性滚动冲过头。
       const durationMs = Math.min(450, Math.max(140, Math.round(dist / 2.3)))
-      void ws.input(id, {
+      void wsRef.current.input(id, {
         kind: 'swipe', x: p.x, y: cy(fingerUp ? midY + half : midY - half),
         x2: p.x, y2: cy(fingerUp ? midY - half : midY + half), durationMs, landscape: p.landscape
       }).then(() => setTick((t) => t + 1)).catch(() => {})

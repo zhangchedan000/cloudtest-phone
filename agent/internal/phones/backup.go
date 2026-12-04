@@ -75,6 +75,8 @@ func (s *Service) StartBackup(id, note string) error {
 
 // StartRestore 在后台恢复（先检查能不能恢复，马上返回）。
 func (s *Service) StartRestore(id, bid string) error {
+	s.backupMu.Lock()
+	defer s.backupMu.Unlock()
 	if err := s.checkRestore(id, bid); err != nil {
 		return err
 	}
@@ -135,10 +137,11 @@ func checkSpace(dir string, need int64) error {
 }
 
 // stopForData 手机开着就先体面关机并卸掉存储。返回原来是不是开着的。
+// 调用方已拿着这台的锁（所以这里用 stopLocked，不能用 Stop，否则自己等自己）。
 func (s *Service) stopForData(ctx context.Context, id string) (bool, error) {
 	was := s.isRunning(ctx, id)
 	if was {
-		if err := s.Stop(ctx, id); err != nil {
+		if err := s.stopLocked(ctx, id); err != nil {
 			return false, fmt.Errorf("关机失败：%w", err)
 		}
 	}
@@ -149,7 +152,9 @@ func (s *Service) stopForData(ctx context.Context, id string) (bool, error) {
 }
 
 // CreateBackup 备份一台手机（开着就先关机，备份完再开回来）。
+// 整个过程拿着这台的锁：备份中途不会被别的开机（自动重启、批量开机）把容器建出来、改着数据被拷。
 func (s *Service) CreateBackup(ctx context.Context, id, note string) (Backup, error) {
+	defer s.plocks.lock(id)()
 	st := s.store.Snapshot()
 	p, err := st.Phone(id)
 	if err != nil {
@@ -171,7 +176,7 @@ func (s *Service) CreateBackup(ctx context.Context, id, note string) (Backup, er
 	wasRunning, err := s.stopForData(ctx, id)
 	restart := func() {
 		if wasRunning {
-			if err := s.Start(context.WithoutCancel(ctx), id); err != nil {
+			if err := s.startLocked(context.WithoutCancel(ctx), id); err != nil {
 				log.Printf("手机 %s：备份后开机失败：%v", id, err)
 			}
 		}
@@ -218,6 +223,9 @@ func backupSizeMB(dir string) float64 {
 	return float64(total) / (1 << 20)
 }
 
+// partialBackupAge 没有 meta.json 的备份目录放了多久算「崩溃留下的半截」，可以清掉。
+const partialBackupAge = time.Hour
+
 // ListBackups 全部备份，新的在前。
 func (s *Service) ListBackups() ([]Backup, error) {
 	ents, err := os.ReadDir(s.backupsDir())
@@ -227,10 +235,18 @@ func (s *Service) ListBackups() ([]Backup, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 没有备份在跑时，顺手清掉崩溃 / 断电留下的半截备份（目录在、没有 meta.json、超过 1 小时）
+	backupRunning := s.dataJobs.some(func(_ string, j DataJob) bool { return j.State == "running" && j.Kind == "backup" })
 	out := []Backup{}
 	for _, e := range ents {
 		raw, err := os.ReadFile(filepath.Join(s.backupsDir(), e.Name(), "meta.json"))
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) && e.IsDir() && !backupRunning {
+				if info, ierr := e.Info(); ierr == nil && s.now().Sub(info.ModTime()) > partialBackupAge {
+					log.Printf("清理没做完的备份 %s（没有 meta.json）", e.Name())
+					_ = os.RemoveAll(filepath.Join(s.backupsDir(), e.Name()))
+				}
+			}
 			continue // 正在备份的（还没写 meta）或坏的，不列
 		}
 		var b Backup
@@ -257,17 +273,26 @@ func (s *Service) getBackup(bid string) (Backup, error) {
 	return b, nil
 }
 
-// DeleteBackup 删掉一份备份。
+// DeleteBackup 删掉一份备份。正在被恢复读着的不许删（删了恢复拷到一半就失败）。
 func (s *Service) DeleteBackup(bid string) error {
+	s.backupMu.Lock()
+	defer s.backupMu.Unlock()
 	if _, err := s.getBackup(bid); err != nil {
 		return err
+	}
+	if s.dataJobs.some(func(_ string, j DataJob) bool {
+		return j.State == "running" && j.Kind == "restore" && j.BackupID == bid
+	}) {
+		return fmt.Errorf("%w：这份备份正在被恢复，等恢复做完再删", ErrInvalid)
 	}
 	return os.RemoveAll(filepath.Join(s.backupsDir(), bid))
 }
 
 // RestoreBackup 把备份恢复到一台手机（可以是原来那台，也可以是别的同安卓版本、同谷歌服务设置的手机）。
 // 目标手机现在的数据先挪进回收站；开着的先关机，恢复完再开。
+// 整个过程拿着这台的锁（同 CreateBackup）。
 func (s *Service) RestoreBackup(ctx context.Context, id, bid string) error {
+	defer s.plocks.lock(id)()
 	if err := s.checkRestore(id, bid); err != nil {
 		return err
 	}
@@ -311,7 +336,7 @@ func (s *Service) RestoreBackup(ctx context.Context, id, bid string) error {
 		return fmt.Errorf("恢复失败（原来的数据在回收站里，这台手机没有重新开机）：%w", err)
 	}
 	if wasRunning {
-		return s.Start(context.WithoutCancel(ctx), id)
+		return s.startLocked(context.WithoutCancel(ctx), id)
 	}
 	return nil
 }

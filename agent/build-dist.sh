@@ -5,6 +5,7 @@
 # （tools/dist 在 .gitignore 里，所以要 -f；先提交代码再打包，版本号才是干净的提交号、不带 -dirty）。
 set -euo pipefail
 cd "$(dirname "$0")/.."
+ver=$(git describe --always --dirty 2>/dev/null || echo dev)   # 先取（后面会改 tools/dist，再取就带 -dirty）
 (cd web && npm ci --silent && npm run build >/dev/null)
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
@@ -27,4 +28,6 @@ else
   rm -f tools/dist/prism-phone-agent-arm64.gz.sig
   echo "注意：还没启用升级签名（见 agent/tools/ppsign），只有 SHA256 校验"
 fi
+# 版本号文件（在线升级比对用）：和烤进程序的版本号同一个来源（以前手写，忘了就显示旧版本）
+echo "$ver" > tools/dist/prism-phone-agent-arm64.version
 echo "已生成 tools/dist/prism-phone-agent-arm64.gz（$(cat tools/dist/prism-phone-agent-arm64.gz.sha256 | cut -c1-16)…）"

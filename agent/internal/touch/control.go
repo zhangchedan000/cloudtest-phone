@@ -39,6 +39,12 @@ func Serve(dev *Device, handle func(cmd string) error, logf func(string)) error 
 
 func serveConn(c net.Conn, dev *Device, handle func(cmd string) error, logf func(string)) {
 	defer c.Close()
+	// 只认 root 连进来（管家是宿主机 root，setns 进网络命名空间后还是 uid 0）。
+	// 抽象 socket 同一网络命名空间里谁都能连，手机里的 App（uid 10xxx）不能借它点屏幕、改属性。
+	if uid, err := peerUID(c); err != nil || uid != 0 {
+		logf(fmt.Sprintf("拒绝非 root 连接（uid=%d err=%v）", uid, err))
+		return
+	}
 	br := bufio.NewReader(c)
 	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
 	line, err := br.ReadString('\n')
@@ -57,6 +63,29 @@ func serveConn(c net.Conn, dev *Device, handle func(cmd string) error, logf func
 		return
 	}
 	fmt.Fprint(c, "ok\n")
+}
+
+// peerUID 对端进程的 uid（SO_PEERCRED）。
+func peerUID(c net.Conn) (uint32, error) {
+	uc, ok := c.(*net.UnixConn)
+	if !ok {
+		return 0, fmt.Errorf("不是 unix 连接")
+	}
+	raw, err := uc.SyscallConn()
+	if err != nil {
+		return 0, err
+	}
+	var cred *syscall.Ucred
+	var cerr error
+	if err := raw.Control(func(fd uintptr) {
+		cred, cerr = syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
+	}); err != nil {
+		return 0, err
+	}
+	if cerr != nil {
+		return 0, cerr
+	}
+	return cred.Uid, nil
 }
 
 // streamDrag 一次实时拖拽：down 后持续读 m/u 行驱动手指；连接断了就抬手（Abort），绝不卡在按下状态。
@@ -222,7 +251,13 @@ func OpenDrag(netnsPath string, x, y int) (*DragConn, error) {
 }
 
 // Move 发一条移动（会话满了就丢，避免卡住 HTTP 处理；拖拽丢一两帧无所谓）。
+// 要拿 mu、看 closed：End / Abort 关了 channel 之后再发会 panic（send on closed channel）。
 func (dc *DragConn) Move(x, y int) {
+	dc.mu.Lock()
+	defer dc.mu.Unlock()
+	if dc.closed {
+		return
+	}
 	select {
 	case dc.cmds <- fmt.Sprintf("m %d %d", x, y):
 	default:
