@@ -127,10 +127,46 @@ function reallyQuit() {
   app.quit()
 }
 
+// ---- 更新前后保持原样（2026-12-04 用户要求：更新之前什么状态，装完回到什么状态）----
+// 自动更新退出前把现场记进 resume.json：主窗口是显示着 / 最小化 / 缩在托盘、正在看的页面、开着的手机窗口（位置大小）。
+// 新版本启动时读到（15 分钟内的）就照原样恢复，然后删掉这个文件。正常启动不受影响。
+const RESUME = path.join(app.getPath('userData'), 'resume.json')
+
+function saveResumeState() {
+  try {
+    const st = { at: Date.now(), phones: [] }
+    if (win && !win.isDestroyed()) {
+      st.mainState = !win.isVisible() ? 'tray' : win.isMinimized() ? 'minimized' : 'shown'
+      const u = win.webContents.getURL()
+      if (isCurrentServer(u)) st.mainUrl = u
+    }
+    for (const [id, w] of phoneWindows) {
+      if (!w || w.isDestroyed()) continue
+      st.phones.push({ id, title: w.getTitle(), bounds: w.getBounds(), minimized: w.isMinimized() })
+    }
+    fs.writeFileSync(RESUME, JSON.stringify(st))
+  } catch { /* 记不下来就按普通启动，不影响更新 */ }
+}
+
+// takeResumeState 读出并删掉更新前记下的现场；没有或太旧（超过 15 分钟）返回 null。
+function takeResumeState() {
+  try {
+    const st = JSON.parse(fs.readFileSync(RESUME, 'utf8'))
+    fs.unlinkSync(RESUME)
+    if (!st || Date.now() - Number(st.at || 0) > 15 * 60 * 1000) return null
+    return st
+  } catch { return null }
+}
+
+let resumeState = null
+
 function createWindow() {
   const c = loadConfig()
   const b = c.bounds || {}
+  const resume = resumeState
+  resumeState = null
   win = new BrowserWindow({
+    show: !(resume && resume.mainState === 'tray'), // 更新前缩在托盘的，装完也只在托盘
     width: b.width || 1360, height: b.height || 860,
     x: typeof b.x === 'number' ? b.x : undefined, y: typeof b.y === 'number' ? b.y : undefined,
     minWidth: 980, minHeight: 620,
@@ -170,7 +206,20 @@ function createWindow() {
       }
     }
   })
-  showStartup()
+  showStartup(resume)
+  if (resume) {
+    if (resume.mainState === 'minimized') win.minimize()
+    // 手机窗口要等主界面连上板子（currentServer 有了）再开
+    for (const ph of resume.phones || []) {
+      if (!ph || !ph.id) continue
+      openPhoneWindow(String(ph.id), ph.title)
+      const w = phoneWindows.get(String(ph.id))
+      if (w && !w.isDestroyed()) {
+        if (ph.bounds) { try { w.setBounds(ph.bounds) } catch { /* 显示器变了就用默认位置 */ } }
+        if (ph.minimized) w.minimize()
+      }
+    }
+  }
 }
 
 // ---- 每台手机一个「无边框独立系统窗口」（照魔云腾：能拖出主窗口、拖到别的显示器）----
@@ -214,11 +263,14 @@ function applyAutoStart() {
 }
 
 // 启动时：有「当前服务器」就直接连；否则打开服务器管理页让用户添加/选择。
-function showStartup() {
+function showStartup(resume) {
   const c = loadConfig()
   const cur = c.servers.find((s) => s.id === c.current)
-  if (cur) loadServer(cur)
-  else openSetup()
+  if (cur) {
+    loadServer(cur)
+    // 更新前正在看的页面（同一块板子）：直接打开那一页
+    if (resume && resume.mainUrl && isCurrentServer(resume.mainUrl)) win.loadURL(resume.mainUrl)
+  } else openSetup()
 }
 
 function loadServer(sv) {
@@ -336,8 +388,10 @@ async function installUpdate(onProgress) {
     })
     if (win && !win.isDestroyed()) win.setProgressBar(-1)
     if (!fs.existsSync(dest) || fs.statSync(dest).size < 1024 * 1024) throw new Error('下载的安装包不完整')
-    // 静默安装（NSIS /S），装完自动重开；先启动安装器再退出本程序，免得文件被占用。
-    const child = spawn(dest, ['/S'], { detached: true, stdio: 'ignore' })
+    // 静默安装（NSIS /S）；先启动安装器再退出本程序，免得文件被占用。
+    // --updated：按原来的安装位置覆盖装；--force-run：装完自动把客户端打开（只有 /S 的话装完不会打开，用户反馈过）。
+    saveResumeState() // 记下现场，新版本启动后照原样恢复
+    const child = spawn(dest, ['/S', '--updated', '--force-run'], { detached: true, stdio: 'ignore' })
     child.unref()
     setTimeout(() => reallyQuit(), 800)
   } catch (e) {
@@ -487,6 +541,7 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on('second-instance', () => showWindow())
   app.whenReady().then(() => {
+    resumeState = takeResumeState()
     trustServerCerts()
     buildMenu()
     createTray()
