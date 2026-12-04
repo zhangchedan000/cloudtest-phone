@@ -36,7 +36,8 @@ jobs:
       - name: 管家程序：单元测试
         working-directory: agent
         run: |
-          mkdir -p internal/assets/web && cp -r ../profiles internal/assets/profiles
+          mkdir -p internal/assets/web internal/assets/tools && cp -r ../profiles internal/assets/profiles
+          touch internal/assets/tools/.keep
           echo ok > internal/assets/web/index.html
           go vet ./... && go test -race ./...
       - name: 管家程序：编译 ARM64（内嵌管理页和机型库）

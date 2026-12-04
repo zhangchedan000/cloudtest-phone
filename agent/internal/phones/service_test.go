@@ -94,7 +94,7 @@ func (r *fakeRunner) Run(_ context.Context, name string, args ...string) (string
 		return "1", nil
 	}
 	if len(args) >= 5 && args[2] == "sh" && args[4] == readyProbe {
-		return "1\nService input: found", nil
+		return "1", nil
 	}
 	return "", nil
 }
