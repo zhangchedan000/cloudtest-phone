@@ -1,4 +1,4 @@
-import { CloudDownloadOutlined, ReloadOutlined, SearchOutlined, PlusOutlined } from '@ant-design/icons'
+import { CloudDownloadOutlined, DownOutlined, ReloadOutlined, SearchOutlined, PlusOutlined, UpOutlined } from '@ant-design/icons'
 import { App, Button, Form, Input, Modal, Select, Space, Tag, Tooltip } from 'antd'
 import { useMemo, useState } from 'react'
 
@@ -10,6 +10,8 @@ import type { Proxy } from '@/data/types'
 import { AddProxyModal } from './AddProxyModal'
 
 /** 代理库：每条代理只存一份，设备只引用。底层用 mihomo，协议都支持。 */
+const FOLDED_ROWS = 10
+
 export function ProxiesPage() {
   const ws = useWorkspace()
   const { message } = App.useApp()
@@ -19,6 +21,8 @@ export function ProxiesPage() {
   const [typeFilter, setTypeFilter] = useState<string>('all')
   const [countryFilter, setCountryFilter] = useState<string>('all')
   const [selected, setSelected] = useState<string[]>([])
+  // 代理多（上百条）时默认只显示前几条，点「展开全部」再往下显示全部
+  const [expanded, setExpanded] = useState(false)
   const [adding, setAdding] = useState(false)
   const [importing, setImporting] = useState(false)
   const [importBusy, setImportBusy] = useState(false)
@@ -127,12 +131,19 @@ export function ProxiesPage() {
           <DataTable<Proxy>
             tableId="proxies"
             rowKey="id"
-            dataSource={shown}
+            dataSource={expanded ? shown : shown.slice(0, FOLDED_ROWS)}
             pagination={false}
             scroll={{ x: 1150 }}
             rowSelection={{ selectedRowKeys: selected, onChange: (keys) => setSelected(keys as string[]) }}
             columns={columns}
           />
+          {shown.length > FOLDED_ROWS && (
+            <div className="pp-fold-bar">
+              <Button type="link" icon={expanded ? <UpOutlined /> : <DownOutlined />} onClick={() => setExpanded(!expanded)}>
+                {expanded ? '收起' : `展开全部（还有 ${shown.length - FOLDED_ROWS} 条，共 ${shown.length} 条）`}
+              </Button>
+            </div>
+          )}
         </>
       ) : (
         <DataTable<Proxy>
