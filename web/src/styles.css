@@ -205,6 +205,14 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 
 @media (max-width: 760px) {
   .pp-shell { flex-direction: column; }
+  /* 手机宽度：左侧图标导航栏改成顶部一横条（能左右滑），设备列表在上、坑位在下 */
+  .pp-rail { width: 100%; flex-direction: row; padding: 4px 6px; border-right: 0; border-bottom: 1px solid var(--fb-line); overflow-x: auto; }
+  .pp-rail-brand { display: none; }
+  .pp-rail-nav, .pp-rail-foot { flex-direction: row; width: auto; margin-top: 0; }
+  .pp-rail-item { width: 54px; flex: none; padding: 6px 0; }
+  .pp-rail-item.on::before { left: 9px; right: 9px; top: auto; bottom: 0; width: auto; height: 3px; border-radius: 2px 2px 0 0; }
+  .pp-page-flush, .pp-page-flush .pp-phones-layout { height: auto; }
+  .pp-page-flush .pp-hostlist { width: 100%; height: auto; border-right: 0; border-bottom: 1px solid var(--fb-line); }
   .pp-sidebar { width: 100%; flex-direction: row; align-items: center; padding: 8px; overflow-x: auto; }
   .pp-sidebar nav { display: flex; }
   .pp-brand, .pp-sidebar-foot { display: none; }
