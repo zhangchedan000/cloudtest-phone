@@ -336,8 +336,9 @@ async function installUpdate(onProgress) {
     })
     if (win && !win.isDestroyed()) win.setProgressBar(-1)
     if (!fs.existsSync(dest) || fs.statSync(dest).size < 1024 * 1024) throw new Error('下载的安装包不完整')
-    // 静默安装（NSIS /S），装完自动重开；先启动安装器再退出本程序，免得文件被占用。
-    const child = spawn(dest, ['/S'], { detached: true, stdio: 'ignore' })
+    // 静默安装（NSIS /S）；先启动安装器再退出本程序，免得文件被占用。
+    // --updated：按原来的安装位置覆盖装；--force-run：装完自动把客户端打开（只有 /S 的话装完不会打开，用户反馈过）。
+    const child = spawn(dest, ['/S', '--updated', '--force-run'], { detached: true, stdio: 'ignore' })
     child.unref()
     setTimeout(() => reallyQuit(), 800)
   } catch (e) {
