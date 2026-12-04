@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily certificate renewal check for ai.orenge.ccwu.cc
+
+[Timer]
+OnCalendar=*-*-* 05:23:00
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

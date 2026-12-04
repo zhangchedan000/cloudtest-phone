@@ -1,0 +1,8 @@
+[Unit]
+Description=Renew ai.orenge.ccwu.cc HTTPS certificate (cloudtest AI MCP)
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c '/usr/bin/docker exec nginx-proxy-manager /opt/certbot/bin/certbot renew --cert-name ai.orenge.ccwu.cc --quiet && /usr/bin/docker exec nginx-proxy-manager nginx -t && /usr/bin/docker exec nginx-proxy-manager nginx -s reload'

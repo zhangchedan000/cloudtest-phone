@@ -56,8 +56,10 @@ host/board/etc/init.d/prism-phone-agent:/etc/init.d/prism-phone-agent:755
 host/board/etc/init.d/prism-phone-fan:/etc/init.d/prism-phone-fan:755
 host/board/etc/init.d/prism-phone-oled:/etc/init.d/prism-phone-oled:755
 host/board/etc/init.d/prism-phone-mihomo:/etc/init.d/prism-phone-mihomo:755
+host/board/etc/init.d/prism-phone-ai-tunnel:/etc/init.d/prism-phone-ai-tunnel:755
 host/board/etc/conf.d/docker:/etc/conf.d/docker:644
 host/board/etc/conf.d/prism-phone-agent.example:/etc/conf.d/prism-phone-agent.example:644
+host/board/etc/conf.d/prism-phone-ai-tunnel.example:/etc/conf.d/prism-phone-ai-tunnel.example:644
 host/board/etc/logrotate.d/prism-phone:/etc/logrotate.d/prism-phone:644
 host/board/etc/sysctl.d/98-pp-scale.conf:/etc/sysctl.d/98-pp-scale.conf:644
 host/board/etc/sysctl.d/99-pp-redir.conf:/etc/sysctl.d/99-pp-redir.conf:644
@@ -331,6 +333,8 @@ if [ "$agent_changed" = 1 ] || [ "$conf_changed" = 1 ] || has /etc/init.d/prism-
 fi
 rc-service prism-phone-agent status >/dev/null 2>&1 || rc-service prism-phone-agent start
 has /etc/init.d/prism-phone-oled && rc-service prism-phone-oled restart
+# AI 控制公网隧道：只有配过（/etc/conf.d/prism-phone-ai-tunnel 存在）才管，脚本变了重启一下
+if [ -f /etc/conf.d/prism-phone-ai-tunnel ] && has /etc/init.d/prism-phone-ai-tunnel; then rc-service prism-phone-ai-tunnel restart >/dev/null 2>&1 || say "⚠ AI 隧道重启失败，看 /var/log/pp-ai-tunnel.log"; fi
 
 # ---------- 7. 管家起没起来，起不来就回滚 ----------
 ok=0; i=0
