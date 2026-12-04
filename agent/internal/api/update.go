@@ -43,7 +43,7 @@ func (s *Server) doUpdate(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	health := selfupdate.HealthURL(s.plainListen)
-	newVer, err := selfupdate.Start(r.Context(), s.version, health)
+	newVer, err := selfupdate.Start(context.WithoutCancel(r.Context()), s.version, health) // 关掉/刷新页面不打断下载
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
