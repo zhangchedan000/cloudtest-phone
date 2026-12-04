@@ -222,13 +222,14 @@ fi
 #   pp_uts.ko  每台手机自己的内核版本号（uname）
 #   pp_mnt.ko  手机里读到的挂载表 / 输入设备 / CPU 时间 / 开机时间 / 本机端口 / 模块列表 / 网卡名去痕迹
 #   pp_binder.ko 运行时多建 binder 设备（binder37…117），突破魔云腾写死的 36 个（12 台待机上限 → 39 台，踩坑 #178）
+#   pp_evtime.ko 手机读触摸事件时换成手机自己的时钟（安卓 14/16 不再把小助手的触摸当过期丢掉，踩坑 #209）
 # 魔云腾内核没带这些；仓库里的 .ko 是按 Q1 这版内核自带的头文件编的，换了内核（哪怕版本号一样）结构可能不同，不能装。
 KMOD_DIR=tools/dist/kmod/mytos-q1-6.1.141
 KMOD_KERNEL="Linux version 6.1.141 (root@SWDM8607) (clang version 10.0.6 for Android NDK) #278 SMP PREEMPT Mon Oct 19 06:29:17 UTC 2026"
 if [ "$(cat /proc/version 2>/dev/null)" = "$KMOD_KERNEL" ]; then
   mkdir -p /opt/prism-phone/kmod
   printf '%s\n' "$KMOD_KERNEL" > /opt/prism-phone/kmod/kernel.txt   # 管家 init.d 开机加载前按它核对内核
-  for m in wlan pp_uts pp_mnt pp_binder; do
+  for m in wlan pp_uts pp_mnt pp_binder pp_evtime; do
     fetch "$KMOD_DIR/$m.ko" "$m.ko"
     fetch "$KMOD_DIR/$m.ko.sha256" "$m.ko.sha256"
     if [ "$(sha256sum "$DL/$m.ko" | cut -d' ' -f1)" != "$(cut -d' ' -f1 "$DL/$m.ko.sha256")" ]; then
