@@ -70,6 +70,7 @@ func main() {
 		runSensors()
 	}
 	listen := flag.String("listen", "127.0.0.1:8099", "监听地址（默认只监听本机，外部访问走 HTTPS 反向代理或 SSH 隧道）")
+	mcpListen := flag.String("mcp-listen", "127.0.0.1:8098", "只给 AI 用的口（只有 /mcp，没有管理页和 /api）：外网隧道接这里，服务器上谁连到隧道也进不了管理接口；空 = 不开")
 	tlsListen := flag.String("tls-listen", "", "额外的 HTTPS 监听地址（如 0.0.0.0:8443），空=不开。自签证书自动生成缓存在数据目录 tls/。浏览器用视频解码（WebCodecs）必须安全上下文=HTTPS（踩坑 #170）")
 	dataDir := flag.String("data", "/opt/prism-phone/data", "数据目录")
 	hostID := flag.String("host-id", hostname(), "机器标识")
@@ -307,7 +308,7 @@ func main() {
 			log.Printf("AI 控制入口已开：/mcp（AI 专用口令）")
 		}
 	}
-	apiServer.LoadAISettings() // 管理页「API」页换过钥匙 / 关过 AI 控制，以那里存的为准
+	apiServer.LoadAISettings()               // 管理页「API」页换过钥匙 / 关过 AI 控制，以那里存的为准
 	apiServer.SetBuildInfo(version, *listen) // 在线升级要用：当前版本号 + 本机监听地址
 	if net != nil && net.CanCheck() {
 		apiServer.SetNetworkCheck(net.Check)
@@ -338,6 +339,15 @@ func main() {
 			log.Fatal(err)
 		}
 	}()
+	if *mcpListen != "" {
+		ms := &http.Server{Addr: *mcpListen, Handler: apiServer.MCPHandler(), ReadHeaderTimeout: 10 * time.Second}
+		go func() {
+			log.Printf("AI 专用口监听 %s（只有 /mcp，外网隧道接这里）", *mcpListen)
+			if err := ms.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				log.Printf("AI 专用口 %s 开不了：%v（外网 AI 入口会不通）", *mcpListen, err)
+			}
+		}()
+	}
 	// 额外的 HTTPS 口（自签证书）：浏览器的视频解码 WebCodecs 只在「安全上下文」（HTTPS / localhost）才可用，
 	// 纯 http 的局域网 IP 不算安全上下文，画面只能退回每秒一张截图（踩坑 #170）。开了 HTTPS 就能播实时视频。
 	if *tlsListen != "" {

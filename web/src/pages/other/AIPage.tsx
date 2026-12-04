@@ -37,7 +37,7 @@ const TOOL_NAMES: Record<string, string> = {
   ui_elements: '读屏幕上的文字和按钮', tap: '点了一下', long_press: '长按', swipe: '滑动',
   type_text: '打字', press_key: '按键', list_apps: '看应用列表', launch_app: '打开应用', wait: '等待'
 }
-const KEY_NAMES: Record<string, string> = { back: '返回', home: '回桌面', recent: '最近任务', enter: '回车', delete: '删除', power: '电源' }
+const KEY_NAMES: Record<string, string> = { back: '返回', home: '回桌面', recents: '最近任务', volume_up: '音量+', volume_down: '音量-', enter: '回车', delete: '删除', power: '电源' }
 
 const mask = (t: string) => (t.length > 10 ? `${t.slice(0, 6)}${'•'.repeat(16)}${t.slice(-4)}` : '•'.repeat(12))
 
@@ -85,7 +85,7 @@ export function AIPage() {
   const setEnabled = (on: boolean) => {
     const go = () => {
       setBusy('enabled')
-      api.setAIEnabled(on).then(() => { setInfo({ ...info, enabled: on }); message.success(on ? 'AI 控制已打开' : 'AI 控制已关闭，所有 AI 都连不上了') })
+      api.setAIEnabled(on).then(() => { setInfo((p) => p && { ...p, enabled: on }); message.success(on ? 'AI 控制已打开' : 'AI 控制已关闭，所有 AI 都连不上了') })
         .catch((e: Error) => message.error(e.message)).finally(() => setBusy(''))
     }
     if (on) go()
@@ -94,7 +94,7 @@ export function AIPage() {
   const setTunnel = (on: boolean) => {
     const go = () => {
       setBusy('tunnel')
-      api.setAITunnel(on).then((tn) => { setInfo({ ...info, tunnel: { ...tn } }); message.success(on ? '外网入口已打开，正在检测…' : '外网入口已关闭'); if (on) setTimeout(() => void load(true), 3000) })
+      api.setAITunnel(on).then((tn) => { setInfo((p) => p && { ...p, tunnel: { ...tn } }); message.success(on ? '外网入口已打开，正在检测…' : '外网入口已关闭'); if (on) setTimeout(() => void load(true), 3000) })
         .catch((e: Error) => message.error(e.message)).finally(() => setBusy(''))
     }
     if (on) go()
@@ -104,7 +104,7 @@ export function AIPage() {
     title: token ? '换一把新钥匙？' : '生成钥匙？',
     content: token ? '旧钥匙马上失效。已经接好的 AI 要把新钥匙重新填一遍（第三步的内容会自动换成新的，重新复制即可）。' : '生成后照第三步填到 AI 里就能用。',
     okText: token ? '换新钥匙' : '生成', cancelText: '取消',
-    onOk: () => api.newAIToken().then((r) => { setInfo({ ...info, token: r.token }); setShowToken(true); message.success('新钥匙已生成') }).catch((e: Error) => { message.error(e.message) })
+    onOk: () => api.newAIToken().then((r) => { setInfo((p) => p && { ...p, token: r.token }); setShowToken(true); message.success('新钥匙已生成') }).catch((e: Error) => { message.error(e.message) })
   })
   const clearLog = () => modal.confirm({
     title: '清空 AI 操作记录？', content: '清空后无法恢复。', okText: '清空', okButtonProps: { danger: true }, cancelText: '取消',
