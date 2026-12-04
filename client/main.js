@@ -26,6 +26,7 @@ const REPO = 'zhangchedan000/cloudtest-phone'
 const REL_BASE = `https://github.com/${REPO}/releases/download/client-latest`
 const VER_URL = `${REL_BASE}/client.version`
 const SETUP_URL = `${REL_BASE}/yuncs-client-setup-1.0.0.exe`
+const SETUP_SHA_URL = `${REL_BASE}/yuncs-client-setup.exe.sha256` // CI 打包时算好一起发；下载完核对，对不上不装
 const RELEASE_PAGE = `https://github.com/${REPO}/releases/tag/client-latest`
 
 // 本机构建号（CI 打包时写进 buildinfo.json；开发态没有就是 dev，dev 不自动检查更新）。
@@ -175,7 +176,7 @@ function createWindow() {
   })
   if (b.maximized) win.maximize()
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (isCurrentServer(url)) return { action: 'allow' }
+    if (isCurrentServer(url) || url === 'about:blank') return { action: 'allow' }
     openOutside(url)
     return { action: 'deny' }
   })
@@ -204,6 +205,13 @@ function createWindow() {
           try { tray.displayBalloon({ title: '云测机还在后台运行', content: '点托盘图标可重新打开；要彻底退出，右键托盘→退出。' }) } catch { /* 忽略 */ }
         }
       }
+    }
+  })
+  // 板子连不上（关机 / 断网 / 地址变了）：别留一个白窗口，回到「服务器管理」页，用户能重连或换一台
+  win.webContents.on('did-fail-load', (_e, code, _desc, url, isMainFrame) => {
+    if (!isMainFrame || code === -3) return // -3 = 被新的加载打断，不算失败
+    if (/^https?:/i.test(String(url)) && win && !win.isDestroyed()) {
+      win.loadFile(path.join(__dirname, 'setup.html'), { query: { failed: String(url) } }).catch(() => {})
     }
   })
   showStartup(resume)
@@ -242,7 +250,7 @@ function openPhoneWindow(id, title) {
   })
   // 窗口里再开窗口（比如「截图」开原图）：本服务器的放行，其它交给系统浏览器
   w.webContents.setWindowOpenHandler(({ url }) => {
-    if (isCurrentServer(url)) return { action: 'allow' }
+    if (isCurrentServer(url) || url === 'about:blank') return { action: 'allow' }
     openOutside(url); return { action: 'deny' }
   })
   // 记住手机窗口大小/位置（所有手机窗口共用一套，下次打开照上次）
@@ -267,19 +275,22 @@ function showStartup(resume) {
   const c = loadConfig()
   const cur = c.servers.find((s) => s.id === c.current)
   if (cur) {
-    loadServer(cur)
-    // 更新前正在看的页面（同一块板子）：直接打开那一页
-    if (resume && resume.mainUrl && isCurrentServer(resume.mainUrl)) win.loadURL(resume.mainUrl)
+    currentServer = cur.url
+    // 更新前正在看的页面（同一块板子）：直接打开那一页；否则打开首页（不先开首页再跳，免得第一次加载被打断）
+    if (resume && resume.mainUrl && isCurrentServer(resume.mainUrl)) win.loadURL(resume.mainUrl).catch(() => {})
+    else loadServer(cur)
   } else openSetup()
 }
 
 function loadServer(sv) {
   currentServer = sv.url
-  win.loadURL(sv.url)
+  if (!win || win.isDestroyed()) return
+  win.loadURL(sv.url).catch(() => {}) // 失败由 did-fail-load 处理
 }
 
 function openSetup() {
-  win.loadFile(path.join(__dirname, 'setup.html'))
+  if (!win || win.isDestroyed()) { createWindow(); return }
+  win.loadFile(path.join(__dirname, 'setup.html')).catch(() => {})
 }
 
 // ---- 自动更新（仿管家在线升级：比对构建号 → 下载安装包 → 静默装 → 重启）----
@@ -375,6 +386,13 @@ function downloadViaNode(url, dest, onProgress, hops) {
   })
 }
 
+function sha256File(file) {
+  return new Promise((resolve, reject) => {
+    const h = crypto.createHash('sha256')
+    fs.createReadStream(file).on('data', (d) => h.update(d)).on('error', reject).on('end', () => resolve(h.digest('hex')))
+  })
+}
+
 // installUpdate 下载新安装包并静默安装（装完自动重开）。失败抛错；onProgress(0~1) 报下载进度。
 async function installUpdate(onProgress) {
   if (updating) throw new Error('更新正在进行中…')
@@ -388,11 +406,20 @@ async function installUpdate(onProgress) {
     })
     if (win && !win.isDestroyed()) win.setProgressBar(-1)
     if (!fs.existsSync(dest) || fs.statSync(dest).size < 1024 * 1024) throw new Error('下载的安装包不完整')
+    // 核对校验码（CI 打包时算好的）：防下坏、防半路被换；对不上一律不装
+    const want = String(await fetchText(SETUP_SHA_URL)).trim().toLowerCase().split(/\s+/)[0]
+    if (!/^[0-9a-f]{64}$/.test(want)) throw new Error('取不到安装包校验码，先不装（稍后再试）')
+    const got = await sha256File(dest)
+    if (got !== want) throw new Error('安装包校验码对不上（可能下坏了，或正赶上新版本在上传），稍后再试')
     // 静默安装（NSIS /S）；先启动安装器再退出本程序，免得文件被占用。
     // --updated：按原来的安装位置覆盖装；--force-run：装完自动把客户端打开（只有 /S 的话装完不会打开，用户反馈过）。
     saveResumeState() // 记下现场，新版本启动后照原样恢复
-    const child = spawn(dest, ['/S', '--updated', '--force-run'], { detached: true, stdio: 'ignore' })
-    child.unref()
+    // 等安装器真的跑起来再退出：被杀毒 / SmartScreen 拦下打不开时，报错留在原程序里，不能直接退掉
+    await new Promise((resolve, reject) => {
+      const child = spawn(dest, ['/S', '--updated', '--force-run'], { detached: true, stdio: 'ignore' })
+      child.once('error', (e) => { try { fs.unlinkSync(RESUME) } catch { /* ignore */ } reject(new Error(`安装程序打不开（可能被杀毒软件拦了）：${e.message}`)) })
+      child.once('spawn', () => { child.unref(); resolve() })
+    })
     setTimeout(() => reallyQuit(), 800)
   } catch (e) {
     updating = false
@@ -443,11 +470,21 @@ async function checkUpdate({ manual } = {}) {
 }
 
 // ---- 服务器管理的通道（setup.html 通过 preload 调）----
-ipcMain.handle('pp-get-servers', () => {
+// 只认客户端自带的 setup.html（本地 file:// 页面）。板子的网页也能拿到 window.pp：万一板子页面被人塞了脚本，
+// 不能让它偷偷加一台「服务器」（加了就信任那个域名的任何证书，可借此冒充 GitHub 换掉安装包）。
+function fromSetupPage(e) {
+  try {
+    const u = new URL((e.senderFrame && e.senderFrame.url) || '')
+    return u.protocol === 'file:' && decodeURIComponent(u.pathname).replace(/\\/g, '/').endsWith('/setup.html')
+  } catch { return false }
+}
+ipcMain.handle('pp-get-servers', (e) => {
+  if (!fromSetupPage(e)) return { servers: [], current: '' }
   const c = loadConfig()
   return { servers: c.servers, current: c.current }
 })
-ipcMain.handle('pp-add-server', (_e, { name, url }) => {
+ipcMain.handle('pp-add-server', (e, { name, url } = {}) => {
+  if (!fromSetupPage(e)) return { error: '只能在「服务器管理」页添加' }
   const u = normalizeServer(url)
   if (!u) return { error: '地址不对，填板子的 IP，例如 192.168.68.194' }
   const c = loadConfig()
@@ -457,14 +494,16 @@ ipcMain.handle('pp-add-server', (_e, { name, url }) => {
   saveConfig(c)
   return { servers: c.servers, current: c.current }
 })
-ipcMain.handle('pp-delete-server', (_e, id) => {
+ipcMain.handle('pp-delete-server', (e, id) => {
+  if (!fromSetupPage(e)) return { error: '只能在「服务器管理」页删除' }
   const c = loadConfig()
   c.servers = c.servers.filter((s) => s.id !== id)
   if (c.current === id) c.current = ''
   saveConfig(c)
   return { servers: c.servers, current: c.current }
 })
-ipcMain.on('pp-connect', (_e, id) => {
+ipcMain.on('pp-connect', (e, id) => {
+  if (!fromSetupPage(e)) return
   const c = loadConfig()
   const sv = c.servers.find((s) => s.id === id)
   if (!sv) return
@@ -532,6 +571,25 @@ function openOutside(url) {
 }
 
 applySecurity(loadConfig().servers)
+
+// 所有窗口（含页面里 window.open 出来的）：只能在「已添加的板子 / 客户端自带页 / 空白页、blob」之间跳，
+// 其它地址交给系统浏览器；子窗口再开窗口同样处理。
+app.on('web-contents-created', (_ev, wc) => {
+  const okNav = (url) => {
+    try {
+      const u = new URL(url)
+      if (u.protocol === 'file:' || u.protocol === 'blob:' || url === 'about:blank') return true
+      return (u.protocol === 'https:' || u.protocol === 'http:') && isServerHost(u.hostname)
+    } catch { return false }
+  }
+  wc.on('will-navigate', (e, url) => { if (!okNav(url)) { e.preventDefault(); openOutside(url) } })
+  wc.on('did-create-window', (child) => {
+    child.webContents.setWindowOpenHandler(({ url }) => {
+      if (isCurrentServer(url) || url === 'about:blank') return { action: 'allow' }
+      openOutside(url); return { action: 'deny' }
+    })
+  })
+})
 
 app.on('before-quit', () => { quitting = true })
 

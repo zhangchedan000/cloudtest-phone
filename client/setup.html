@@ -99,6 +99,11 @@
     document.getElementById('add').addEventListener('click', add)
     addrEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') add() })
     refresh()
+    // 从板子页面掉回来的（板子连不上）：提示一下
+    try {
+      const f = new URLSearchParams(location.search).get('failed')
+      if (f) { let h = f; try { h = new URL(f).host } catch {} errEl.textContent = '连不上 ' + h + '（板子关机 / 断网 / 地址变了？）点「连接」重试，或换一台' }
+    } catch {}
   </script>
 </body>
 </html>

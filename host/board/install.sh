@@ -23,6 +23,14 @@ case "${1:-}" in
   "") ;;
   *) REF=$1 ;;
 esac
+# 分支名（如 main）先解析成具体提交号，所有文件都从同一个提交取：免得安装途中正好有新提交（或 raw CDN 缓存不齐）
+# 混装新旧文件。解析不到（GitHub API 不通 / 限流）就照旧用分支名。
+[ -n "${PP_INSTALL_REF:-}" ] && REF=$PP_INSTALL_REF   # 自我重跑时沿用第一遍解析好的提交号
+case "$REF" in
+  [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*) ;;
+  *) sha=$(curl -fsS -m 15 -H 'Accept: application/vnd.github.sha' "https://api.github.com/repos/$REPO/commits/$REF" 2>/dev/null)
+     case "$sha" in [0-9a-f]*) [ ${#sha} -eq 40 ] && REF=$sha ;; esac ;;
+esac
 RAW="https://raw.githubusercontent.com/$REPO/$REF"
 LOG=/mmc/pp-install.log
 DL=/mmc/pp-install-dl
@@ -35,7 +43,7 @@ command -v rc-service >/dev/null || { echo "不是 OpenRC 系统（这个脚本�
 if [ -z "${PP_INSTALL_TEED:-}" ]; then
   # 管道的退出码是 tee 的：子进程的退出码写临时文件带出来（bootstrap.sh 靠它判断装没装好）
   rcf=$(mktemp)
-  { PP_INSTALL_TEED=1 sh "$0" "$@" 2>&1; echo $? >"$rcf"; } | tee -a "$LOG"
+  { PP_INSTALL_TEED=1 PP_INSTALL_REF=$REF sh "$0" "$@" 2>&1; echo $? >"$rcf"; } | tee -a "$LOG"
   rc=$(cat "$rcf" 2>/dev/null); rm -f "$rcf"
   exit "${rc:-1}"
 fi
@@ -89,7 +97,8 @@ check() {
   [ "$free" -gt 500 ] && say "✓ 根分区剩 ${free}M" || { say "✗ 根分区只剩 ${free}M（<500M，踩坑 #119）"; bad=1; }
   swap_mb=$(awk '/^SwapTotal:/{print int($2/1024)}' /proc/meminfo 2>/dev/null)
   [ "${swap_mb:-0}" -ge 39936 ] && say "✓ 待机用 swap ${swap_mb}M（≈40G）" || say "· 待机用 swap 只有 ${swap_mb:-0}M（待机容量小；都关机后重装/重启会补到 40G，踩坑 #177）"
-  say "温度 $(( $(cat /sys/class/thermal/thermal_zone0/temp) / 1000 ))℃；管家版本 $($AGENT -version 2>/dev/null || echo ?)；运行中手机 $(docker ps -q 2>/dev/null | wc -l) 台"
+  tz=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null); case "$tz" in ''|*[!0-9]*) tz=0 ;; esac
+  say "温度 $(( tz / 1000 ))℃；管家版本 $($AGENT -version 2>/dev/null || echo ?)；运行中手机 $(docker ps -q 2>/dev/null | wc -l) 台"
   return $bad
 }
 
@@ -263,7 +272,10 @@ if [ "$CHECK_ONLY" = 0 ] && [ -d /mmc ] && [ -e /dev/nvme0n1p1 ]; then
     sed -i -E 's/^([[:space:]]*)SWAPSIZE=[0-9]+/\1SWAPSIZE=40960/' /etc/init.d/swap && say "厂商 swap 脚本 SWAPSIZE 改成 40960（40G）"
   fi
   # ② 现在的 swap 不足 40G 就补（留 1G 判断余量）；有手机在跑就不动文件
-  cur_mb=$(( $(awk 'NR>1 && $1=="'"$SWAPFILE"'"{print $3}' /proc/swaps 2>/dev/null || echo 0) / 1024 ))
+  # awk 没匹配到时输出空（且退出码 0，|| 兜不住）→ 先取值再兜成 0，否则 $(( / 1024 )) 语法错、脚本中途退出
+  cur_kb=$(awk 'NR>1 && $1=="'"$SWAPFILE"'"{print $3}' /proc/swaps 2>/dev/null)
+  case "$cur_kb" in ''|*[!0-9]*) cur_kb=0 ;; esac
+  cur_mb=$(( cur_kb / 1024 ))
   if [ "$cur_mb" -lt $((SWAP_MB - 1024)) ]; then
     if [ "$(docker ps -q 2>/dev/null | wc -l)" != 0 ]; then
       say "· swap 现 ${cur_mb}M 不足 40G，但有手机在跑，先不重建（都关了重启板子，厂商脚本会按 40G 建）"
@@ -273,7 +285,9 @@ if [ "$CHECK_ONLY" = 0 ] && [ -d /mmc ] && [ -e /dev/nvme0n1p1 ]; then
       free_mb=$(df -m /mmc/data 2>/dev/null | tail -n1 | awk '{print $4}')
       if [ $(( ${free_mb:-0} + curfile_mb )) -gt $((SWAP_MB + 2048)) ]; then
         say "把待机用的 swap 补到 40G（现 ${cur_mb}M）"
-        [ -f "$SWAPFILE" ] && swapoff "$SWAPFILE" 2>/dev/null
+        if [ -f "$SWAPFILE" ] && grep -q "^$SWAPFILE " /proc/swaps 2>/dev/null && ! swapoff "$SWAPFILE" 2>/dev/null; then
+          say "· swapoff 失败（内存不够换回？），这次不重建 swap"
+        else
         rm -f "$SWAPFILE"
         # fallocate 瞬间建（不写 40G 零）；个别内核 swapon 嫌它有洞，不认就退回 dd 实写
         made=0
@@ -285,6 +299,7 @@ if [ "$CHECK_ONLY" = 0 ] && [ -d /mmc ] && [ -e /dev/nvme0n1p1 ]; then
           chmod 600 "$SWAPFILE"; mkswap "$SWAPFILE" >/dev/null 2>&1 && swapon "$SWAPFILE" 2>/dev/null && made=1
         fi
         [ "$made" = 1 ] && say "40G swap 已就位" || say "· swap 没能建起来（看 /mmc 空间），待机容量会小"
+        fi
       else
         say "· /mmc/data 空间不够建 40G swap（剩 ${free_mb}M），待机容量会小"
       fi
