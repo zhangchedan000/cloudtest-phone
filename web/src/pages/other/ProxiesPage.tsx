@@ -1,4 +1,4 @@
-import { CloudDownloadOutlined, DownOutlined, ReloadOutlined, SearchOutlined, PlusOutlined, UpOutlined } from '@ant-design/icons'
+import { CloudDownloadOutlined, DeleteOutlined, DownOutlined, ReloadOutlined, SearchOutlined, PlusOutlined, UpOutlined } from '@ant-design/icons'
 import { App, Button, Form, Input, Modal, Select, Space, Tag, Tooltip } from 'antd'
 import { useMemo, useState } from 'react'
 
@@ -79,6 +79,19 @@ export function ProxiesPage() {
     } catch (error) { message.error((error as Error).message) } finally { setRefreshing(undefined) }
   }
 
+  // 批量删：有手机在用（当前代理）的跳过，提示先换代理
+  const delSelected = () => {
+    const inUse = selected.filter((id) => boundPhones(id).length > 0)
+    const ids = selected.filter((id) => !inUse.includes(id))
+    if (!ids.length) { message.warning('选中的代理都有手机在用，先给那些手机换代理'); return }
+    Modal.confirm({
+      title: `删除选中的 ${ids.length} 条代理？`,
+      content: inUse.length ? `另有 ${inUse.length} 条有手机在用，不删（先给那些手机换代理）。` : '删了不能恢复；订阅里的节点下次自动更新时还会加回来。',
+      okText: '删除', okButtonProps: { danger: true },
+      onOk: async () => { await ws.removeProxies(ids, sid); setSelected([]); message.success(`删好了`) },
+    })
+  }
+
   const del = (p: Proxy) => {
     if (boundPhones(p.id).length > 0) { message.warning('还有设备在用这条代理，先给那些设备换代理'); return }
     Modal.confirm({ title: `删除代理「${p.name}」？`, okButtonProps: { danger: true }, onOk: () => ws.removeProxy(p.id, sid) })
@@ -120,6 +133,8 @@ export function ProxiesPage() {
           <Button icon={<CloudDownloadOutlined />} onClick={() => setImporting(true)}>批量导入</Button>
           <Button icon={<ReloadOutlined />} loading={!!progress} onClick={() => void check(proxies.map((p) => p.id))}>{progress ? `检测中 ${progress.done}/${progress.total}` : '全部检测'}</Button>
           <Button disabled={!selected.length || !!progress} onClick={() => void check(selected)}>检测所选{selected.length ? `（${selected.length}）` : ''}</Button>
+          <Button danger icon={<DeleteOutlined />} disabled={!selected.length || !!progress} onClick={delSelected}>删除所选{selected.length ? `（${selected.length}）` : ''}</Button>
+          {bad > 0 && <Button type="link" onClick={() => { setSelected(proxies.filter((p) => p.check && !p.check.ok).map((p) => p.id)); setExpanded(true) }}>勾选全部失效（{bad}）</Button>}
         </Space>
         <Space wrap>
           <ServerSelect value={sid} onChange={setSid} />

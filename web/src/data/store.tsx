@@ -47,6 +47,8 @@ interface Workspace {
   /** 检测代理：同时最多 6 个，每测完一个马上更新那一行；onProgress(已完成, 总数) */
   checkProxies: (ids: string[], serverId?: string, onProgress?: (done: number, total: number) => void) => Promise<void>
   removeProxy: (id: string, serverId?: string) => Promise<void>
+  /** 批量删代理（一条条删；有手机在用的删不掉，会报出来）。 */
+  removeProxies: (ids: string[], serverId?: string) => Promise<void>
   saveGroup: (group: Omit<Group, 'id'> & { id?: string }) => Promise<void>
   removeGroup: (id: string, serverId?: string) => Promise<void>
   importProxies: (req: { url?: string; text?: string; note?: string }, serverId?: string) => Promise<ImportResult>
@@ -286,6 +288,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       removeProxy: async (id, sid) => {
         if (!live) { setProxies((list) => list.filter((p) => p.id !== id)); return }
         await each([id], '删除代理', () => api.deleteProxy(id, sid))
+      },
+      removeProxies: async (ids, sid) => {
+        if (!live) { setProxies((list) => list.filter((p) => !ids.includes(p.id))); return }
+        await each(ids, '删除代理', (id) => api.deleteProxy(id, sid).catch((e: Error) => { throw new Error(`${proxies.find((p) => p.id === id)?.name ?? id}：${e.message}`) }), true)
       },
       importProxies: async (req, sid) => {
         if (!live) throw new Error('预览模式：接上管家程序后才能导入')
