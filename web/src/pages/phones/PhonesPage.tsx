@@ -1,4 +1,4 @@
-import { AppstoreAddOutlined, AppstoreOutlined, CaretRightOutlined, DeleteOutlined, DownOutlined, EditOutlined, LockOutlined, PauseOutlined, PlusOutlined, PoweroffOutlined, ReloadOutlined, SearchOutlined, TeamOutlined, UnlockOutlined, UnorderedListOutlined, UploadOutlined } from '@ant-design/icons'
+import { AppstoreAddOutlined, AppstoreOutlined, CaretRightOutlined, DeleteOutlined, DownOutlined, EditOutlined, LockOutlined, PauseOutlined, PlusOutlined, PoweroffOutlined, ReloadOutlined, SearchOutlined, SwapOutlined, TeamOutlined, UnlockOutlined, UnorderedListOutlined, UploadOutlined } from '@ant-design/icons'
 import { Alert, App, Button, Card, Checkbox, Dropdown, Empty, Input, Modal, Segmented, Select, Slider, Space, Table, Tag, Tooltip } from 'antd'
 import { useMemo, useRef, useState } from 'react'
 import { batchUpload, type BatchResult } from '@/data/api'
@@ -68,6 +68,9 @@ export function PhonesPage() {
   const fileInput = useRef<HTMLInputElement>(null)
   const [batchBusy, setBatchBusy] = useState('')
   const [batchDone, setBatchDone] = useState<{ title: string; results: BatchResult[] }>()
+  // 批量换代理 / 移分组：菜单里只放一项，点了弹小窗选（代理多了菜单会很长，把「删除」挤到看不见）
+  const [pick, setPick] = useState<'proxy' | 'group'>()
+  const [pickValue, setPickValue] = useState<string>()
 
   // 「只显示运行中」开关（设置页里开）
   const [onlyRunning] = usePersisted('pp.onlyRunning', false)
@@ -120,10 +123,9 @@ export function PhonesPage() {
     { key: 'apk', label: '安装 APK（选中的每台，只上传一次）', icon: <AppstoreAddOutlined />, onClick: () => apkInput.current?.click() },
     { key: 'files', label: '上传文件（图片视频进相册，其他进下载目录）', icon: <UploadOutlined />, onClick: () => fileInput.current?.click() },
     { type: 'divider' as const },
+    { key: 'proxy', label: '换代理…', icon: <SwapOutlined />, disabled: selSid === undefined, onClick: () => { setPickValue(undefined); setPick('proxy') } },
+    { key: 'group', label: '移到分组…', icon: <TeamOutlined />, disabled: selSid === undefined, onClick: () => { setPickValue(undefined); setPick('group') } },
     ...(selSid === undefined && selected.length ? [{ key: 'mixed', label: '选中的手机在不同服务器上：换分组、换代理要分开选', disabled: true }] : []),
-    ...ws.groups.filter(sameSel).map((g) => ({ key: `group-${g.id}`, label: `移到分组：${g.name}`, onClick: () => ws.assign(selected, { groupId: g.id }) })),
-    { type: 'divider' as const },
-    ...ws.proxies.filter(sameSel).map((p) => ({ key: `proxy-${p.id}`, label: `换代理：${p.name}`, onClick: () => ws.assign(selected, { proxyId: p.id }) })),
     { type: 'divider' as const },
     { key: 'delete', label: '删除', danger: true, icon: <DeleteOutlined />, onClick: () => Modal.confirm({ title: `删除 ${selected.length} 台云手机？`, content: '数据（账号登录状态、App、相册）会一起删除；服务器上会先挪到回收站，误删还能找回。', okButtonProps: { danger: true }, onOk: () => { ws.removePhones(selected); setSelected([]) } }) }
   ]
@@ -314,6 +316,31 @@ export function PhonesPage() {
         </div>
       </div>
 
+      <Modal
+        open={!!pick}
+        width={380}
+        destroyOnHidden
+        title={`${pick === 'proxy' ? '换代理' : '移到分组'}（选中的 ${selected.length} 台）`}
+        okText="确定"
+        okButtonProps={{ disabled: !pickValue }}
+        onCancel={() => setPick(undefined)}
+        onOk={() => {
+          if (pickValue) ws.assign(selected, pick === 'proxy' ? { proxyId: pickValue } : { groupId: pickValue })
+          setPick(undefined)
+        }}
+      >
+        <Select
+          style={{ width: '100%' }}
+          showSearch
+          autoFocus
+          optionFilterProp="label"
+          placeholder={pick === 'proxy' ? '选一条代理（可以打字搜）' : '选一个分组（可以打字搜）'}
+          value={pickValue}
+          onChange={setPickValue}
+          options={(pick === 'proxy' ? ws.proxies : ws.groups).filter(sameSel).map((x) => ({ value: x.id, label: x.name }))}
+        />
+        {pick === 'proxy' && <p className="pp-muted pp-small" style={{ marginTop: 10 }}>换了之后，开着的手机时区会马上跟着换。</p>}
+      </Modal>
       <Modal open={!!batchDone} title={batchDone?.title} footer={null} onCancel={() => setBatchDone(undefined)}>
         <Table size="small" pagination={false} rowKey="id" dataSource={batchDone?.results ?? []} columns={[
           { title: '手机', render: (_, r: BatchResult) => ws.phones.find((p) => p.id === r.id)?.name ?? r.id },
