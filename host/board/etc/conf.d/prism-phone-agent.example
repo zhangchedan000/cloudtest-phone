@@ -1,6 +1,9 @@
 # 复制到板子 /etc/conf.d/prism-phone-agent，然后 chmod 600。OpenRC 启动 prism-phone-agent 时自动读。
 # 访问令牌：网页登录用，监听 0.0.0.0 必须设、至少 16 位（生成：head -c 18 /dev/urandom | base64）
 PP_TOKEN="改成你自己的令牌"
+# AI 控制专用口令（可选，至少 16 位，和上面不能一样）：给 AI 工具用，只能走 /mcp（看屏幕、点击、打字、开关机、开 App），
+# 删不了手机、改不了代理、不能升级。生成：head -c 18 /dev/urandom | base64
+#PP_AI_TOKEN=""
 # 虚拟 WiFi：不带 -no-wifi；Q1 这版内核 install.sh 会装 mac80211_hwsim 驱动（踩坑 #129），没驱动的板子管家自动退回有线网。
 # 宿主机守护（host-guard）要开着：手机开机会改宿主机 pid_max / vm.* 等全局设置（踩坑 #58、#126）。
 # -max-running 0：不限同时运行台数（2026-11-27 用户要求）；唯一的上限是内存——开机前 checkMemoryBudget 硬拦

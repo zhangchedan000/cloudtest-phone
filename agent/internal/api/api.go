@@ -49,6 +49,10 @@ type Server struct {
 	plainListen string
 	upgradeMu   sync.Mutex // 一次只允许一个升级在跑
 	upgrading   bool
+
+	// AI 控制（mcp.go）：AI 专用口令（只能用 /mcp）和运行时状态
+	aiToken string
+	mcp     mcpState
 }
 
 // SetBuildInfo 接上当前版本号和监听地址（main 启动时调；在线升级要用）。
@@ -169,6 +173,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/groups", s.createGroup)
 	mux.HandleFunc("PUT /api/groups/{id}", s.updateGroup)
 	mux.HandleFunc("DELETE /api/groups/{id}", s.deleteGroup)
+	mux.HandleFunc("GET /api/phones/{id}/ui", s.uiElements)
+	// AI 控制入口（MCP），自己校验口令（不走 /api 的登录），见 mcp.go
+	mux.HandleFunc("/mcp", s.mcpHandler)
+	mux.HandleFunc("/mcp/{token}", s.mcpHandler)
 	if s.web != nil {
 		mux.Handle("/", newStaticHandler(s.web)) // gzip + 缓存（static.go）
 	}
@@ -593,6 +601,16 @@ func (s *Server) input(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// uiElements 读当前屏幕上的控件（按钮、文字、输入框……和位置，手机像素坐标）。
+func (s *Server) uiElements(w http.ResponseWriter, r *http.Request) {
+	scr, err := s.svc.UIElements(r.Context(), r.PathValue("id"))
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, scr)
 }
 
 // switchProxy 切换这台手机当前用的代理：POST {"proxyId": "..."}（一台手机可以挂多个代理）。

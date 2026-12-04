@@ -12,6 +12,8 @@ supervise_daemon_args="--stdout /var/log/pp-agent.log --stderr /var/log/pp-agent
 respawn_delay=5
 respawn_max=0
 export PP_TOKEN
+# AI 控制专用口令（只能用 /mcp，见 agent/internal/api/mcp.go）；没设就只能用管理口令
+export PP_AI_TOKEN
 
 depend() {
   need docker
