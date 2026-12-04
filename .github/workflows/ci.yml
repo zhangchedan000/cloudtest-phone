@@ -49,7 +49,7 @@ jobs:
         run: |
           for f in host/*.sh host/test/*.sh; do bash -n "$f"; done
           # 板子是 Alpine，开机脚本用 sh（busybox ash）跑
-          for f in host/board/etc/local.d/*.start host/board/usr/local/bin/*.sh; do sh -n "$f"; done
+          for f in host/board/*.sh host/board/etc/local.d/*.start host/board/usr/local/bin/*.sh; do sh -n "$f"; done
       # 账号的附件存储满了时上传会失败，不影响测试结果
       - uses: actions/upload-artifact@v7
         continue-on-error: true
