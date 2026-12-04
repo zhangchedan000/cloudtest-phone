@@ -104,6 +104,12 @@ func main() {
 	verifyUpdate := flag.String("verify-update", "", "只验升级包签名不启动：-verify-update <升级包.gz> -verify-sig <签名文件>（板子 install.sh 用正在跑的旧管家验新包）")
 	verifySig := flag.String("verify-sig", "", "配合 -verify-update：签名文件")
 	flag.Parse()
+	// 管家用自己专用的 adb 后台程序（端口 5038，钥匙 $HOME/.android/adbkey）。默认 5037 是板子上大家共用的：
+	// 谁先用别的钥匙把它启动了（比如测试脚本 multi.sh 用 /mmc/pp-build/adbhome），管家授权进手机的钥匙就对不上，
+	// 生活痕迹一直「adb 连不上/没授权」跳过（踩坑 #213）。
+	if os.Getenv("ANDROID_ADB_SERVER_PORT") == "" {
+		_ = os.Setenv("ANDROID_ADB_SERVER_PORT", "5038")
+	}
 	if *showVersion {
 		fmt.Println(version)
 		return
