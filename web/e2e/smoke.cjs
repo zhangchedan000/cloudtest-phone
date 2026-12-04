@@ -9,7 +9,7 @@ const out = process.argv[2] || 'e2e/shots'
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
   page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`) })
   const base = process.env.BASE || 'http://localhost:4173/'
-  await page.goto(base + '#phones'); await page.waitForSelector('.pp-card')
+  await page.goto(base + '#phones'); await page.waitForSelector('.pp-card', { timeout: 60000 })
   await page.screenshot({ path: `${out}/1-phones.png` })
   const cards = await page.locator('.pp-card').count()
   await page.locator('.pp-card').first().getByText('编辑').click()
@@ -24,10 +24,14 @@ const out = process.argv[2] || 'e2e/shots'
   await page.getByText('列表', { exact: true }).click(); await page.waitForSelector('.ant-table-row')
   await page.screenshot({ path: `${out}/4-list.png` })
   for (const [hash, sel, n] of [['proxies', '.ant-table-row', 5], ['models', '.ant-table-row', 6], ['hosts', '.ant-card', 7]]) {
-    await page.goto(base + '#' + hash); await page.reload(); await page.waitForSelector(sel)
+    await page.goto(base + '#' + hash); await page.reload()
+    if (hash === 'proxies') { await page.getByText(/展开全部代理/).click() } // 代理列表默认收起
+    await page.waitForSelector(sel)
     await page.screenshot({ path: `${out}/${n}-${hash}.png` })
   }
-  await page.setViewportSize({ width: 390, height: 844 }); await page.goto(base + '#phones'); await page.reload(); await page.waitForSelector('.pp-card')
+  await page.setViewportSize({ width: 390, height: 844 }); await page.goto(base + '#phones'); await page.reload()
+  await page.getByText('画面', { exact: true }).click() // 前面切过「列表」，页面会记住，切回画面
+  await page.waitForSelector('.pp-card')
   await page.screenshot({ path: `${out}/8-mobile.png` })
   console.log(JSON.stringify({ cards, fieldRows: rows, errors }, null, 1))
   await browser.close()
