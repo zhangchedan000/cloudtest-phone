@@ -23,6 +23,8 @@ DNS_PORT=${PP_DNS_PORT:-1053}
 MARK=0x1b5          # 只用于被透明代理的容器流量
 TABLE=233           # 策略路由表号（不和系统已有的冲突）
 MIHOMO_VERSION=${PP_MIHOMO_VERSION:-v1.19.34}
+# 解压后程序的 sha256（和 host/board/bootstrap.sh 的 MIHOMO_SHA 一致）；换版本时用 PP_MIHOMO_SHA 给新值
+MIHOMO_SHA=${PP_MIHOMO_SHA:-022da41e03ce70641a2f50c485b4f69ade8f1c7aeeece2cf1ec45c614a029441}
 DATA=${PP_DATA:-/opt/prism-phone/data}
 CONF="$DATA/mihomo/config.yaml"
 
@@ -53,8 +55,11 @@ install_mihomo() {
     url="https://github.com/MetaCubeX/mihomo/releases/download/$MIHOMO_VERSION/mihomo-linux-arm64-$MIHOMO_VERSION.gz"
     log "下载 $url"
     curl -fsSL --retry 3 -o "$tmp/mihomo.gz" "$url"
-    log "sha256：$(sha256sum "$tmp/mihomo.gz" | cut -d' ' -f1)（第一次装时记进 docs/踩坑记录.md，以后核对）"
     gunzip "$tmp/mihomo.gz"
+    if [ "$(sha256sum "$tmp/mihomo" | cut -d' ' -f1)" != "$MIHOMO_SHA" ]; then
+      rm -rf "$tmp"
+      die "mihomo 校验不对（sha256 和 MIHOMO_SHA 不一致），没装；换了版本请同时设 PP_MIHOMO_SHA"
+    fi
     install -m 0755 "$tmp/mihomo" /usr/local/bin/mihomo
     rm -rf "$tmp"
   fi
@@ -100,7 +105,7 @@ apply_rules() {
   for m in nft_tproxy nft_socket nft_nat nft_chain_nat; do
     modprobe "$m" || die "内核没有 $m 模块，透明代理用不了"
   done
-  printf '%s\n' nft_tproxy nft_socket nft_nat nft_chain_nat > /etc/modules-load.d/prism-phone.conf
+  printf '%s\n' nft_tproxy nft_socket nft_nat nft_chain_nat > /etc/modules-load.d/prism-network.conf  # 单独一个文件：原来覆盖 prism-phone.conf，把 binder_linux / pp_uts 冲掉了
   local rules
   rules=$(cat <<EOF
 table ip prism_phone {
