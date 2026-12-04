@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // markerRunner 假装手机：pm install 成功，记录文件存在内存里（echo >> 追加，cat 读出）。
@@ -141,5 +142,70 @@ func TestPreinstallSplit(t *testing.T) {
 	inst, probs = svc.preinstall(ctx, "a")
 	if len(inst) != 0 || len(probs) != 1 || r.marker != "" {
 		t.Fatalf("分包提交失败应报问题且不记录：%v %v %q", inst, probs, r.marker)
+	}
+}
+
+// 谷歌版 Play 保护会把预装的 OAID 组件拦下弹窗、pm install 卡死（踩坑 #212）：装之前关掉 ADB 安装验证、装完改回原样。
+func TestPreinstallTurnsOffADBVerifier(t *testing.T) {
+	svc, _, _ := newTestService(t, true, "software")
+	ctx := context.Background()
+	r := &markerRunner{}
+	svc.run = r
+	dir := svc.preinstallDir()
+	_ = os.MkdirAll(dir, 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "a.apk"), []byte("a"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "b.apk"), []byte("b"), 0o644)
+	svc.preinstall(ctx, "a")
+	off, del, firstPM, lastPM := -1, -1, -1, -1
+	for i, c := range r.calls {
+		switch {
+		case strings.HasSuffix(c, "settings put global verifier_verify_adb_installs 0"):
+			off = i
+		case strings.HasSuffix(c, "settings delete global verifier_verify_adb_installs"):
+			del = i
+		case strings.Contains(c, " pm install "):
+			if firstPM < 0 {
+				firstPM = i
+			}
+			lastPM = i
+		}
+	}
+	if off < 0 || del < 0 || firstPM < 0 || off > firstPM || del < lastPM {
+		t.Fatalf("要先关验证再装、装完改回（原来没设过就删掉）：off=%d del=%d pm=%d..%d\n%s", off, del, firstPM, lastPM, strings.Join(r.calls, "\n"))
+	}
+	// 都装过了：不碰这个设置
+	n := len(r.calls)
+	svc.preinstall(ctx, "a")
+	for _, c := range r.calls[n:] {
+		if strings.Contains(c, "verifier_verify_adb_installs") {
+			t.Fatalf("没东西要装时不该改设置：%s", c)
+		}
+	}
+}
+
+// hangRunner pm install 一直不返回（像被弹窗卡住），直到超时。
+type hangRunner struct{ markerRunner }
+
+func (r *hangRunner) Run(ctx context.Context, name string, args ...string) (string, error) {
+	if len(args) >= 4 && args[2] == "pm" && args[3] == "install" {
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	return r.markerRunner.Run(ctx, name, args...)
+}
+
+func TestPreinstallTimeoutDoesNotBlock(t *testing.T) {
+	old := preinstallTimeout
+	preinstallTimeout = 200 * time.Millisecond
+	defer func() { preinstallTimeout = old }()
+	svc, _, _ := newTestService(t, true, "software")
+	svc.run = &hangRunner{}
+	dir := svc.preinstallDir()
+	_ = os.MkdirAll(dir, 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "a.apk"), []byte("a"), 0o644)
+	start := time.Now()
+	_, probs := svc.preinstall(context.Background(), "a")
+	if len(probs) != 1 || time.Since(start) > 5*time.Second {
+		t.Fatalf("卡住的安装应超时算失败、不拖住开机：%v（%s）", probs, time.Since(start))
 	}
 }
