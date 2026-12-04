@@ -70,7 +70,8 @@ func (s *Service) seedContactsCalls(ctx context.Context, id string, p store.Phon
 		_, _ = s.run.Run(ctx, "docker", "exec", name, "setprop", "persist.sys.usb.config", "adb")
 	}
 	defer func() {
-		if !wasOn {
+		// 按用户「现在」的开关恢复：灌数据这几分钟里用户可能在管理页把 USB 调试打开了，别给关回去
+		if !wasOn && !s.adbOnNow(id) {
 			_, _ = s.run.Run(context.Background(), "docker", "exec", name, "settings", "put", "global", "adb_enabled", "0")
 			_, _ = s.run.Run(context.Background(), "docker", "exec", name, "setprop", "persist.sys.usb.config", "none")
 		}
@@ -78,27 +79,47 @@ func (s *Service) seedContactsCalls(ctx context.Context, id string, p store.Phon
 	// 3) 等 adbd 起来、授权生效，连上（开机刚完成时 adbd 可能还没起、key 还没加载，要重试）
 	target := p.IP + ":5555"
 	defer func() { _, _ = s.run.Run(context.Background(), "adb", "disconnect", target) }()
-	ready := false
+	// 4) 灌通讯录 + 通话（幂等：脚本开头先按本机号码删旧的再插）。中途 adb 断了（有人开关 USB 调试会让
+	// adbd 重启，adb shell 返回 255）就重连再灌一遍，最多 3 次（踩坑 #214）。
+	script := lifeInjectScript(lifeSeed(id, p))
+	for try := 1; ; try++ {
+		if !s.lifeADBReady(ctx, target) {
+			log.Printf("手机 %s：生活痕迹——adb 一直连不上/没授权，跳过", id)
+			return
+		}
+		out, err := s.run.Run(ctx, "adb", "-s", target, "shell", script)
+		if err == nil && strings.Contains(out, "pp_life_ok") {
+			break
+		}
+		if try >= 3 || ctx.Err() != nil {
+			log.Printf("手机 %s：生活痕迹——灌数据失败：%v %s", id, err, out)
+			return
+		}
+		time.Sleep(lifeRetryWait)
+	}
+	_, _ = s.run.Run(ctx, "docker", "exec", name, "sh", "-c", "touch "+lifeMarker)
+}
+
+var lifeRetryWait = 3 * time.Second
+
+// lifeADBReady 断开重连，直到 adb shell 能跑命令（最多试 10 次）。
+func (s *Service) lifeADBReady(ctx context.Context, target string) bool {
 	for i := 0; i < 10 && ctx.Err() == nil; i++ {
 		_, _ = s.run.Run(ctx, "adb", "disconnect", target)
 		_, _ = s.run.Run(ctx, "adb", "connect", target)
 		if out, err := s.run.Run(ctx, "adb", "-s", target, "shell", "echo pp_ready"); err == nil && strings.Contains(out, "pp_ready") {
-			ready = true
-			break
+			return true
 		}
-		time.Sleep(3 * time.Second)
+		time.Sleep(lifeRetryWait)
 	}
-	if !ready {
-		log.Printf("手机 %s：生活痕迹——adb 一直连不上/没授权，跳过", id)
-		return
-	}
-	// 4) 灌通讯录 + 通话（幂等：脚本开头先按本机号码删旧的再插）
-	script := lifeInjectScript(lifeSeed(id, p))
-	if out, err := s.run.Run(ctx, "adb", "-s", target, "shell", script); err != nil || !strings.Contains(out, "pp_life_ok") {
-		log.Printf("手机 %s：生活痕迹——灌数据失败：%v %s", id, err, out)
-		return
-	}
-	_, _ = s.run.Run(ctx, "docker", "exec", name, "sh", "-c", "touch "+lifeMarker)
+	return false
+}
+
+// adbOnNow 用户现在给这台设的 USB 调试开关（读不到按关）。
+func (s *Service) adbOnNow(id string) bool {
+	st := s.store.Snapshot()
+	p, err := st.Phone(id)
+	return err == nil && p.Adb
 }
 
 // waitTelephonyReady 等 telephony 注册好（SIM 加载 + 入网），modem 的 +CMT 才会被框架收下写进短信库。
@@ -233,8 +254,8 @@ func lifeSeed(id string, p store.Phone) ([]lifeContact, []string) {
 		} else {
 			num = cnMobile(r)
 		}
-		typ := 1 + r.Intn(3)   // 1 来电 2 去电 3 未接
-		dur := 0               // 未接时长 0
+		typ := 1 + r.Intn(3) // 1 来电 2 去电 3 未接
+		dur := 0             // 未接时长 0
 		if typ != 3 {
 			dur = 5 + r.Intn(600)
 		}
