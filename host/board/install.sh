@@ -118,6 +118,11 @@ fetch tools/dist/prism-phone-agent-arm64.gz.sha256 agent.gz.sha256
 want=$(awk '{print $1}' "$DL/agent.gz.sha256")
 got=$(sha256sum "$DL/agent.gz" | awk '{print $1}')
 [ -n "$want" ] && [ "$want" = "$got" ] || die "管家程序校验失败（下载不完整或被改过）：要 $want 实际 $got"
+# 签名：用板子上正在跑的旧管家（里面编着公钥）验新包；旧管家没这个功能或没启用签名就跳过（agent/tools/ppsign）
+if [ -x "$AGENT" ] && "$AGENT" -help 2>&1 | grep -q verify-update; then
+  curl -fsSL --retry 3 -m 60 -o "$DL/agent.gz.sig" "$RAW/tools/dist/prism-phone-agent-arm64.gz.sig" 2>/dev/null || : >"$DL/agent.gz.sig"
+  "$AGENT" -verify-update "$DL/agent.gz" -verify-sig "$DL/agent.gz.sig" || die "管家升级包签名验不过（不是持有私钥的人打的包），没装"
+fi
 gunzip -c "$DL/agent.gz" > "$DL/agent" && chmod 755 "$DL/agent"
 "$DL/agent" -version >/dev/null 2>&1 || die "新管家程序跑不起来（-version 失败）"
 for f in "$DL"/*.start "$DL"/*_init.d_* "$DL"/*fan-control.sh; do sh -n "$f" || die "脚本语法错：$f"; done

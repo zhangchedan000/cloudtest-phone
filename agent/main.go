@@ -26,6 +26,7 @@ import (
 	netcfg "github.com/zhangchedan000/prism-phone/agent/internal/network"
 	"github.com/zhangchedan000/prism-phone/agent/internal/phones"
 	"github.com/zhangchedan000/prism-phone/agent/internal/selfcheck"
+	"github.com/zhangchedan000/prism-phone/agent/internal/selfupdate"
 	"github.com/zhangchedan000/prism-phone/agent/internal/store"
 	"github.com/zhangchedan000/prism-phone/agent/internal/timens"
 	"github.com/zhangchedan000/prism-phone/agent/internal/wifi"
@@ -99,10 +100,15 @@ func main() {
 	checkPort := flag.Int("check-port", 7899, "网络模块：检测入口端口（只监听 127.0.0.1，用来检测 vless / trojan 等节点；0 = 不开）")
 	trashDays := flag.Int("trash-days", 30, "回收站里的旧数据保留几天，超过自动彻底删除（0 = 不自动删）")
 	showVersion := flag.Bool("version", false, "显示版本")
+	verifyUpdate := flag.String("verify-update", "", "只验升级包签名不启动：-verify-update <升级包.gz> -verify-sig <签名文件>（板子 install.sh 用正在跑的旧管家验新包）")
+	verifySig := flag.String("verify-sig", "", "配合 -verify-update：签名文件")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version)
 		return
+	}
+	if *verifyUpdate != "" {
+		os.Exit(runVerifyUpdate(*verifyUpdate, *verifySig))
 	}
 	token := os.Getenv("PP_TOKEN")
 
@@ -386,4 +392,28 @@ func firstLine(s string) string {
 // localOnly 监听地址是不是只有本机能连。
 func localOnly(addr string) bool {
 	return strings.HasPrefix(addr, "127.0.0.1:") || strings.HasPrefix(addr, "localhost:") || strings.HasPrefix(addr, "[::1]:")
+}
+
+// runVerifyUpdate 用编进本程序的公钥验升级包签名。返回退出码：0 = 通过（或本程序没启用签名），1 = 不通过。
+func runVerifyUpdate(gzPath, sigPath string) int {
+	if !selfupdate.SigningEnabled() {
+		fmt.Println("这个管家没启用升级签名，不验")
+		return 0
+	}
+	data, err := os.ReadFile(gzPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	sig, err := os.ReadFile(sigPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "读签名文件：", err)
+		return 1
+	}
+	if err := selfupdate.Verify(data, sig); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Println("升级包签名正确")
+	return 0
 }

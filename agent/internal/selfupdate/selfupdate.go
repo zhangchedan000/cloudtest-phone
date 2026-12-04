@@ -130,6 +130,15 @@ func Start(ctx context.Context, current, healthURL string) (newVer string, err e
 	if got := hex.EncodeToString(sum[:]); got != want {
 		return "", fmt.Errorf("下载的程序校验不过（SHA256 对不上，可能没下全），没升级")
 	}
+	if SigningEnabled() {
+		sig, err := httpGet(dlCtx, Base()+"/"+sigPath)
+		if err != nil {
+			return "", fmt.Errorf("下载升级包签名失败（这个管家要求升级包带签名）：%w", err)
+		}
+		if err := Verify(gz, sig); err != nil {
+			return "", err
+		}
+	}
 
 	// 2. 解压成 <exe>.new
 	newBin := exe + ".new"
