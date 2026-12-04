@@ -160,6 +160,7 @@ type Service struct {
 	screens  screenCache // 横竖屏（rotate.go）
 	usage    tracker[docker.Usage]
 	dataJobs tracker[DataJob]
+	backupMu sync.Mutex // 「开始恢复」和「删除备份」互斥：不会删掉正在被恢复读着的备份（backup.go）
 	plocks   phoneLocks            // 每台手机的开机/关机/删除/重置互斥（phonelock.go）
 	netStat  tracker[NetStatus]    // 上网健康检查（netcheck.go）
 	batt     tracker[batteryState] // 电池漂移状态（battery.go）
@@ -960,11 +961,12 @@ func (s *Service) Check(p store.Phone, st store.State) []Issue {
 	}
 	for _, key := range []string{"androidId", "serial", "wifiMac", "bluetoothMac", "gaid"} {
 		v := p.Fields[key].Value
-		if v == nil || v == "" {
+		if v == nil || v == "" || !scalarValue(v) {
 			continue
 		}
 		for _, other := range st.Phones {
-			if other.ID != p.ID && other.Fields[key].Value == v {
+			// 老数据里可能存着列表 / 对象：interface 直接 == 比较会 panic，只比简单值
+			if ov := other.Fields[key].Value; other.ID != p.ID && scalarValue(ov) && ov == v {
 				issues = append(issues, Issue{"error", "duplicate-" + key, fmt.Sprintf("%s 和「%s」重复。", key, other.Name)})
 			}
 		}
@@ -1421,10 +1423,22 @@ func (s *Service) save(id string, req SaveRequest) error {
 			if !contains(f.Modes, fs.Mode) {
 				return fmt.Errorf("%w：字段 %s 不支持模式 %q", ErrInvalid, key, fs.Mode)
 			}
+			if !scalarValue(fs.Value) {
+				return fmt.Errorf("%w：字段 %s 的值只能是文字、数字或开关", ErrInvalid, key)
+			}
 			p.Fields[key] = fs
 		}
 		return nil
 	})
+}
+
+// scalarValue 字段值是不是简单值（文字、数字、开关、空）。只有这些能存，也只有这些能用 == 比较（列表 / 对象会 panic）。
+func scalarValue(v any) bool {
+	switch v.(type) {
+	case nil, string, bool, float64, float32, int, int64, int32:
+		return true
+	}
+	return false
 }
 
 // Renew 一键新机：所有「随机」模式、没锁定的字段重新生成（不改机型）。

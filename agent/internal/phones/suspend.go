@@ -26,7 +26,9 @@ import (
 // ③ swap 有限，reclaimPaused 会按剩余 swap 决定压多狠，不够就少压，绝不把 swap 用满触发 OOM。
 
 // Suspend 把一台跑着的手机转入待机：docker pause + 挤出内存。
+// 拿着这台的锁：不会和开机 / 关机 / 恢复同时进行，挤内存（reclaimPaused）时也不会被恢复插进来。
 func (s *Service) Suspend(ctx context.Context, id string) error {
+	defer s.plocks.lock(id)()
 	st := s.store.Snapshot()
 	if _, err := st.Phone(id); err != nil {
 		return err
@@ -36,6 +38,9 @@ func (s *Service) Suspend(ctx context.Context, id string) error {
 		return nil // 已经在待机
 	case "stopped":
 		return ErrNotRunning
+	case "starting":
+		// 开机还没完成（或开机后设置还在做）就冻住，开机流程 / 设置会卡在冻住的容器上
+		return fmt.Errorf("%w：这台还在开机，等开机完成再待机", ErrInvalid)
 	}
 	name := containerName(id)
 	if out, err := s.run.Run(ctx, "docker", "pause", name); err != nil {
@@ -50,16 +55,19 @@ func (s *Service) Suspend(ctx context.Context, id string) error {
 // Hibernate 把一台转「休眠」：停掉容器（0 内存、0 binder、数据留固态），下次开机造假成「一直在线」
 // （开机时长从创建算、boot_id 不变、电池按时长接着走，见 service.go/battery.go）。约 45 秒冷开（踩坑 #178）。
 func (s *Service) Hibernate(ctx context.Context, id string) error {
+	defer s.plocks.lock(id)()
 	st := s.store.Snapshot()
 	if _, err := st.Phone(id); err != nil {
 		return err
 	}
 	_ = s.markStandby(id, "cold")
-	return s.Stop(ctx, id) // Stop 会先 unpauseIfPaused，再停容器
+	return s.stopLocked(ctx, id) // 会先 unpauseIfPaused，再停容器
 }
 
 // Resume 从待机恢复：先确认运行名额 / 内存够（待机时让出去了，可能被别人占了），再 docker unpause。
+// 拿着这台的锁（腾位置 makeRoom 对别的台只 tryLock，不会互相等死）。
 func (s *Service) Resume(ctx context.Context, id string) error {
+	defer s.plocks.lock(id)()
 	st := s.store.Snapshot()
 	p, err := st.Phone(id)
 	if err != nil {
@@ -118,6 +126,7 @@ const suspendFloorMB = 256
 // 换到 swap，物理内存压到 ~256MB。挤完还原上限（冻着的进程不会马上把页读回来，内存一直省着）。
 // 安全：实测滑屏投屏正常、能起 App、图形完好（踩坑 #177）。防 OOM：按剩余 swap 决定压多狠，要换出的
 // 匿名页得有 swap 装下（留 1GB 余量），swap 不够就少压点（极端只丢缓存）。
+// 调用方必须拿着这台的锁（目前只有 Suspend 调），不然挤到一半被 Resume 解冻、内存上限还压着。
 func (s *Service) reclaimPaused(ctx context.Context, id string) {
 	info, err := s.docker.InspectContainer(ctx, containerName(id))
 	if err != nil || info.State.Pid <= 0 {

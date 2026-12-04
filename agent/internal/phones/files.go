@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // 从管理页往手机里放东西：安装 APK、上传文件到相册/下载目录。
@@ -37,9 +38,23 @@ func safeFileName(name string) (string, error) {
 	}
 	if len(name) > 120 {
 		ext := path.Ext(name)
-		name = name[:120-len(ext)] + ext
+		if len(ext) > 16 {
+			ext = "" // 「扩展名」太长多半不是扩展名，整个按名字截（不然下标变负数 panic）
+		}
+		name = cutRunes(name[:len(name)-len(ext)], 120-len(ext)) + ext
 	}
 	return name, nil
+}
+
+// cutRunes 截到最多 n 字节，不切断多字节的字（中文一个字 3 字节）。
+func cutRunes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 // CleanStaging 管家启动时清掉上次没走完的上传 / 剪贴板临时文件（中途断了不会自己删，单个最大 1 GB）。

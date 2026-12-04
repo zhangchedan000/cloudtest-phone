@@ -51,6 +51,11 @@ func (s *Service) checkReboot(ctx context.Context, id string, handled map[string
 	if !start {
 		return
 	}
+	// 正在备份 / 恢复的不自动开（备份恢复自己会按原来的状态开回来，这里开了会改着正在拷的数据）
+	if s.jobRunning(id) {
+		log.Printf("手机 %s：正在备份或恢复，不自动开机", id)
+		return
+	}
 	go func() {
 		if err := s.Start(context.Background(), id); err != nil {
 			log.Printf("手机 %s：重启后自动开机失败：%v", id, err)

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zhangchedan000/prism-phone/agent/internal/store"
 )
@@ -62,10 +63,40 @@ func TestBackupRestoreFlow(t *testing.T) {
 	if err := svc.RestoreBackup(ctx, c.ID, "../x"); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("备份编号带路径应拒绝：%v", err)
 	}
+	// 正在恢复这份备份时不许删
+	svc.dataJobs.put(g.ID, DataJob{Kind: "restore", State: "running", BackupID: b.ID})
+	if err := svc.DeleteBackup(b.ID); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("正在恢复的备份不该能删：%v", err)
+	}
+	svc.dataJobs.put(g.ID, DataJob{Kind: "restore", State: "done", BackupID: b.ID})
 	if err := svc.DeleteBackup(b.ID); err != nil {
 		t.Fatal(err)
 	}
 	if list, _ := svc.ListBackups(); len(list) != 0 {
 		t.Fatal("删了还在")
+	}
+}
+
+// 崩溃留下的半截备份（没有 meta.json）：超过 1 小时、没有备份在跑时，列表时清掉；新的不动。
+func TestListBackupsCleansPartial(t *testing.T) {
+	svc, _, _ := newTestService(t, true, "software")
+	old := filepath.Join(svc.backupsDir(), "old-partial")
+	fresh := filepath.Join(svc.backupsDir(), "fresh-partial")
+	_ = os.MkdirAll(old, 0o700)
+	_ = os.MkdirAll(fresh, 0o700)
+	past := time.Now().Add(-2 * time.Hour)
+	_ = os.Chtimes(old, past, past)
+	svc.dataJobs.put("x", DataJob{Kind: "backup", State: "running"})
+	_, _ = svc.ListBackups()
+	if _, err := os.Stat(old); err != nil {
+		t.Fatal("有备份在跑时不该清")
+	}
+	svc.dataJobs.put("x", DataJob{Kind: "backup", State: "done"})
+	_, _ = svc.ListBackups()
+	if _, err := os.Stat(old); err == nil {
+		t.Fatal("老的半截备份应清掉")
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Fatal("新的半截备份（可能正在写）不该清")
 	}
 }

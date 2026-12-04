@@ -46,3 +46,15 @@ func (t *tracker[T]) putIf(id string, v T, busy func(cur T) bool) bool {
 	t.status[id] = v
 	return true
 }
+
+// some 有没有任何一台的状态满足 f。
+func (t *tracker[T]) some(f func(id string, v T) bool) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for id, v := range t.status {
+		if f(id, v) {
+			return true
+		}
+	}
+	return false
+}
