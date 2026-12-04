@@ -90,6 +90,10 @@ check() {
   if [ -d /sys/module/wlan ] || [ -d /sys/module/mac80211_hwsim ]; then say "✓ 虚拟 WiFi 驱动已加载"; else say "· 虚拟 WiFi 驱动没加载（手机走有线网 eth0；只有魔云腾 Q1 这版内核有现成驱动，踩坑 #129）"; fi
   if [ -e /proc/pp_mnt ]; then say "✓ 去痕迹 / 保护模块 pp_mnt 已加载"; else say "✗ 去痕迹 / 保护模块 pp_mnt 没加载：手机里的安卓重启时能把宿主机的盘改只读 / 停掉（#136 / #137），还能看到别的手机的痕迹（#134）。内核换过的话看 /mmc/pp-build/kmod-auto.log"; bad=1; fi
   if [ -e /proc/pp_uts ]; then say "✓ 内核版本号模块 pp_uts 已加载"; else say "· 内核版本号模块 pp_uts 没加载"; fi
+  if [ -d /sys/module/pp_evtime ]; then say "✓ 触摸时间模块 pp_evtime 已加载"; elif [ -f /opt/prism-phone/kmod/pp_evtime.ko ]; then say "✗ 触摸时间模块 pp_evtime 没加载：安卓 14 / 16 的右键长按、拖动会没反应（踩坑 #209），试 rc-service prism-phone-agent kmods"; bad=1; fi
+  if [ -f /etc/conf.d/prism-phone-ai-tunnel ]; then
+    if rc-service prism-phone-ai-tunnel status >/dev/null 2>&1; then say "✓ AI 外网入口隧道在跑"; else say "✗ AI 外网入口隧道没在跑：外面的 AI 连不上（看 /var/log/pp-ai-tunnel.log）"; bad=1; fi
+  fi
   case " $(sed -n 's/^PP_ARGS="\(.*\)"$/\1/p' /etc/conf.d/prism-phone-agent 2>/dev/null) " in *" -no-wifi "*) say "· 管家带着 -no-wifi（手机走有线网）";; esac
   netstat -tln 2>/dev/null | grep -q ':2375 ' && { say "✗ docker 2375 端口开着"; bad=1; } || say "✓ docker 2375 已关"
   [ -f /etc/conf.d/prism-phone-agent ] && [ "$(stat -c %a /etc/conf.d/prism-phone-agent)" = 600 ] && say "✓ 令牌文件权限 600" || { say "✗ /etc/conf.d/prism-phone-agent 不在或权限不是 600"; bad=1; }
