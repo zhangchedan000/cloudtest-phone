@@ -1,4 +1,4 @@
-import { CloudDownloadOutlined, ReloadOutlined, SearchOutlined, PlusOutlined } from '@ant-design/icons'
+import { CloudDownloadOutlined, DownOutlined, ReloadOutlined, SearchOutlined, PlusOutlined, UpOutlined } from '@ant-design/icons'
 import { App, Button, Form, Input, Modal, Select, Space, Tag, Tooltip } from 'antd'
 import { useMemo, useState } from 'react'
 
@@ -19,6 +19,8 @@ export function ProxiesPage() {
   const [typeFilter, setTypeFilter] = useState<string>('all')
   const [countryFilter, setCountryFilter] = useState<string>('all')
   const [selected, setSelected] = useState<string[]>([])
+  // 代理多（上百条）时列表默认收起，点「展开全部」再显示；搜索 / 筛选时直接显示结果
+  const [expanded, setExpanded] = useState(false)
   const [adding, setAdding] = useState(false)
   const [importing, setImporting] = useState(false)
   const [importBusy, setImportBusy] = useState(false)
@@ -45,6 +47,8 @@ export function ProxiesPage() {
     (countryFilter === 'all' || p.check?.country === countryFilter) &&
     (!query || `${p.name} ${p.address} ${p.check?.exitIp ?? ''} ${p.note ?? ''}`.toLowerCase().includes(query.toLowerCase()))
   ), [proxies, typeFilter, countryFilter, query])
+
+  const filtering = typeFilter !== 'all' || countryFilter !== 'all' || !!query
 
   const doImport = async (v: { url?: string; text?: string; note?: string }) => {
     if (!v.url?.trim() && !v.text?.trim()) { message.warning('填订阅地址，或者粘贴订阅内容'); return }
@@ -124,7 +128,7 @@ export function ProxiesPage() {
             <Stat label="失效" value={bad} tone={bad ? 'danger' : undefined} />
             <Stat label="未检测" value={unchecked} />
           </div>
-          <DataTable<Proxy>
+          {(expanded || filtering) && <DataTable<Proxy>
             tableId="proxies"
             rowKey="id"
             dataSource={shown}
@@ -132,7 +136,14 @@ export function ProxiesPage() {
             scroll={{ x: 1150 }}
             rowSelection={{ selectedRowKeys: selected, onChange: (keys) => setSelected(keys as string[]) }}
             columns={columns}
-          />
+          />}
+          {!filtering && proxies.length > 0 && (
+            <div className="pp-fold-bar">
+              <Button type="link" icon={expanded ? <UpOutlined /> : <DownOutlined />} onClick={() => setExpanded(!expanded)}>
+                {expanded ? '收起' : `展开全部代理（共 ${proxies.length} 条）`}
+              </Button>
+            </div>
+          )}
         </>
       ) : (
         <DataTable<Proxy>
