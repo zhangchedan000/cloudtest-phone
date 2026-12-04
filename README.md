@@ -32,7 +32,26 @@
 |---|---|
 | 魔云腾 Q1（RK3588，DC 设备 `mytos-pro-q1`） | **正式运行环境**：Mali-G610 硬件加速，安卓 13/14/15/16 |
 | 甲骨文阿什本 ARM（`instance-20260727-1515`） | 原开发测试机，**2026-11-21 起停用**（开发阶段结束，自动同步已关） |
-| 甲骨文新加坡 ARM（`instance-20260730-1622`） | 跑现有业务（Prism 团队服务等），**不动** |
+| 甲骨文新加坡 ARM（`instance-20260730-1622`） | 跑现有业务（Prism 团队服务等），**不动**；只额外放了「AI 控制入口」`ai.orenge.ccwu.cc`（2026-12-04 用户同意，见下面「AI 控制」） |
+
+## AI 控制（MCP）
+
+让 AI（Claude 等支持 MCP 的程序）直接操作云手机：看有哪些手机、开关机、截图、读屏幕上的文字和按钮、点、滑、打字、按键、看 / 打开应用。代码 `agent/internal/api/mcp.go`（入口）、`agent/internal/phones/uidump.go`（读屏幕元素）。
+
+- **AI 专用口令**：板子 `/etc/conf.d/prism-phone-agent` 里的 `PP_AI_TOKEN`（至少 16 位、不能和管理口令一样）。这个口令**只能用 /mcp**，不能开管理页、不能删手机 / 重置 / 改代理 / 升级。管理口令也能用 /mcp。查看口令：板子上 `grep PP_AI_TOKEN /etc/conf.d/prism-phone-agent`。
+- **地址**（二选一）：
+  - 外网（云端 AI）：`https://ai.orenge.ccwu.cc/mcp`。新加坡服务器只放行 `/mcp`，别的路径一律 404；板子用 SSH 反向隧道连过去（服务 `prism-phone-ai-tunnel`）。
+  - 局域网（本地 AI）：`http://192.168.68.194:8099/mcp`。
+- **口令怎么带**：请求头 `Authorization: Bearer <AI口令>`；客户端不支持自定义请求头时，把口令放进网址：`https://ai.orenge.ccwu.cc/mcp/<AI口令>`（这个网址就等于口令，别外传）。
+- **配置示例**：Claude Code：`claude mcp add --transport http yuncs https://ai.orenge.ccwu.cc/mcp --header "Authorization: Bearer <AI口令>"`；Claude 网页 / 桌面版「连接器 → 添加自定义连接器」填 `https://ai.orenge.ccwu.cc/mcp/<AI口令>`；其它客户端（JSON 配置）：
+  ```json
+  { "mcpServers": { "yuncs": { "type": "http", "url": "https://ai.orenge.ccwu.cc/mcp", "headers": { "Authorization": "Bearer <AI口令>" } } } }
+  ```
+- **坐标**：AI 看到的截图宽度不超过 720，点击坐标就按截图算，管家自动换算成手机真实像素。
+- **记录**：AI 每次操作都记在板子 `/mmc/pp-data/ai-actions.log`（时间、来源 IP、工具、参数、成败；打的字只记前 50 个字），超过 5MB 自动轮换。
+- **防乱试**：同一个 IP 10 分钟内口令错 20 次就暂时拒绝；同时最多 8 个操作在跑。
+- **新加坡那边的设置**：`host/singapore/setup-ai-tunnel.sh`（用户 pptunnel 只能开那一个转发、NPM 手写配置、证书每天自动续期；文件末尾有撤销步骤）。板子这边：`host/board/etc/init.d/prism-phone-ai-tunnel` + `/etc/conf.d/prism-phone-ai-tunnel`（模板 `.example` 里有一次性准备步骤）。
+- **关掉外网入口**：板子 `rc-service prism-phone-ai-tunnel stop && rc-update del prism-phone-ai-tunnel`；换口令：改 `PP_AI_TOKEN` 后 `rc-service prism-phone-agent restart`。
 
 ## 部署
 

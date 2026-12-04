@@ -298,6 +298,15 @@ func main() {
 		}()
 	}
 	apiServer := api.New(svc, st, webFS, token, check)
+	// AI 控制专用口令（只能用 /mcp：看、点、打字、开关机、开 App；删不了东西）。至少 16 位，太短就不启用。
+	if ai := strings.TrimSpace(os.Getenv("PP_AI_TOKEN")); ai != "" {
+		if len(ai) < 16 || ai == token {
+			log.Printf("PP_AI_TOKEN 太短（至少 16 位）或和管理口令一样，AI 专用口令没启用")
+		} else {
+			apiServer.SetAIToken(ai)
+			log.Printf("AI 控制入口已开：/mcp（AI 专用口令）")
+		}
+	}
 	apiServer.SetBuildInfo(version, *listen) // 在线升级要用：当前版本号 + 本机监听地址
 	if net != nil && net.CanCheck() {
 		apiServer.SetNetworkCheck(net.Check)

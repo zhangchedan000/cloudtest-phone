@@ -1,0 +1,42 @@
+#!/sbin/openrc-run
+# AI 控制的公网入口：板子主动连新加坡服务器，开一条 SSH 反向隧道，
+# 把新加坡 172.19.0.1:18099（只有 Nginx Proxy Manager 容器能连）接到本机管家 127.0.0.1:8099。
+# 外面的 AI 访问 https://ai.orenge.ccwu.cc/mcp → NPM 只放行 /mcp → 隧道 → 管家（还要 AI 口令）。
+# 新加坡那边的一次性设置见 host/singapore/setup-ai-tunnel.sh；这里的设置在 /etc/conf.d/prism-phone-ai-tunnel
+# （模板 host/board/etc/conf.d/prism-phone-ai-tunnel.example）。没有那个文件就不启用。
+# supervise-daemon 守护：断线（服务器重启、网络抖动）后 10 秒自动重连。
+name="prism-phone-ai-tunnel"
+description="AI MCP reverse tunnel"
+supervisor="supervise-daemon"
+command="/usr/bin/ssh"
+pidfile="/run/prism-phone-ai-tunnel.pid"
+supervise_daemon_args="--stdout /var/log/pp-ai-tunnel.log --stderr /var/log/pp-ai-tunnel.log"
+respawn_delay=10
+respawn_max=0
+
+: "${PP_TUNNEL_USER:=pptunnel}"
+: "${PP_TUNNEL_LISTEN:=172.19.0.1:18099}"
+: "${PP_TUNNEL_TARGET:=127.0.0.1:8099}"
+: "${PP_TUNNEL_DIR:=/etc/prism-phone-ai-tunnel}"
+command_args="-N -T -i ${PP_TUNNEL_DIR}/id_ed25519 \
+ -o IdentitiesOnly=yes -o BatchMode=yes \
+ -o UserKnownHostsFile=${PP_TUNNEL_DIR}/known_hosts -o StrictHostKeyChecking=yes \
+ -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes \
+ -o ConnectTimeout=15 \
+ -R ${PP_TUNNEL_LISTEN}:${PP_TUNNEL_TARGET} ${PP_TUNNEL_USER}@${PP_TUNNEL_HOST}"
+
+depend() {
+  need net
+  after prism-phone-agent ntpd
+}
+
+start_pre() {
+  if [ -z "$PP_TUNNEL_HOST" ]; then
+    eerror "没设 PP_TUNNEL_HOST（/etc/conf.d/prism-phone-ai-tunnel，模板见 .example）"
+    return 1
+  fi
+  if [ ! -s "${PP_TUNNEL_DIR}/id_ed25519" ] || [ ! -s "${PP_TUNNEL_DIR}/known_hosts" ]; then
+    eerror "缺钥匙或服务器指纹：${PP_TUNNEL_DIR}/id_ed25519、known_hosts（做法见 docs 或 host/singapore/setup-ai-tunnel.sh 开头）"
+    return 1
+  fi
+}

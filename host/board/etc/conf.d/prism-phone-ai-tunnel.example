@@ -1,0 +1,11 @@
+# AI 控制公网入口（反向隧道）的设置。复制成 /etc/conf.d/prism-phone-ai-tunnel 才会启用。
+# 一次性准备（板子上 root）：
+#   mkdir -p /etc/prism-phone-ai-tunnel && chmod 700 /etc/prism-phone-ai-tunnel
+#   ssh-keygen -t ed25519 -N '' -C pp-ai-tunnel -f /etc/prism-phone-ai-tunnel/id_ed25519
+#   ssh-keyscan -t ed25519 服务器IP > /etc/prism-phone-ai-tunnel/known_hosts   # 核对指纹和服务器上 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub 一致
+#   把 id_ed25519.pub 的内容交给服务器：bash host/singapore/setup-ai-tunnel.sh '<公钥那一行>'
+#   rc-update add prism-phone-ai-tunnel default && rc-service prism-phone-ai-tunnel start
+PP_TUNNEL_HOST="161.118.228.165"
+#PP_TUNNEL_USER="pptunnel"
+#PP_TUNNEL_LISTEN="172.19.0.1:18099"   # 服务器上监听的地址（NPM 容器所在 docker 网络的网关）
+#PP_TUNNEL_TARGET="127.0.0.1:8099"     # 本机管家
