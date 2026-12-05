@@ -1,4 +1,4 @@
-import { ApiOutlined, ClearOutlined, CloudDownloadOutlined, SettingOutlined, DeleteOutlined, DownOutlined, EditOutlined, MoreOutlined, ReloadOutlined, SearchOutlined, PlusOutlined, UpOutlined } from '@ant-design/icons'
+import { ApiOutlined, ClearOutlined, CloudDownloadOutlined, SettingOutlined, DeleteOutlined, EditOutlined, MoreOutlined, ReloadOutlined, SearchOutlined, PlusOutlined } from '@ant-design/icons'
 import { App, Button, Checkbox, Descriptions, Dropdown, Form, Input, Modal, Popover, Select, Space, Tag, Tooltip } from 'antd'
 import { useMemo, useState } from 'react'
 
@@ -20,8 +20,6 @@ export function ProxiesPage() {
   const [typeFilter, setTypeFilter] = useState<string>('all')
   const [countryFilter, setCountryFilter] = useState<string>('all')
   const [selected, setSelected] = useState<string[]>([])
-  // 代理多（上百条）时列表默认收起，点「展开全部」再显示；搜索 / 筛选时直接显示结果
-  const [expanded, setExpanded] = useState(false)
   const [adding, setAdding] = useState(false)
   const [importing, setImporting] = useState(false)
   const [importBusy, setImportBusy] = useState(false)
@@ -53,6 +51,12 @@ export function ProxiesPage() {
   ), [proxies, typeFilter, countryFilter, query])
 
   const filtering = typeFilter !== 'all' || countryFilter !== 'all' || !!query
+  // 「代理」页按来源 / 备注分组折叠，点 + 展开这组（2026-12-05 用户要求，和订阅页一样）
+  const groups: ProxyGroup[] = useMemo(() => {
+    const m = new Map<string, Proxy[]>()
+    for (const p of proxies) { const k = p.note?.trim() || '手动添加'; m.set(k, [...(m.get(k) ?? []), p]) }
+    return [...m.entries()].map(([name, items]) => ({ key: name, name, items }))
+  }, [proxies])
 
   const doImport = async (v: { url?: string; text?: string; note?: string }) => {
     if (!v.url?.trim() && !v.text?.trim()) { message.warning('填订阅地址，或者粘贴订阅内容'); return }
@@ -84,6 +88,18 @@ export function ProxiesPage() {
       content: inUse.length ? `另有 ${inUse.length} 条有手机在用，不删（先给那些手机换代理）。` : '删了不能恢复；订阅里的节点下次自动更新时还会加回来。',
       okText: '删除', okButtonProps: { danger: true },
       onOk: async () => { await ws.removeProxies(ids, sid); setSelected([]); message.success(`删好了`) },
+    })
+  }
+
+  const delGroup = (g: ProxyGroup) => {
+    const ids = g.items.filter((x) => boundPhones(x.id).length === 0).map((x) => x.id)
+    const skip = g.items.length - ids.length
+    if (!ids.length) { message.warning('这组的代理都有手机在用，先给那些手机换代理'); return }
+    Modal.confirm({
+      title: `删除「${g.name}」这组的 ${ids.length} 条代理？`,
+      content: skip ? `另有 ${skip} 条有手机在用，不删。` : '删了不能恢复。',
+      okText: '删除', okButtonProps: { danger: true },
+      onOk: async () => { await ws.removeProxies(ids, sid); setSelected((prev) => prev.filter((id) => !ids.includes(id))); message.success('删好了') },
     })
   }
 
@@ -134,7 +150,7 @@ export function ProxiesPage() {
           <Button icon={<ReloadOutlined />} loading={!!progress} onClick={() => void check(proxies.map((p) => p.id))}>{progress ? `检测中 ${progress.done}/${progress.total}` : '全部检测'}</Button>
           <Button disabled={!selected.length || !!progress} onClick={() => void check(selected)}>检测所选{selected.length ? `（${selected.length}）` : ''}</Button>
           <Button danger icon={<DeleteOutlined />} disabled={!selected.length || !!progress} onClick={delSelected}>删除所选{selected.length ? `（${selected.length}）` : ''}</Button>
-          {bad > 0 && <Button type="link" onClick={() => { setSelected(proxies.filter((p) => p.check && !p.check.ok).map((p) => p.id)); setExpanded(true) }}>勾选全部失效（{bad}）</Button>}
+          {bad > 0 && <Button type="link" onClick={() => { setSelected(proxies.filter((p) => p.check && !p.check.ok).map((p) => p.id)); }}>勾选全部失效（{bad}）</Button>}
         </Space>
         <Space wrap>
           <ServerSelect value={sid} onChange={setSid} />
@@ -152,7 +168,7 @@ export function ProxiesPage() {
             <Stat label="失效" value={bad} tone={bad ? 'danger' : undefined} />
             <Stat label="未检测" value={unchecked} />
           </div>
-          {(expanded || filtering) && <DataTable<Proxy>
+          {filtering ? <DataTable<Proxy>
             tableId="proxies"
             rowKey="id"
             dataSource={shown}
@@ -160,14 +176,40 @@ export function ProxiesPage() {
             scroll={{ x: 1150 }}
             rowSelection={{ selectedRowKeys: selected, onChange: (keys) => setSelected(keys as string[]) }}
             columns={columns}
+          /> : <DataTable<ProxyGroup>
+            tableId="proxy-groups"
+            rowKey="key"
+            dataSource={groups}
+            pagination={false}
+            scroll={{ x: 900 }}
+            locale={{ emptyText: '还没有代理。点「添加代理」一条条加，或者到「订阅」页添加订阅。' }}
+            expandable={{
+              expandedRowRender: (g: ProxyGroup) => (
+                <DataTable<Proxy>
+                  tableId="proxies" rowKey="id" size="small" dataSource={g.items} pagination={false} scroll={{ x: 1150 }} columns={columns}
+                  rowSelection={{
+                    selectedRowKeys: selected.filter((id) => g.items.some((x) => x.id === id)),
+                    onChange: (keys) => { const mine = new Set(g.items.map((x) => x.id)); setSelected((prev) => [...prev.filter((id) => !mine.has(id)), ...(keys as string[])]) },
+                  }}
+                />
+              ),
+            }}
+            columns={[
+              { key: 'name', title: '分组（来源 / 备注）', width: 240, sortValue: (g: ProxyGroup) => g.name, render: (_: unknown, g: ProxyGroup) => <b>{g.name}</b> },
+              { key: 'count', title: '代理数', width: 150, sortValue: (g: ProxyGroup) => g.items.length, render: (_: unknown, g: ProxyGroup) => <span>{g.items.length}<span className="pp-muted pp-small">（可用 {g.items.filter((x) => x.check?.ok).length}，失效 {g.items.filter((x) => x.check && !x.check.ok).length}）</span></span> },
+              { key: 'bound', title: '绑定窗口', width: 180, render: (_: unknown, g: ProxyGroup) => {
+                const names = [...new Set(g.items.flatMap((x) => boundPhones(x.id).map((ph) => ph.name)))]
+                return names.length ? <Tooltip title={names.join('、')}><span className="pp-ellip pp-small">{names.length <= 2 ? names.join('、') : `${names.length} 台`}</span></Tooltip> : <span className="pp-muted">未绑定</span>
+              } },
+              { key: 'actions', title: '操作', width: 220, resizable: false, reorderable: false, render: (_: unknown, g: ProxyGroup) => (
+                <Space size={0}>
+                  <Button size="small" type="link" disabled={!!progress} onClick={() => void check(g.items.map((x) => x.id))}>检测这组</Button>
+                  <Button size="small" type="link" onClick={() => setSelected((prev) => [...new Set([...prev, ...g.items.map((x) => x.id)])])}>全选这组</Button>
+                  <Button size="small" type="link" danger onClick={() => delGroup(g)}>删除这组</Button>
+                </Space>
+              ) },
+            ]}
           />}
-          {!filtering && proxies.length > 0 && (
-            <div className="pp-fold-bar">
-              <Button type="link" icon={expanded ? <UpOutlined /> : <DownOutlined />} onClick={() => setExpanded(!expanded)}>
-                {expanded ? '收起' : `展开全部代理（共 ${proxies.length} 条）`}
-              </Button>
-            </div>
-          )}
         </>
       ) : (
         <SubsPanel
@@ -256,6 +298,8 @@ function SubStatusCell({ s }: { s?: SubStatus }) {
     : <Tooltip title={s.error}><div><div className="pp-small pp-danger-text">{when} · 失败</div><div className="pp-muted pp-small pp-ellip">{s.error}</div></div></Tooltip>
 }
 
+type ProxyGroup = { key: string; name: string; items: Proxy[] }
+
 type Col = Parameters<typeof DataTable<Proxy>>[0]['columns']
 
 /** 「订阅」页：每个订阅一行，前面 + 展开它的节点（样式照用户给的参考图，2026-12-05）。 */
@@ -272,6 +316,9 @@ function SubsPanel({ subs, nodes, sid, columns, boundPhones, onAdd, onCheck, che
   const [q, setQ] = useState('')
   const [busy, setBusy] = useState<string>() // 正在刷新的订阅 ID；'all' = 全部刷新
   const [editing, setEditing] = useState<Proxy>()
+  // 批量删：勾选的订阅（第一层）、勾选的节点（第二层，跨订阅一起算）
+  const [selSubs, setSelSubs] = useState<string[]>([])
+  const [selNodes, setSelNodes] = useState<string[]>([])
   const [form] = Form.useForm<{ name: string; address: string }>()
   // 「订阅列」「节点列」：勾掉不想看的列（存本地）
   const [hideSub, setHideSub] = usePersisted<string[]>('pp.subs.hiddenCols', [])
@@ -300,6 +347,37 @@ function SubsPanel({ subs, nodes, sid, columns, boundPhones, onAdd, onCheck, che
     okText: '清理', okButtonProps: { danger: true },
     onOk: async () => { await ws.removeProxies(legacy.map((p) => p.id), sid); message.success('清理好了') },
   })
+
+  const inUse = (id: string) => boundPhones(id).length > 0
+  // 删订阅：默认连它下面的节点一起删（有手机在用的节点留着，移到「代理」页）
+  const delSubs = () => {
+    let withNodes = true
+    const ns = nodes.filter((n) => n.sub && selSubs.includes(n.sub))
+    Modal.confirm({
+      title: `删除选中的 ${selSubs.length} 个订阅？`,
+      content: <div>
+        <p>删了就不再自动更新。</p>
+        <Checkbox defaultChecked onChange={(e) => { withNodes = e.target.checked }}>连它们下面的 {ns.length} 个节点一起删（有手机在用的留着）</Checkbox>
+      </div>,
+      okText: '删除', okButtonProps: { danger: true },
+      onOk: async () => {
+        await ws.removeProxies(selSubs, sid)
+        if (withNodes) { const ids = ns.filter((n) => !inUse(n.id)).map((n) => n.id); if (ids.length) await ws.removeProxies(ids, sid) }
+        setSelSubs([]); setSelNodes([]); message.success('删好了')
+      },
+    })
+  }
+  const delNodes = () => {
+    const ids = selNodes.filter((id) => !inUse(id))
+    const skip = selNodes.length - ids.length
+    if (!ids.length) { message.warning('选中的节点都有手机在用，先给那些手机换代理'); return }
+    Modal.confirm({
+      title: `删除选中的 ${ids.length} 个节点？`,
+      content: `${skip ? `另有 ${skip} 个有手机在用，不删。` : ''}注意：订阅里还有的节点，下次刷新订阅时会加回来；不想要整个订阅就删订阅。`,
+      okText: '删除', okButtonProps: { danger: true },
+      onOk: async () => { await ws.removeProxies(ids, sid); setSelNodes([]); message.success('删好了') },
+    })
+  }
 
   const save = async (v: { name: string; address: string }) => {
     if (!editing) return
@@ -347,6 +425,8 @@ function SubsPanel({ subs, nodes, sid, columns, boundPhones, onAdd, onCheck, che
           <Button type="primary" icon={<PlusOutlined />} onClick={onAdd}>添加订阅</Button>
           <Button icon={<ReloadOutlined />} loading={busy === 'all'} disabled={!subs.length || (!!busy && busy !== 'all')} onClick={() => void refresh(subs, 'all')}>全部刷新</Button>
           <Button icon={<ApiOutlined />} loading={!!checkProgress} disabled={!nodes.length} onClick={() => void onCheck(nodes.map((n) => n.id))}>{checkProgress ? `检测中 ${checkProgress.done}/${checkProgress.total}` : '全部检测'}</Button>
+          <Button danger icon={<DeleteOutlined />} disabled={!selSubs.length} onClick={delSubs}>删除所选订阅{selSubs.length ? `（${selSubs.length}）` : ''}</Button>
+          <Button danger icon={<DeleteOutlined />} disabled={!selNodes.length} onClick={delNodes}>删除所选节点{selNodes.length ? `（${selNodes.length}）` : ''}</Button>
         </Space>
         <Space wrap>
           <Button icon={<ClearOutlined />} disabled={!legacy.length} onClick={cleanLegacy}>清理旧记录 {legacy.length}</Button>
@@ -367,6 +447,10 @@ function SubsPanel({ subs, nodes, sid, columns, boundPhones, onAdd, onCheck, che
             <DataTable<Proxy>
               tableId="proxies" rowKey="id" size="small" dataSource={nodesOf(p.id).filter(nodeHit)} pagination={false} scroll={{ x: 1150 }}
               columns={visible(columns, hideNode)}
+              rowSelection={{
+                selectedRowKeys: selNodes.filter((id) => nodesOf(p.id).some((n) => n.id === id)),
+                onChange: (keys) => { const mine = new Set(nodesOf(p.id).map((n) => n.id)); setSelNodes((prev) => [...prev.filter((id) => !mine.has(id)), ...(keys as string[])]) },
+              }}
               expandable={{ expandedRowRender: (n: Proxy) => <NodeDetail n={n} sub={p} phones={boundPhones(n.id).map((x) => x.name)} /> }}
             />
           ),
@@ -374,6 +458,7 @@ function SubsPanel({ subs, nodes, sid, columns, boundPhones, onAdd, onCheck, che
           ...(ql ? { expandedRowKeys: shown.map((s) => s.id) } : {}),
         }}
         columns={visible(subColumns, hideSub)}
+        rowSelection={{ selectedRowKeys: selSubs, onChange: (keys) => setSelSubs(keys as string[]) }}
       />
       <Modal open={!!editing} title="编辑订阅" okText="保存" onCancel={() => setEditing(undefined)} onOk={() => form.submit()} destroyOnHidden>
         <Form form={form} layout="vertical" onFinish={(v) => void save(v)}>
