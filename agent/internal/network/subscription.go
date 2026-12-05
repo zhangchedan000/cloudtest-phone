@@ -259,3 +259,76 @@ func ImportNodes(st *store.State, nodes []Node, note string, newID func(int) str
 	}
 	return added
 }
+
+// SyncSubscription 订阅自动更新（2026-12-04，踩坑 #215）：把订阅 subID 这次拉到的节点合并进代理库。
+//   - 按节点名对上已有节点：地址变了（机场换了服务器 IP）就原地改地址、清掉旧检测结果——ID 不变，手机的绑定不用动；
+//   - 老版本导入的节点（没记订阅）名字对得上、且同名只有一条的，认领过来一起更新；
+//   - 对不上的新节点加进来（和库里已有的完全相同就跳过）；
+//   - 本订阅以前有、这次没了的：没手机在用就删，有手机在用先留着（检测会显示失效，换了代理再删）。
+func SyncSubscription(st *store.State, subID, note string, nodes []Node, newID func(int) string) store.SubStatus {
+	res := store.SubStatus{Nodes: len(nodes)}
+	bound := map[string]bool{}
+	for _, ph := range st.Phones {
+		bound[ph.ProxyID] = true
+		for _, id := range ph.ProxyIDs {
+			bound[id] = true
+		}
+	}
+	mine := map[string][]int{}   // 本订阅的节点：名字 → 下标
+	legacy := map[string][]int{} // 老版本导入、没记订阅的 Clash 节点
+	addrIdx := map[string]int{}
+	for i, p := range st.Proxies {
+		addrIdx[p.Address] = i
+		switch {
+		case p.Protocol == "subscription":
+		case p.Sub == subID:
+			mine[p.Name] = append(mine[p.Name], i)
+		case p.Sub == "" && p.Protocol == "clash":
+			legacy[p.Name] = append(legacy[p.Name], i)
+		}
+	}
+	seen := map[int]bool{}
+	for k, n := range nodes {
+		idx := -1
+		if l := mine[n.Name]; len(l) > 0 {
+			idx, mine[n.Name] = l[0], l[1:]
+		} else if l := legacy[n.Name]; len(l) == 1 {
+			idx, legacy[n.Name] = l[0], nil
+		}
+		if idx >= 0 && !seen[idx] {
+			seen[idx] = true
+			p := &st.Proxies[idx]
+			p.Sub, p.Name = subID, n.Name
+			if p.Address != n.Address || p.Protocol != n.Protocol {
+				p.Address, p.Protocol, p.Check = n.Address, n.Protocol, nil
+				addrIdx[n.Address] = idx
+				res.Updated++
+			}
+			continue
+		}
+		if j, ok := addrIdx[n.Address]; ok { // 库里已经有一模一样的（手动加的 / 别的订阅）：不重复加
+			if st.Proxies[j].Sub == "" || st.Proxies[j].Sub == subID {
+				st.Proxies[j].Sub = subID
+				seen[j] = true
+			}
+			continue
+		}
+		st.Proxies = append(st.Proxies, store.Proxy{ID: st.FreeID(newID(k)), Name: n.Name, Protocol: n.Protocol, Address: n.Address, Note: note, Sub: subID})
+		addrIdx[n.Address] = len(st.Proxies) - 1
+		seen[len(st.Proxies)-1] = true
+		res.Added++
+	}
+	keep := st.Proxies[:0]
+	for i, p := range st.Proxies {
+		if p.Sub == subID && p.Protocol != "subscription" && !seen[i] {
+			if !bound[p.ID] {
+				res.Removed++
+				continue
+			}
+			res.Kept++
+		}
+		keep = append(keep, p)
+	}
+	st.Proxies = keep
+	return res
+}

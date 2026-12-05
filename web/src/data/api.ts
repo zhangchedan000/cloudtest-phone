@@ -1,4 +1,4 @@
-import type { FieldSetting, Group, Phone, Proxy, ProxyCheck, DeviceModel } from './types'
+import type { FieldSetting, Group, Phone, Proxy, ProxyCheck, DeviceModel, SubStatus } from './types'
 
 /**
  * 管家程序的接口。管理页由管家程序自己提供，所以地址就是当前网页的 /api/。
@@ -112,6 +112,8 @@ export interface AIInfo {
 }
 export interface AIAction { time: string; ip: string; tool: string; args?: Record<string, unknown>; ms?: number; ok: boolean; error?: string }
 
+export type ImportResult = { added: number; duplicates: number; updated?: number; removed?: number; skipped?: string[] }
+
 export const api = {
   ai: (probe = false) => call<AIInfo>('GET', `/ai${probe ? '?probe=1' : ''}`),
   setAIEnabled: (enabled: boolean) => call<{ enabled: boolean }>('PUT', '/ai', { enabled }),
@@ -161,7 +163,9 @@ export const api = {
   createProxy: (proxy: Omit<Proxy, 'id'>, sid?: string) => call<Proxy>('POST', '/proxies', proxy, sid),
   checkProxy: (id: string, sid?: string) => call<ProxyCheck>('POST', `/proxies/${id}/check`, undefined, sid),
   deleteProxy: (id: string, sid?: string) => call('DELETE', `/proxies/${id}`, undefined, sid),
-  importProxies: (req: { url?: string; text?: string; note?: string }, sid?: string) => call<{ added: number; duplicates: number; skipped?: string[] }>('POST', '/proxies/import', req, sid),
+  updateProxy: (p: Pick<Proxy, 'id' | 'name' | 'protocol' | 'address' | 'note'>, sid?: string) => call<Proxy>('PUT', `/proxies/${p.id}`, p, sid),
+  importProxies: (req: { url?: string; text?: string; note?: string }, sid?: string) => call<ImportResult>('POST', '/proxies/import', req, sid),
+  refreshSubscription: (id: string, sid?: string) => call<{ status: SubStatus; skipped?: string[] }>('POST', `/proxies/${id}/refresh`, undefined, sid),
   backups: (sid?: string) => call<Backup[]>('GET', '/backups', undefined, sid),
   /** 在后台备份（开着的手机会先关机，备份完再开回来）。 */
   backup: (id: string, note: string) => call('POST', `/phones/${id}/backup`, { note }),

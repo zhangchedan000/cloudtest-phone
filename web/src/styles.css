@@ -369,3 +369,8 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 
 /* 长列表折叠：表格下面居中一个「展开全部 / 收起」 */
 .pp-fold-bar { display: flex; justify-content: center; padding: 6px 0 2px; border-top: 1px solid var(--ant-color-border-secondary, #f0f0f0); }
+
+/* 代理页标题、订阅三层展开（2026-12-05，照用户参考图） */
+.pp-page-head { display: flex; align-items: baseline; gap: 12px; }
+.pp-page-head b { font-size: 18px; }
+.pp-node-detail { margin: 4px 0 4px 8px; background: var(--fb-surface); }

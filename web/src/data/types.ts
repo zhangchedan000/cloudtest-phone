@@ -137,7 +137,13 @@ export interface Proxy {
   address: string
   note?: string
   check?: ProxyCheck
+  /** 从哪个订阅来的（订阅那条的 id）：订阅自动更新按它找节点。 */
+  sub?: string
+  /** 只有订阅那条有：上次自动更新的结果。 */
+  subStatus?: SubStatus
 }
+
+export interface SubStatus { updatedAt: string; ok: boolean; error?: string; nodes: number; added?: number; updated?: number; removed?: number; kept?: number }
 
 export interface Group { id: string; name: string; color: string; serverId?: string }
 
