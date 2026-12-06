@@ -42,6 +42,9 @@ type Options struct {
 // CheckGroup 检测入口背后的分组名。
 const CheckGroup = "pp-check"
 
+// DNSGroup 手机 DNS（DoH）出门走的分组：手机在用的节点挨个试，都不通才直连（踩坑 #217）。
+const DNSGroup = "pp-dns"
+
 // Result 生成的配置，以及哪些设备没能分到出口（会被拦截，管理页要提示）。
 type Result struct {
 	YAML    string
@@ -178,7 +181,19 @@ func Build(st store.State, opt Options) Result {
 	// 现在手机拿到真实的公网 IP（DoH 查的，不走宿主机系统 DNS）；连接时下面的 sniffer 从 TLS / HTTP / QUIC 里读出域名，
 	// 交给节点按域名去连（节点那头解析）——访问的服务器还是节点当地的，和以前 fake-ip 效果一样。
 	b.WriteString("  ipv6: false\n  enhanced-mode: redir-host\n")
-	b.WriteString("  default-nameserver: [1.1.1.1, 8.8.8.8]\n  nameserver: [\"https://1.1.1.1/dns-query\"]\n")
+	// 2026-12-06（踩坑 #217）：DoH 查询本身也要走代理节点。以前它从宿主机直连 1.1.1.1，板子网络在国外或经路由器代理时没事；
+	// 用户把板子在路由器上设成直连（国内出口）后，1.1.1.1 被墙，所有手机查不到域名 → 管理页每 2 分钟报「上不了外网」。
+	// 现在 DoH 走 pp-dns 分组（手机正在用的节点里挑能用的，都不行最后才直连），不管板子在哪都能查。
+	dnsNames := make([]string, 0, len(used))
+	for _, ob := range used {
+		dnsNames = append(dnsNames, ob["name"].(string))
+	}
+	sort.Strings(dnsNames)
+	doh := `"https://1.1.1.1/dns-query"`
+	if len(dnsNames) > 0 {
+		doh = `"https://1.1.1.1/dns-query#` + DNSGroup + `", "https://8.8.8.8/dns-query#` + DNSGroup + `"`
+	}
+	b.WriteString("  default-nameserver: [1.1.1.1, 8.8.8.8]\n  nameserver: [" + doh + "]\n")
 	// 解析「节点服务器自己的域名」用宿主机系统 DNS（踩坑 #123）：和宿主机本身连节点的效果一致。
 	// 板子在家里的网络下，路由器（iStoreOS + OpenClash 假 IP 模式）会拦所有 DNS：被墙的节点域名拿到 198.18 假地址，
 	// 连过去由路由器代理转发——家里别的设备能用这些节点就是靠这个。mihomo 原来用 1.1.1.1 / 阿里 DoH 拿到真实 IP，
@@ -203,9 +218,22 @@ func Build(st store.State, opt Options) Result {
 		}
 		fmt.Fprintf(&b, "  - %s\n", line)
 	}
+	var groups []map[string]any
+	if len(dnsNames) > 0 {
+		groups = append(groups, map[string]any{"name": DNSGroup, "type": "fallback", "proxies": append(dnsNames, "DIRECT"),
+			"url": "https://www.gstatic.com/generate_204", "interval": 300, "lazy": true})
+	}
 	if opt.CheckPort > 0 {
-		group, _ := json.Marshal(map[string]any{"name": CheckGroup, "type": "select", "proxies": append([]string{"REJECT"}, checkable...)})
-		fmt.Fprintf(&b, "proxy-groups:\n  - %s\n", group)
+		groups = append(groups, map[string]any{"name": CheckGroup, "type": "select", "proxies": append([]string{"REJECT"}, checkable...)})
+	}
+	if len(groups) > 0 {
+		b.WriteString("proxy-groups:\n")
+		for _, g := range groups {
+			line, _ := json.Marshal(g)
+			fmt.Fprintf(&b, "  - %s\n", line)
+		}
+	}
+	if opt.CheckPort > 0 {
 		fmt.Fprintf(&b, "listeners:\n  - {name: pp-check-in, type: mixed, listen: 127.0.0.1, port: %d, proxy: %s}\n", opt.CheckPort, CheckGroup)
 	}
 	b.WriteString("rules:\n")

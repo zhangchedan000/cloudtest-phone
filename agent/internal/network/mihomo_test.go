@@ -86,3 +86,21 @@ func TestProxyServerNameserver(t *testing.T) {
 		t.Fatalf("缺 proxy-server-nameserver：\n%s", y)
 	}
 }
+
+// 手机 DNS（DoH）走手机在用的节点，最后才直连：板子出口在国内时 1.1.1.1 直连不通（踩坑 #217）。
+func TestDNSGoesThroughProxies(t *testing.T) {
+	y := Build(state(), Options{TProxyPort: 7893, DNSListen: "10.88.0.1:1053"}).YAML
+	for _, want := range []string{
+		`nameserver: ["https://1.1.1.1/dns-query#pp-dns", "https://8.8.8.8/dns-query#pp-dns"]`,
+		`"name":"pp-dns"`, `"proxies":["px-p1","px-p2","DIRECT"]`, `"type":"fallback"`,
+	} {
+		if !strings.Contains(y, want) {
+			t.Fatalf("配置里缺 %q：\n%s", want, y)
+		}
+	}
+	// 没有手机在用代理：没有分组可引用，DoH 直接查
+	e := Build(store.State{}, Options{TProxyPort: 7893, DNSListen: "10.88.0.1:1053"}).YAML
+	if !strings.Contains(e, `nameserver: ["https://1.1.1.1/dns-query"]`) || strings.Contains(e, "pp-dns") {
+		t.Fatalf("没代理时不该引用 pp-dns：\n%s", e)
+	}
+}
