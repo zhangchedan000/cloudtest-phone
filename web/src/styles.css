@@ -520,3 +520,10 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
   .pp-ai-shell { flex-direction: column; }
   .pp-ai-nav { position: static; height: auto; flex: none; border-right: 0; border-bottom: 1px solid var(--fb-line); padding: 8px; }
 }
+
+/* 设置 → 字号滑块（2026-12-06 用户要求：拖动自由调） */
+.pp-set-font { display: flex; align-items: center; gap: 8px; width: 340px; max-width: 52vw; }
+.pp-set-font .ant-slider { flex: 1; margin: 0 4px; }
+.pp-set-font-a { color: var(--fb-text-muted); font-weight: 600; line-height: 1; }
+.pp-set-font-a.small { font-size: 12px; }
+.pp-set-font-a.big { font-size: 18px; }

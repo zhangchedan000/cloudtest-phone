@@ -3,13 +3,13 @@ import {
   DatabaseOutlined, EyeOutlined, FontSizeOutlined, FolderOpenOutlined, GlobalOutlined, InfoCircleOutlined, LoadingOutlined,
   LoginOutlined, PoweroffOutlined, ReloadOutlined, SaveOutlined,
 } from '@ant-design/icons'
-import { App, Button, Radio, Space, Switch, Tag } from 'antd'
+import { App, Button, Radio, Slider, Space, Switch, Tag } from 'antd'
 import { PageHeader } from '@/components/bits'
 import { useEffect, useRef, useState } from 'react'
 import { api } from '@/data/api'
 import { usePersisted } from '@/data/persist'
 import { applyTheme, useTheme } from '@/theme'
-import { FONT_OPTIONS, setFontPref, useFontPref, useFontPx } from '@/theme/fontScale'
+import { DEFAULT_PX, MAX_PX, MIN_PX, setFontPx, STEP_PX, useFontPx } from '@/theme/fontScale'
 
 /** 客户端（Electron）通过 preload 暴露的设置桥；浏览器里没有就是 undefined。 */
 interface ClientPrefs { closeBehavior?: 'quit' | 'minimize'; autoStart?: boolean; clientBuild?: string }
@@ -24,7 +24,6 @@ const pp = (): PP | undefined => (window as unknown as { pp?: PP }).pp
 export function SettingsPage() {
   const { message, modal } = App.useApp()
   const theme = useTheme()
-  const fontPref = useFontPref()
   const fontPx = useFontPx()
   const [onlyRunning, setOnlyRunning] = usePersisted('pp.onlyRunning', false)
   const [client, setClient] = useState<ClientPrefs | null>(null)
@@ -84,9 +83,14 @@ export function SettingsPage() {
         <div className="pp-set-card-head"><BgColorsOutlined /><span>通用</span></div>
         <Row icon={<BgColorsOutlined />} title="深色主题" desc="浅色 / 深色界面"
           right={<Switch checked={theme.mode === 'dark'} onChange={(on) => applyTheme({ ...theme, mode: on ? 'dark' : 'light' })} />} />
-        <Row icon={<FontSizeOutlined />} title="字号" desc={`界面文字大小（现在是 ${fontPx}px；「小」是以前的大小）`}
-          right={<Radio.Group value={fontPref} onChange={(e) => setFontPref(e.target.value)}
-            options={FONT_OPTIONS} optionType="button" buttonStyle="solid" />} />
+        <Row icon={<FontSizeOutlined />} title="字号" desc={`拖动滑块调整界面文字大小，马上生效（现在 ${fontPx}px，默认 ${DEFAULT_PX}px）`}
+          right={<div className="pp-set-font">
+            <span className="pp-set-font-a small">A</span>
+            <Slider min={MIN_PX} max={MAX_PX} step={STEP_PX} value={fontPx} onChange={setFontPx}
+              tooltip={{ formatter: (v) => `${v}px` }} />
+            <span className="pp-set-font-a big">A</span>
+            <Button size="small" type="link" disabled={fontPx === DEFAULT_PX} onClick={() => setFontPx(DEFAULT_PX)}>恢复默认</Button>
+          </div>} />
         <Row icon={<PoweroffOutlined />} title="关闭行为" desc="点右上角关闭按钮时" extra={onlyClient}
           right={<Radio.Group disabled={!inClient} value={client?.closeBehavior ?? 'minimize'} onChange={(e) => setClientPref('closeBehavior', e.target.value)}
             options={[{ value: 'minimize', label: '缩到托盘' }, { value: 'quit', label: '退出' }]} optionType="button" buttonStyle="solid" />} />
