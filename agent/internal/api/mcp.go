@@ -64,18 +64,57 @@ func (m *mcpState) init() {
 	})
 }
 
-// SetAIToken 设置 AI 专用口令（只能用 /mcp，不能用 /api）。
+// SetAIToken 设置环境变量里的 AI 专用口令（main 启动时调）；它只作为「迁移成默认钥匙」的来源，鉴权走 keys。
 func (s *Server) SetAIToken(t string) {
 	s.aiMu.Lock()
 	s.aiToken = strings.TrimSpace(t)
 	s.aiMu.Unlock()
 }
 
-// aiState 当前 AI 专用口令、AI 控制是否被关掉。
-func (s *Server) aiState() (token string, off bool) {
+// aiOffNow AI 控制是不是被管理页关掉了。
+func (s *Server) aiOffNow() bool {
 	s.aiMu.RLock()
 	defer s.aiMu.RUnlock()
-	return s.aiToken, s.aiOff
+	return s.aiOff
+}
+
+// aiConfigured 有没有可用的 /mcp 入口：有钥匙，或设了管理口令（管理口令也能连 /mcp）。
+func (s *Server) aiConfigured() bool {
+	s.aiMu.RLock()
+	defer s.aiMu.RUnlock()
+	return len(s.aiKeys) > 0 || s.token != ""
+}
+
+// mcpToolCategory 每个工具属于哪一类动作（按钥匙权限放行）；不在表里的（wait）谁都能用。
+var mcpToolCategory = map[string]string{
+	"list_phones": actView, "screenshot": actView, "ui_elements": actView, "list_apps": actView,
+	"tap": actControl, "long_press": actControl, "swipe": actControl, "type_text": actControl, "press_key": actControl, "launch_app": actControl,
+	"phone_start": actPower, "phone_stop": actPower,
+}
+
+// touchKey 记一把钥匙的「最近使用」时间；节流落盘（最多每分钟写一次），别每次操作都重写设置文件。
+func (s *Server) touchKey(id string) {
+	if id == "" {
+		return // 管理口令，不是列表里的钥匙
+	}
+	now := time.Now()
+	s.aiMu.Lock()
+	found := false
+	for i := range s.aiKeys {
+		if s.aiKeys[i].ID == id {
+			s.aiKeys[i].LastUsed = now.Format(time.RFC3339)
+			found = true
+			break
+		}
+	}
+	save := found && now.Sub(s.aiLastUsedSaved) > time.Minute
+	if save {
+		s.aiLastUsedSaved = now
+	}
+	s.aiMu.Unlock()
+	if save {
+		_ = s.saveAISettings()
+	}
 }
 
 type rpcReq struct {
@@ -111,19 +150,32 @@ func clientIP(r *http.Request) string {
 	return host
 }
 
-// mcpTokenOK 口令对不对：AI 专用口令或管理口令都行。
-func (s *Server) mcpTokenOK(got string) bool {
+// mcpAuth 校验口令并找出是哪把钥匙。
+// status："ok" 放行 / "bad" 口令不对 / "disabled" 停用 / "expired" 过期（后两种说明口令本身对，是真主人）。
+// 管理口令（PP_TOKEN）算一把全权虚拟钥匙「管理口令」（ID 为空，不在列表里）。
+func (s *Server) mcpAuth(got string) (aiKey, string) {
 	if got == "" {
-		return false
+		return aiKey{}, "bad"
 	}
-	ok := false
-	ai, _ := s.aiState()
-	for _, want := range []string{ai, s.token} {
-		if want != "" && subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1 {
-			ok = true
+	if s.token != "" && subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) == 1 {
+		return aiKey{Name: "管理口令", Actions: allActionList()}, "ok"
+	}
+	s.aiMu.RLock()
+	defer s.aiMu.RUnlock()
+	for i := range s.aiKeys {
+		if subtle.ConstantTimeCompare([]byte(got), []byte(s.aiKeys[i].Secret)) == 1 {
+			k := s.aiKeys[i]
+			switch {
+			case k.Disabled:
+				return k, "disabled"
+			case k.expired():
+				return k, "expired"
+			default:
+				return k, "ok"
+			}
 		}
 	}
-	return ok
+	return aiKey{}, "bad"
 }
 
 func (s *Server) mcpTooManyFails(ip string) bool {
@@ -165,12 +217,11 @@ func (s *Server) mcpFail(ip string) {
 func (s *Server) mcpHandler(w http.ResponseWriter, r *http.Request) {
 	s.mcp.init()
 	w.Header().Set("Cache-Control", "no-store")
-	ai, off := s.aiState()
-	if ai == "" && s.token == "" {
-		writeErr(w, http.StatusNotFound, "AI 接口没开（没设口令）")
+	if !s.aiConfigured() {
+		writeErr(w, http.StatusNotFound, "AI 接口没开（还没有钥匙）")
 		return
 	}
-	if off {
+	if s.aiOffNow() {
 		writeErr(w, http.StatusForbidden, "AI 控制已在管理页关掉")
 		return
 	}
@@ -179,18 +230,28 @@ func (s *Server) mcpHandler(w http.ResponseWriter, r *http.Request) {
 	if p := r.PathValue("token"); p != "" {
 		got = p
 	}
-	// 被锁的 IP：口令对照样放行。Claude 云端连接器是很多人共用出口 IP，别人乱试不能把真主人也锁在外面；
+	k, status := s.mcpAuth(got)
+	// 被锁的 IP：口令对（哪怕过期/停用）照样放行。Claude 云端连接器是很多人共用出口 IP，别人乱试不能把真主人也锁在外面；
 	// 锁住时错的口令直接拒、不再计数（钥匙是 128 位随机数，靠猜猜不中）。
-	if s.mcpTooManyFails(ip) && !s.mcpTokenOK(got) {
+	if s.mcpTooManyFails(ip) && status == "bad" {
 		writeErr(w, http.StatusTooManyRequests, "口令错误太多次，稍后再试")
 		return
 	}
-	if !s.mcpTokenOK(got) {
-		if got != "" { // 没带口令不算猜错（管理页测外网通不通就是不带口令来敲门）
-			s.mcpFail(ip)
+	if status != "ok" {
+		if status == "bad" {
+			if got != "" { // 没带口令不算猜错（管理页测外网通不通就是不带口令来敲门）
+				s.mcpFail(ip)
+			}
+			w.Header().Set("WWW-Authenticate", `Bearer realm="prism-phone"`)
+			writeErr(w, http.StatusUnauthorized, "口令不对")
+			return
 		}
-		w.Header().Set("WWW-Authenticate", `Bearer realm="prism-phone"`)
-		writeErr(w, http.StatusUnauthorized, "口令不对")
+		// 口令本身对，但这把钥匙被停用 / 过期：不计失败、不锁，明确说原因
+		msg := "这把钥匙已停用"
+		if status == "expired" {
+			msg = "这把钥匙已过期，到管理页续期后再用"
+		}
+		writeErr(w, http.StatusForbidden, msg)
 		return
 	}
 	if r.Method == http.MethodGet {
@@ -221,7 +282,7 @@ func (s *Server) mcpHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		var out []rpcResp
 		for _, q := range reqs {
-			if resp, ok := s.mcpDispatch(r.Context(), ip, q); ok {
+			if resp, ok := s.mcpDispatch(r.Context(), ip, k, q); ok {
 				out = append(out, resp)
 			}
 		}
@@ -237,7 +298,7 @@ func (s *Server) mcpHandler(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, rpcResp{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcErr{-32700, "JSON 解析失败"}})
 		return
 	}
-	resp, ok := s.mcpDispatch(r.Context(), ip, q)
+	resp, ok := s.mcpDispatch(r.Context(), ip, k, q)
 	if !ok {
 		w.WriteHeader(http.StatusAccepted) // 通知类消息没有回复
 		return
@@ -245,8 +306,8 @@ func (s *Server) mcpHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// mcpDispatch 处理一条 JSON-RPC；第二个返回值 false = 是通知、不用回复。
-func (s *Server) mcpDispatch(ctx context.Context, ip string, q rpcReq) (rpcResp, bool) {
+// mcpDispatch 处理一条 JSON-RPC；第二个返回值 false = 是通知、不用回复。k 是这次用的钥匙（按它校验权限、记日志）。
+func (s *Server) mcpDispatch(ctx context.Context, ip string, k aiKey, q rpcReq) (rpcResp, bool) {
 	if len(q.ID) == 0 || string(q.ID) == "null" {
 		return rpcResp{}, false // 通知（notifications/initialized 等）
 	}
@@ -289,9 +350,10 @@ func (s *Server) mcpDispatch(ctx context.Context, ip string, q rpcReq) (rpcResp,
 			return resp, true
 		}
 		start := time.Now()
-		res, err := s.mcpCall(ctx, p.Name, p.Arguments)
+		res, err := s.mcpCall(ctx, k, p.Name, p.Arguments)
 		<-s.mcp.inflight
-		s.mcpAudit(ip, p.Name, p.Arguments, err, time.Since(start))
+		s.touchKey(k.ID)
+		s.mcpAudit(ip, k, p.Name, p.Arguments, err, time.Since(start))
 		if err != nil {
 			resp.Result = toolErr(err.Error())
 		} else {
@@ -489,9 +551,13 @@ func (s *Server) withShot(ctx context.Context, id string, a map[string]any, msg 
 	return map[string]any{"content": []any{map[string]any{"type": "text", "text": fmt.Sprintf("%s。当前画面（%v）：", msg, note)}, img}}, nil
 }
 
-func (s *Server) mcpCall(ctx context.Context, name string, a map[string]any) (map[string]any, error) {
+func (s *Server) mcpCall(ctx context.Context, k aiKey, name string, a map[string]any) (map[string]any, error) {
 	if a == nil {
 		a = map[string]any{}
+	}
+	// 动作权限：这把钥匙能不能做这一类动作（wait 不在表里，谁都能用）。
+	if cat := mcpToolCategory[name]; cat != "" && !k.allows(cat) {
+		return nil, fmt.Errorf("这把钥匙没有「%s」权限", actionLabels[cat])
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
@@ -499,9 +565,15 @@ func (s *Server) mcpCall(ctx context.Context, name string, a map[string]any) (ma
 	case "list_phones":
 		list := s.svc.List(ctx)
 		sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
-		var b strings.Builder
-		fmt.Fprintf(&b, "共 %d 台：\n", len(list))
+		var shown []phones.PhoneView
 		for _, p := range list {
+			if k.canPhone(p.ID) { // 只给这把钥匙管得到的手机
+				shown = append(shown, p)
+			}
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "共 %d 台：\n", len(shown))
+		for _, p := range shown {
 			fmt.Fprintf(&b, "- ID %s｜%s｜%s｜安卓 %d\n", p.ID, p.Name, p.Status, p.AndroidVersion)
 		}
 		return toolText(b.String()), nil
@@ -524,6 +596,9 @@ func (s *Server) mcpCall(ctx context.Context, name string, a map[string]any) (ma
 	p, err := s.resolvePhone(ctx, a["phone"])
 	if err != nil {
 		return nil, err
+	}
+	if !k.canPhone(p.ID) {
+		return nil, fmt.Errorf("这把钥匙不能操作手机「%s」（权限里没给这台）", p.Name)
 	}
 	id := p.ID
 	if (name == "phone_start" || name == "phone_stop") && s.svc.JobRunning(id) {
@@ -711,8 +786,8 @@ func truncRunes(s string, n int) string {
 	return string(r[:n]) + "…"
 }
 
-// mcpAudit 记一笔 AI 操作（输入的文字只记前 50 个字）。
-func (s *Server) mcpAudit(ip, tool string, args map[string]any, err error, took time.Duration) {
+// mcpAudit 记一笔 AI 操作（输入的文字只记前 50 个字）；带上是哪把钥匙（备注名 + ID），日志按备注名分组。
+func (s *Server) mcpAudit(ip string, key aiKey, tool string, args map[string]any, err error, took time.Duration) {
 	if s.aiDir() == "" {
 		return
 	}
@@ -723,7 +798,7 @@ func (s *Server) mcpAudit(ip, tool string, args map[string]any, err error, took 
 		}
 		safe[k] = v
 	}
-	rec := map[string]any{"time": time.Now().Format(time.RFC3339), "ip": ip, "tool": tool, "args": safe, "ms": took.Milliseconds(), "ok": err == nil}
+	rec := map[string]any{"time": time.Now().Format(time.RFC3339), "ip": ip, "key": key.Name, "keyId": key.ID, "tool": tool, "args": safe, "ms": took.Milliseconds(), "ok": err == nil}
 	if err != nil {
 		rec["error"] = err.Error()
 	}

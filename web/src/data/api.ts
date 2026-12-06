@@ -101,25 +101,53 @@ export interface TrashItem { name: string; phoneId: string; kind: 'delete' | 're
 
 export interface InputRequest { kind: 'tap' | 'swipe' | 'drag' | 'dragstart' | 'dragmove' | 'dragend' | 'text' | 'key' | 'rotate'; /** 坐标是横屏画面上的（群控换算用） */ landscape?: boolean; x?: number; y?: number; x2?: number; y2?: number; durationMs?: number; text?: string; key?: string; /** 电脑键盘打字：按人的节奏发、中文粘完放回原剪贴板 */ human?: boolean }
 
-/** AI 接入（「API」页）：连接地址、钥匙、开关、外网隧道。 */
+/** 一把 AI 钥匙：备注名 + 口令 + 权限（能操作哪些手机 + 能做哪些动作）+ 有效期。 */
+export type AIActionKind = 'view' | 'control' | 'power'
+export interface AIKey {
+  id: string
+  name: string
+  secret: string
+  /** 能操作哪些手机的 ID；空 = 所有手机 */
+  phones?: string[]
+  /** 能做哪些动作：view 看 / control 控制 / power 开关机 */
+  actions: AIActionKind[]
+  /** 到期时间（ISO）；空 = 永久 */
+  expiresAt?: string
+  /** 手动停用 */
+  disabled?: boolean
+  createdAt?: string
+  lastUsed?: string
+}
+
+/** AI 接入（「API」页）：连接地址、钥匙列表、开关、外网隧道。 */
 export interface AIInfo {
   enabled: boolean
-  token: string
+  keys: AIKey[]
   lanUrl: string
   lanUrls: string[]
   publicUrl?: string
   tunnel: { configured: boolean; running: boolean; reachable?: 'ok' | 'offline' | 'error'; detail?: string }
 }
-export interface AIAction { time: string; ip: string; tool: string; args?: Record<string, unknown>; ms?: number; ok: boolean; error?: string }
+export interface AIAction { time: string; ip: string; tool: string; args?: Record<string, unknown>; ms?: number; ok: boolean; error?: string; key?: string; keyId?: string }
+
+/** 新建 / 修改钥匙的入参：days 给固定天数（0=永久），expiresAt 给自选到期日（YYYY-MM-DD 或 ISO）。 */
+export interface AIKeyInput { name?: string; phones?: string[]; actions?: AIActionKind[]; days?: number; expiresAt?: string; disabled?: boolean }
 
 export type ImportResult = { added: number; duplicates: number; updated?: number; removed?: number; skipped?: string[] }
 
 export const api = {
   ai: (probe = false) => call<AIInfo>('GET', `/ai${probe ? '?probe=1' : ''}`),
   setAIEnabled: (enabled: boolean) => call<{ enabled: boolean }>('PUT', '/ai', { enabled }),
-  newAIToken: () => call<{ token: string }>('POST', '/ai/token'),
+  /** 新建一把钥匙（备注名 + 权限 + 有效期）。 */
+  createAIKey: (req: AIKeyInput) => call<AIKey>('POST', '/ai/keys', req),
+  /** 改钥匙（只传要改的字段：改名 / 改权限 / 改有效期 / 停用）。 */
+  updateAIKey: (id: string, req: AIKeyInput) => call<AIKey>('PUT', `/ai/keys/${id}`, req),
+  /** 给这把钥匙单独换一个新口令。 */
+  rotateAIKey: (id: string) => call<AIKey>('POST', `/ai/keys/${id}/rotate`),
+  deleteAIKey: (id: string) => call<{ ok: boolean }>('DELETE', `/ai/keys/${id}`),
   setAITunnel: (on: boolean) => call<AIInfo['tunnel']>('POST', '/ai/tunnel', { on }),
-  aiLog: (n = 100) => call<AIAction[]>('GET', `/ai/log?n=${n}`),
+  /** AI 操作记录；给 keyId 就只看这把钥匙的。 */
+  aiLog: (n = 100, keyId?: string) => call<AIAction[]>('GET', `/ai/log?n=${n}${keyId ? `&key=${encodeURIComponent(keyId)}` : ''}`),
   clearAILog: () => call<{ ok: boolean }>('DELETE', '/ai/log'),
   host: (sid?: string) => call<HostInfo>('GET', '/host', undefined, sid),
   renameHost: (name: string, sid?: string) => call<{ name: string }>('PUT', '/host', { name }, sid),

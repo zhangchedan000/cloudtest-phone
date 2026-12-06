@@ -27,9 +27,22 @@ func mcpPost(t *testing.T, url, auth, body string) (int, map[string]any) {
 	return resp.StatusCode, m
 }
 
+// seedKey 直接往内存里塞一把钥匙（测试用，免得走文件迁移）。
+func seedKey(s *Server, k aiKey) {
+	if k.ID == "" {
+		k.ID = newKeyID()
+	}
+	if len(k.Actions) == 0 {
+		k.Actions = allActionList()
+	}
+	s.aiMu.Lock()
+	s.aiKeys = append(s.aiKeys, k)
+	s.aiMu.Unlock()
+}
+
 func TestMCPAuthAndList(t *testing.T) {
 	s := New(nil, nil, nil, "admin-token-0123456789", nil)
-	s.SetAIToken("ai-token-abcdefghijkl")
+	seedKey(s, aiKey{Name: "默认钥匙", Secret: "ai-token-abcdefghijkl"})
 	ts := httptestServer(t, s)
 
 	if code, _ := mcpPost(t, ts+"/mcp", "", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`); code != http.StatusUnauthorized {
@@ -107,6 +120,63 @@ func TestMCPLockoutAfterFails(t *testing.T) {
 	defer s.mcp.failMu.Unlock()
 	if len(s.mcp.fails) != n {
 		t.Fatalf("不带口令的请求不该留记录")
+	}
+}
+
+// TestMCPKeyAuthStates 钥匙的停用 / 过期 / 正常三种状态走 /mcp 的结果。
+func TestMCPKeyAuthStates(t *testing.T) {
+	s := New(nil, nil, nil, "admin-token-0123456789", nil)
+	seedKey(s, aiKey{Name: "停用的", Secret: "disabled-key-aaaaaaaa", Disabled: true})
+	seedKey(s, aiKey{Name: "过期的", Secret: "expired-key-bbbbbbbb", ExpiresAt: "2000-01-01T00:00:00Z"})
+	seedKey(s, aiKey{Name: "永久的", Secret: "good-key-cccccccccc"})
+	ts := httptestServer(t, s)
+
+	if c, _ := mcpPost(t, ts+"/mcp", "disabled-key-aaaaaaaa", initBody); c != http.StatusForbidden {
+		t.Fatalf("停用的钥匙应 403：%d", c)
+	}
+	if c, _ := mcpPost(t, ts+"/mcp", "expired-key-bbbbbbbb", initBody); c != http.StatusForbidden {
+		t.Fatalf("过期的钥匙应 403：%d", c)
+	}
+	if c, _ := mcpPost(t, ts+"/mcp", "good-key-cccccccccc", initBody); c != 200 {
+		t.Fatalf("好的钥匙应能用：%d", c)
+	}
+	// 永久钥匙过期日留空
+	if (&aiKey{}).expired() {
+		t.Fatal("空 ExpiresAt 不该算过期")
+	}
+}
+
+// TestMCPKeyActionPermission 只有「查看」权限的钥匙，tap（控制类）应被拒；拒绝发生在碰 svc 之前。
+func TestMCPKeyActionPermission(t *testing.T) {
+	dir := t.TempDir()
+	s := New(nil, nil, nil, "admin-token-0123456789", nil)
+	s.aiDirOverride = dir
+	seedKey(s, aiKey{Name: "只读", Secret: "view-only-dddddddddd", Actions: []string{actView}})
+	ts := httptestServer(t, s)
+	_, m := mcpPost(t, ts+"/mcp", "view-only-dddddddddd",
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"tap","arguments":{"phone":"x","x":1,"y":2}}}`)
+	res, _ := m["result"].(map[string]any)
+	if res == nil || res["isError"] != true {
+		t.Fatalf("只读钥匙 tap 应报错：%v", m)
+	}
+	txt := ""
+	if cs, ok := res["content"].([]any); ok && len(cs) > 0 {
+		txt, _ = cs[0].(map[string]any)["text"].(string)
+	}
+	if !strings.Contains(txt, "控制") {
+		t.Fatalf("应提示没有控制权限：%q", txt)
+	}
+}
+
+// TestAIKeyScope canPhone 的范围判断。
+func TestAIKeyScope(t *testing.T) {
+	all := &aiKey{}
+	if !all.canPhone("any") {
+		t.Fatal("不限范围应能操作任意手机")
+	}
+	scoped := &aiKey{Phones: []string{"p1", "p2"}}
+	if !scoped.canPhone("p1") || scoped.canPhone("p9") {
+		t.Fatal("限定范围只放行列表内的手机")
 	}
 }
 

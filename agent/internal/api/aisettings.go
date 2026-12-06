@@ -31,9 +31,140 @@ var (
 	aiProbeClient = &http.Client{Timeout: 8 * time.Second}
 )
 
+// 一把 AI 钥匙：有自己的备注名、口令、权限（能操作哪些手机 + 能做哪些动作）和有效期。
+// 多把钥匙存在 ai-settings.json 的 keys 里；日志按备注名分组显示。
+type aiKey struct {
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`              // 备注名（秘钥1、秘钥2……），日志按它分组
+	Secret    string   `json:"secret"`            // 口令本身（pp-ai-...）
+	Phones    []string `json:"phones,omitempty"`  // 能操作哪些手机的 ID；空 = 所有手机
+	Actions   []string `json:"actions,omitempty"` // 能做哪些动作：view 看 / control 控制 / power 开关机
+	ExpiresAt string   `json:"expiresAt,omitempty"` // 到期时间（RFC3339）；空 = 永久
+	Disabled  bool     `json:"disabled,omitempty"`  // 手动停用
+	CreatedAt string   `json:"createdAt,omitempty"`
+	LastUsed  string   `json:"lastUsed,omitempty"` // 最近一次用（节流落盘，不必精确到每次）
+}
+
+// 动作类别（和 MCP 工具一一对应，mcp.go 里 mcpToolCategory 做映射）。
+const (
+	actView    = "view"    // 看：list_phones / screenshot / ui_elements / list_apps
+	actControl = "control" // 控制：tap / long_press / swipe / type_text / press_key / launch_app
+	actPower   = "power"   // 开关机：phone_start / phone_stop
+)
+
+func allActionList() []string    { return []string{actView, actControl, actPower} }
+var actionLabels = map[string]string{actView: "查看", actControl: "控制", actPower: "开关机"}
+
+// allows 这把钥匙有没有某类动作权限（空类别 = 不需要权限，比如 wait）。
+func (k *aiKey) allows(cat string) bool {
+	if cat == "" {
+		return true
+	}
+	for _, a := range k.Actions {
+		if a == cat {
+			return true
+		}
+	}
+	return false
+}
+
+// canPhone 这把钥匙能不能操作这台手机（Phones 空 = 不限，所有手机都行）。
+func (k *aiKey) canPhone(id string) bool {
+	if len(k.Phones) == 0 {
+		return true
+	}
+	for _, p := range k.Phones {
+		if p == id {
+			return true
+		}
+	}
+	return false
+}
+
+// expired 到期了没（空 ExpiresAt = 永久不过期；解析不了按没过期算，不误伤）。
+func (k *aiKey) expired() bool {
+	if k.ExpiresAt == "" {
+		return false
+	}
+	t, err := time.Parse(time.RFC3339, k.ExpiresAt)
+	if err != nil {
+		return false
+	}
+	return time.Now().After(t)
+}
+
+func randHex(n int) (string, error) {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+func newKeyID() string   { h, _ := randHex(6); return "k-" + h }
+func newSecret() string  { h, _ := randHex(16); return "pp-ai-" + h }
+
+// normActions 只留合法动作、去重，固定按 看/控制/开关机 顺序。
+func normActions(in []string) []string {
+	seen := map[string]bool{}
+	for _, x := range in {
+		seen[strings.TrimSpace(x)] = true
+	}
+	var out []string
+	for _, a := range allActionList() {
+		if seen[a] {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// normPhones 去空去重；带 "*" 表示不限 → 返回 nil（所有手机）。
+func normPhones(in []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, p := range in {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if p == "*" {
+			return nil
+		}
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// resolveExpiry 把前端给的有效期（固定天数 days 或自选到期日期 expiresAt）算成 RFC3339 到期时间；都空 = 永久。
+func resolveExpiry(expiresAt string, days *int) (string, error) {
+	if days != nil {
+		if *days <= 0 {
+			return "", nil // 永久
+		}
+		return time.Now().Add(time.Duration(*days) * 24 * time.Hour).Format(time.RFC3339), nil
+	}
+	e := strings.TrimSpace(expiresAt)
+	if e == "" {
+		return "", nil
+	}
+	if t, err := time.Parse(time.RFC3339, e); err == nil {
+		return t.Format(time.RFC3339), nil
+	}
+	// 纯日期（自选到期日）：算到那天结束
+	if t, err := time.ParseInLocation("2006-01-02", e, time.Local); err == nil {
+		return t.Add(24*time.Hour - time.Second).Format(time.RFC3339), nil
+	}
+	return "", fmt.Errorf("到期时间看不懂：%s", e)
+}
+
 type aiSettings struct {
-	Token string `json:"token,omitempty"`
-	Off   bool   `json:"off,omitempty"`
+	Token string  `json:"token,omitempty"` // 旧版单钥匙，仅用于迁移；新版写空
+	Off   bool    `json:"off,omitempty"`
+	Keys  []aiKey `json:"keys,omitempty"`
 }
 
 // aiDir AI 设置和操作记录放的目录（数据目录；测试时用 aiDirOverride）。
@@ -46,33 +177,57 @@ func (s *Server) aiDir() string {
 
 func (s *Server) aiSettingsFile() string { return filepath.Join(s.aiDir(), "ai-settings.json") }
 
-// LoadAISettings 启动时读回管理页改过的 AI 设置（有就覆盖环境变量里的口令）。
+// keysCopy 当前所有钥匙的一份快照（拿出来读/返回，不持锁）。
+func (s *Server) keysCopy() []aiKey {
+	s.aiMu.RLock()
+	defer s.aiMu.RUnlock()
+	return append([]aiKey(nil), s.aiKeys...)
+}
+
+// LoadAISettings 启动时读回管理页改过的 AI 设置（钥匙 + 开关）。
+// 迁移：旧版只有一把 token（文件里的，或环境变量 PP_AI_TOKEN）→ 转成一把全权钥匙「默认钥匙」。
 func (s *Server) LoadAISettings() {
 	if s.aiDir() == "" {
 		return
 	}
-	b, err := os.ReadFile(s.aiSettingsFile())
-	if err != nil {
-		return
-	}
 	var st aiSettings
-	if json.Unmarshal(b, &st) != nil {
-		return
+	if b, err := os.ReadFile(s.aiSettingsFile()); err == nil {
+		if json.Unmarshal(b, &st) != nil {
+			return
+		}
 	}
+	migrated := false
 	s.aiMu.Lock()
-	if len(st.Token) >= 16 && st.Token != s.token {
-		s.aiToken = st.Token
-	}
 	s.aiOff = st.Off
+	s.aiKeys = st.Keys
+	if len(s.aiKeys) == 0 {
+		old := ""
+		if len(st.Token) >= 16 && st.Token != s.token {
+			old = st.Token
+		} else if len(s.aiToken) >= 16 && s.aiToken != s.token {
+			old = s.aiToken // 环境变量 PP_AI_TOKEN（main 先 SetAIToken 再 LoadAISettings）
+		}
+		if old != "" {
+			s.aiKeys = []aiKey{{ID: newKeyID(), Name: "默认钥匙", Secret: old, Actions: allActionList(), CreatedAt: time.Now().Format(time.RFC3339)}}
+			migrated = true
+		}
+	}
 	s.aiMu.Unlock()
+	if migrated {
+		_ = s.saveAISettings() // 把旧 token 落成 keys 结构
+	}
 }
 
 func (s *Server) saveAISettings() error {
 	if s.aiDir() == "" {
 		return errors.New("没有数据目录")
 	}
-	tok, off := s.aiState()
-	b, _ := json.Marshal(aiSettings{Token: tok, Off: off})
+	s.aiMu.RLock()
+	st := aiSettings{Off: s.aiOff, Keys: append([]aiKey(nil), s.aiKeys...)}
+	s.aiMu.RUnlock()
+	b, _ := json.Marshal(st)
+	s.aiSaveMu.Lock()
+	defer s.aiSaveMu.Unlock()
 	p := s.aiSettingsFile()
 	tmp := p + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
@@ -116,7 +271,7 @@ type aiTunnelInfo struct {
 
 type aiInfo struct {
 	Enabled   bool         `json:"enabled"`
-	Token     string       `json:"token"`
+	Keys      []aiKey      `json:"keys"`
 	LanURL    string       `json:"lanUrl"`
 	LanURLs   []string     `json:"lanUrls"`
 	PublicURL string       `json:"publicUrl,omitempty"`
@@ -207,7 +362,11 @@ func (s *Server) MCPHandler() http.Handler {
 
 // GET /api/ai[?probe=1]
 func (s *Server) aiGet(w http.ResponseWriter, r *http.Request) {
-	tok, off := s.aiState()
+	off := s.aiOffNow()
+	keys := s.keysCopy()
+	if keys == nil {
+		keys = []aiKey{}
+	}
 	tun, pub := s.tunnelInfo(r.Context(), r.URL.Query().Get("probe") == "1")
 	lan := s.lanURLs(r)
 	first := ""
@@ -217,7 +376,7 @@ func (s *Server) aiGet(w http.ResponseWriter, r *http.Request) {
 	if pub != "" {
 		pub += "/mcp"
 	}
-	writeJSON(w, http.StatusOK, aiInfo{Enabled: !off, Token: tok, LanURL: first, LanURLs: lan, PublicURL: pub, Tunnel: tun})
+	writeJSON(w, http.StatusOK, aiInfo{Enabled: !off, Keys: keys, LanURL: first, LanURLs: lan, PublicURL: pub, Tunnel: tun})
 }
 
 // PUT /api/ai {"enabled":bool}
@@ -239,20 +398,197 @@ func (s *Server) aiSet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"enabled": *body.Enabled})
 }
 
-// POST /api/ai/token 换一把新的 AI 钥匙（旧的马上失效）。
-func (s *Server) aiNewToken(w http.ResponseWriter, r *http.Request) {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
+const aiMaxKeys = 100
+
+var (
+	errKeyNotFound = errors.New("找不到这把钥匙")
+	errKeySave     = errors.New("保存失败")
+)
+
+// withKey 找到钥匙、改它、落盘；返回改完的副本。
+func (s *Server) withKey(id string, fn func(*aiKey) error) (aiKey, error) {
+	s.aiMu.Lock()
+	idx := -1
+	for i := range s.aiKeys {
+		if s.aiKeys[i].ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		s.aiMu.Unlock()
+		return aiKey{}, errKeyNotFound
+	}
+	if fn != nil {
+		if err := fn(&s.aiKeys[idx]); err != nil {
+			s.aiMu.Unlock()
+			return aiKey{}, err
+		}
+	}
+	k := s.aiKeys[idx]
+	s.aiMu.Unlock()
+	if err := s.saveAISettings(); err != nil {
+		return aiKey{}, fmt.Errorf("%w：%v", errKeySave, err)
+	}
+	return k, nil
+}
+
+// keyErr 按错误类型回合适的状态码。
+func (s *Server) keyErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, errKeyNotFound):
+		writeErr(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, errKeySave):
 		writeErr(w, http.StatusInternalServerError, err.Error())
+	default:
+		writeErr(w, http.StatusBadRequest, err.Error())
+	}
+}
+
+func checkKeyName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", errors.New("给钥匙起个备注名（比如 秘钥1）")
+	}
+	if len([]rune(name)) > 40 {
+		return "", errors.New("备注名最多 40 个字")
+	}
+	return name, nil
+}
+
+// POST /api/ai/keys 新建一把钥匙（备注名 + 能操作哪些手机 + 能做哪些动作 + 有效期）。
+func (s *Server) aiCreateKey(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name      string   `json:"name"`
+		Phones    []string `json:"phones"`
+		Actions   []string `json:"actions"`
+		ExpiresAt string   `json:"expiresAt"`
+		Days      *int     `json:"days"`
+	}
+	if err := decode(r, &body); err != nil {
+		fail(w, err)
 		return
 	}
-	tok := "pp-ai-" + hex.EncodeToString(b)
-	s.SetAIToken(tok)
+	name, err := checkKeyName(body.Name)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	actions := normActions(body.Actions)
+	if len(actions) == 0 {
+		writeErr(w, http.StatusBadRequest, "至少选一种权限（查看 / 控制 / 开关机）")
+		return
+	}
+	exp, err := resolveExpiry(body.ExpiresAt, body.Days)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	k := aiKey{ID: newKeyID(), Name: name, Secret: newSecret(), Phones: normPhones(body.Phones),
+		Actions: actions, ExpiresAt: exp, CreatedAt: time.Now().Format(time.RFC3339)}
+	s.aiMu.Lock()
+	if len(s.aiKeys) >= aiMaxKeys {
+		s.aiMu.Unlock()
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("钥匙太多了（最多 %d 把），先删掉不用的", aiMaxKeys))
+		return
+	}
+	s.aiKeys = append(s.aiKeys, k)
+	s.aiMu.Unlock()
 	if err := s.saveAISettings(); err != nil {
 		writeErr(w, http.StatusInternalServerError, "保存失败："+err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"token": tok})
+	writeJSON(w, http.StatusCreated, k)
+}
+
+// PUT /api/ai/keys/{id} 改钥匙：备注名 / 手机范围 / 动作权限 / 有效期 / 停用（只改传来的字段）。
+func (s *Server) aiUpdateKey(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name      *string   `json:"name"`
+		Phones    *[]string `json:"phones"`
+		Actions   *[]string `json:"actions"`
+		ExpiresAt *string   `json:"expiresAt"`
+		Days      *int      `json:"days"`
+		Disabled  *bool     `json:"disabled"`
+	}
+	if err := decode(r, &body); err != nil {
+		fail(w, err)
+		return
+	}
+	k, err := s.withKey(r.PathValue("id"), func(k *aiKey) error {
+		if body.Name != nil {
+			n, err := checkKeyName(*body.Name)
+			if err != nil {
+				return err
+			}
+			k.Name = n
+		}
+		if body.Phones != nil {
+			k.Phones = normPhones(*body.Phones)
+		}
+		if body.Actions != nil {
+			a := normActions(*body.Actions)
+			if len(a) == 0 {
+				return errors.New("至少选一种权限（查看 / 控制 / 开关机）")
+			}
+			k.Actions = a
+		}
+		if body.Days != nil || body.ExpiresAt != nil {
+			exp := ""
+			if body.ExpiresAt != nil {
+				exp = *body.ExpiresAt
+			}
+			e, err := resolveExpiry(exp, body.Days)
+			if err != nil {
+				return err
+			}
+			k.ExpiresAt = e
+		}
+		if body.Disabled != nil {
+			k.Disabled = *body.Disabled
+		}
+		return nil
+	})
+	if err != nil {
+		s.keyErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, k)
+}
+
+// POST /api/ai/keys/{id}/rotate 给这把钥匙单独换一个新口令（备注名、权限、有效期都不变）。
+func (s *Server) aiRotateKey(w http.ResponseWriter, r *http.Request) {
+	k, err := s.withKey(r.PathValue("id"), func(k *aiKey) error { k.Secret = newSecret(); return nil })
+	if err != nil {
+		s.keyErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, k)
+}
+
+// DELETE /api/ai/keys/{id} 删掉一把钥匙（它马上失效）。
+func (s *Server) aiDeleteKey(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	s.aiMu.Lock()
+	idx := -1
+	for i := range s.aiKeys {
+		if s.aiKeys[i].ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		s.aiMu.Unlock()
+		writeErr(w, http.StatusNotFound, errKeyNotFound.Error())
+		return
+	}
+	s.aiKeys = append(s.aiKeys[:idx], s.aiKeys[idx+1:]...)
+	s.aiMu.Unlock()
+	if err := s.saveAISettings(); err != nil {
+		writeErr(w, http.StatusInternalServerError, "保存失败："+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 // POST /api/ai/tunnel {"on":bool} 开 / 关外网入口（板子自己那条隧道；开机是否自动连也跟着改）。
@@ -288,12 +624,13 @@ func (s *Server) aiTunnel(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) aiLogFile() string { return filepath.Join(s.aiDir(), "ai-actions.log") }
 
-// GET /api/ai/log?n=100 最近的 AI 操作（新的在前）。
+// GET /api/ai/log?n=100[&key=<钥匙ID>] 最近的 AI 操作（新的在前）；给了 key 就只看这把钥匙的。
 func (s *Server) aiLog(w http.ResponseWriter, r *http.Request) {
 	n, _ := strconv.Atoi(r.URL.Query().Get("n"))
-	if n <= 0 || n > 500 {
+	if n <= 0 || n > 1000 {
 		n = 100
 	}
+	keyFilter := strings.TrimSpace(r.URL.Query().Get("key"))
 	s.mcp.logMu.Lock()
 	b, err := os.ReadFile(s.aiLogFile())
 	s.mcp.logMu.Unlock()
@@ -304,9 +641,20 @@ func (s *Server) aiLog(w http.ResponseWriter, r *http.Request) {
 	}
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
 	for i := len(lines) - 1; i >= 0 && len(out) < n; i-- {
-		if l := strings.TrimSpace(lines[i]); l != "" && json.Valid([]byte(l)) {
-			out = append(out, json.RawMessage(l))
+		l := strings.TrimSpace(lines[i])
+		if l == "" || !json.Valid([]byte(l)) {
+			continue
 		}
+		if keyFilter != "" {
+			var rec struct {
+				KeyID string `json:"keyId"`
+			}
+			_ = json.Unmarshal([]byte(l), &rec)
+			if rec.KeyID != keyFilter {
+				continue
+			}
+		}
+		out = append(out, json.RawMessage(l))
 	}
 	writeJSON(w, http.StatusOK, out)
 }

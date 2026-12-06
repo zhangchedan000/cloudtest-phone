@@ -50,12 +50,15 @@ type Server struct {
 	upgradeMu   sync.Mutex // 一次只允许一个升级在跑
 	upgrading   bool
 
-	// AI 控制（mcp.go）：AI 专用口令（只能用 /mcp）和运行时状态
-	aiMu          sync.RWMutex // 管 aiToken / aiOff：管理页能随时改（aisettings.go）
-	aiToken       string
-	aiDirOverride string // 测试用：AI 设置 / 操作记录放这里
-	aiOff         bool   // 管理页「允许 AI 控制」关掉了：/mcp 一律拒绝（管理口令也不行）
-	mcp           mcpState
+	// AI 控制（mcp.go / aisettings.go）：多把钥匙（各有权限和有效期），只能用 /mcp
+	aiMu            sync.RWMutex // 管 aiKeys / aiOff：管理页能随时改
+	aiToken         string       // 环境变量 PP_AI_TOKEN，只作「迁移成默认钥匙」的来源，鉴权走 aiKeys
+	aiKeys          []aiKey
+	aiDirOverride   string // 测试用：AI 设置 / 操作记录放这里
+	aiOff           bool   // 管理页「允许 AI 控制」关掉了：/mcp 一律拒绝（管理口令也不行）
+	aiSaveMu        sync.Mutex // 串行化写 ai-settings.json
+	aiLastUsedSaved time.Time  // 上次把钥匙「最近使用」落盘的时间（节流）
+	mcp             mcpState
 }
 
 // SetBuildInfo 接上当前版本号和监听地址（main 启动时调；在线升级要用）。
@@ -181,7 +184,10 @@ func (s *Server) Handler() http.Handler {
 	// AI 控制入口（MCP），自己校验口令（不走 /api 的登录），见 mcp.go
 	mux.HandleFunc("GET /api/ai", s.aiGet)
 	mux.HandleFunc("PUT /api/ai", s.aiSet)
-	mux.HandleFunc("POST /api/ai/token", s.aiNewToken)
+	mux.HandleFunc("POST /api/ai/keys", s.aiCreateKey)
+	mux.HandleFunc("PUT /api/ai/keys/{id}", s.aiUpdateKey)
+	mux.HandleFunc("DELETE /api/ai/keys/{id}", s.aiDeleteKey)
+	mux.HandleFunc("POST /api/ai/keys/{id}/rotate", s.aiRotateKey)
 	mux.HandleFunc("POST /api/ai/tunnel", s.aiTunnel)
 	mux.HandleFunc("GET /api/ai/log", s.aiLog)
 	mux.HandleFunc("DELETE /api/ai/log", s.aiClearLog)
