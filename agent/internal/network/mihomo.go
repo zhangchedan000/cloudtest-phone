@@ -155,6 +155,13 @@ func Build(st store.State, opt Options) Result {
 	// 其余所有流量（包括没分到出口的设备）一律拒绝。
 	rules = append(rules, "MATCH,REJECT")
 
+	// 手机在用的节点（DNS 分组只用这些；下面检测入口会把整个代理库都加进 used，上百个机场节点不能都拿去做 DNS 健康检查）
+	phoneUsed := make([]string, 0, len(used))
+	for _, ob := range used {
+		phoneUsed = append(phoneUsed, ob["name"].(string))
+	}
+	sort.Strings(phoneUsed)
+
 	// 检测入口：代理库里所有能用的节点都放进配置，供 pp-check 分组切换（不影响任何设备的规则）。
 	var checkable []string
 	if opt.CheckPort > 0 {
@@ -192,11 +199,10 @@ func Build(st store.State, opt Options) Result {
 	// 2026-12-06（踩坑 #217）：DoH 查询本身也要走代理节点。以前它从宿主机直连 1.1.1.1，板子网络在国外或经路由器代理时没事；
 	// 用户把板子在路由器上设成直连（国内出口）后，1.1.1.1 被墙，所有手机查不到域名 → 管理页每 2 分钟报「上不了外网」。
 	// 现在 DoH 走 pp-dns 分组（手机正在用的节点里挑能用的，都不行最后才直连），不管板子在哪都能查。
-	dnsNames := make([]string, 0, len(used))
-	for _, ob := range used {
-		dnsNames = append(dnsNames, ob["name"].(string))
+	dnsNames := phoneUsed
+	if len(dnsNames) > outMax {
+		dnsNames = dnsNames[:outMax]
 	}
-	sort.Strings(dnsNames)
 	doh := `"https://1.1.1.1/dns-query"`
 	if len(dnsNames) > 0 {
 		doh = `"https://1.1.1.1/dns-query#` + DNSGroup + `", "https://8.8.8.8/dns-query#` + DNSGroup + `"`

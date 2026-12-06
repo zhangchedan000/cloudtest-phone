@@ -126,3 +126,13 @@ func TestOutGroup(t *testing.T) {
 		t.Fatalf("没代理时 pp-out 只放直连：\n%s", e)
 	}
 }
+
+// 开了检测入口（整个代理库都进配置）时，DNS 分组还是只用手机在用的节点。
+func TestDNSGroupOnlyPhoneProxies(t *testing.T) {
+	st := state()
+	st.Proxies = append(st.Proxies, store.Proxy{ID: "p9", Name: "没人用", Protocol: "socks5", Address: "socks5://9.9.9.9:1080"})
+	y := Build(st, Options{TProxyPort: 7893, DNSListen: "10.88.0.1:1053", CheckPort: 7899}).YAML
+	if !strings.Contains(y, `"name":"pp-dns","proxies":["px-p1","px-p2","DIRECT"]`) {
+		t.Fatalf("pp-dns 只该有手机在用的节点：\n%s", y)
+	}
+}
