@@ -468,3 +468,6 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
   .pp-chips { margin-left: 0; }
   .pp-selbar { left: 8px; right: 8px; width: auto; max-width: none; bottom: 12px; }
 }
+
+/* 设置、API 这类「一列卡片」的页面：内容整体居中，窗口放大也在正中间（2026-12-06 用户反馈：放大窗口后内容挤在左边） */
+.pp-settings { max-width: 1040px; margin: 0 auto; width: 100%; }

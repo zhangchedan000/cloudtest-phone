@@ -34,7 +34,7 @@ export function SettingsPage() {
   const [upgrading, setUpgrading] = useState(false)
   const pollTimer = useRef<number | undefined>(undefined)
   useEffect(() => () => window.clearInterval(pollTimer.current), []) // 离开页面就停止轮询
-  useEffect(() => { void api.updateStatus().then((r) => { setVer(r.current); setLatest(r) }).catch(() => {}) }, [])
+  useEffect(() => { void api.updateStatus().then((r) => { if (!r) { setVer('预览模式'); return } setVer(r.current); setLatest(r) }).catch((e: Error) => { setVer('读不到'); setLatest({ canUpdate: false, note: `查不到版本：${e.message}` }) }) }, [])
   const upgrade = () => {
     setUpgrading(true)
     void api.startUpdate().then((r) => {
@@ -116,7 +116,7 @@ export function SettingsPage() {
             ? <span className="pp-muted"><LoadingOutlined /> 升级中…</span>
             : latest?.canUpdate
               ? <Button type="primary" icon={<CloudDownloadOutlined />} onClick={upgrade}>立即升级</Button>
-              : <span className="pp-set-ok"><CheckCircleFilled /> 已是最新</span>} />
+              : latest && !latest.note?.startsWith('查不到') ? <span className="pp-set-ok"><CheckCircleFilled /> 已是最新</span> : <span className="pp-muted">—</span>} />
       </section>
     </div>
   )
