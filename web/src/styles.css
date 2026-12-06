@@ -469,7 +469,5 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
   .pp-selbar { left: 8px; right: 8px; width: auto; max-width: none; bottom: 12px; }
 }
 
-/* 设置页铺满窗口：宽屏两列卡片，窄了自动变一列（2026-12-06 用户反馈右边大片空白） */
-.pp-settings-grid { max-width: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(480px, 1fr)); align-items: start; }
-.pp-settings-grid > .pp-pagehead { grid-column: 1 / -1; }
-@media (max-width: 760px) { .pp-settings-grid { grid-template-columns: 1fr; } }
+/* 设置、API 这类「一列卡片」的页面：内容整体居中，窗口放大也在正中间（2026-12-06 用户反馈：放大窗口后内容挤在左边） */
+.pp-settings { max-width: 1040px; margin: 0 auto; width: 100%; }

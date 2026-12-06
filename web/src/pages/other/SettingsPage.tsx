@@ -74,7 +74,7 @@ export function SettingsPage() {
   const onlyClient = inClient ? undefined : '仅客户端（exe）可用'
 
   return (
-    <div className="pp-settings pp-settings-grid">
+    <div className="pp-settings">
       <PageHeader title="设置" sub="外观、客户端行为、存储和版本信息" />
 
       <section className="pp-set-card">
