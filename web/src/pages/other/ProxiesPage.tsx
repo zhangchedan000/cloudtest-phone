@@ -1,5 +1,6 @@
 import { ApiOutlined, ClearOutlined, CloudDownloadOutlined, SettingOutlined, DeleteOutlined, EditOutlined, MoreOutlined, ReloadOutlined, SearchOutlined, PlusOutlined } from '@ant-design/icons'
 import { App, Button, Checkbox, Descriptions, Dropdown, Form, Input, Modal, Popover, Select, Space, Tag, Tooltip } from 'antd'
+import { PageHeader } from '@/components/bits'
 import { useMemo, useState } from 'react'
 
 import { LOCAL } from '@/data/api'
@@ -137,7 +138,7 @@ export function ProxiesPage() {
 
   return (
     <div className="pp-page">
-      <div className="pp-page-head"><b>代理 IP</b><span className="pp-muted">统一管理代理，新建窗口时直接选用</span></div>
+      <PageHeader title="代理" sub="统一管理代理，新建云机时直接选用" />
       <div className="pp-proxy-tabs">
         <button className={`pp-proxy-tab ${tab === 'proxies' ? 'pp-proxy-tab-active' : ''}`} onClick={() => setTab('proxies')}>代理 {proxies.length}</button>
         <button className={`pp-proxy-tab ${tab === 'subs' ? 'pp-proxy-tab-active' : ''}`} onClick={() => setTab('subs')}>订阅 {subs.length}</button>

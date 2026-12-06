@@ -131,7 +131,7 @@ export function UpdateButton() {
         ? <div><LoadingOutlined /> 查询中…</div>
         : <div>
           <div>当前版本：<b>{board?.current || '?'}</b>{board?.latest && <>　最新版本：<b>{board.latest}</b></>}</div>
-          <div style={{ margin: '4px 0 8px', color: board?.canUpdate ? '#1677ff' : undefined }} className={board?.canUpdate ? '' : 'pp-muted'}>
+          <div style={{ margin: '4px 0 8px', color: board?.canUpdate ? 'var(--fb-accent)' : undefined }} className={board?.canUpdate ? '' : 'pp-muted'}>
             {board?.canUpdate ? '有新版本，可以升级。' : (board?.note || '已是最新版本。')}
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
@@ -160,10 +160,10 @@ export function UpdateButton() {
           ? <div><LoadingOutlined /> 查询中…</div>
           : <div>
             <div>当前版本：<b>{client?.current || '?'}</b>{client?.latest && <>　最新版本：<b>{client.latest}</b></>}</div>
-            <div style={{ margin: '4px 0 8px', color: client?.canUpdate ? '#1677ff' : undefined }} className={client?.canUpdate ? '' : 'pp-muted'}>
+            <div style={{ margin: '4px 0 8px', color: client?.canUpdate ? 'var(--fb-accent)' : undefined }} className={client?.canUpdate ? '' : 'pp-muted'}>
               {client?.canUpdate ? '有新版本，可以更新。' : (client?.note || '已是最新版本。')}
             </div>
-            {clientErr && <div style={{ color: '#cf1322', whiteSpace: 'pre-wrap', marginBottom: 8 }}>更新失败：{clientErr}<br />可以点「打开下载页」手动下载安装。</div>}
+            {clientErr && <div style={{ color: 'var(--fb-danger)', whiteSpace: 'pre-wrap', marginBottom: 8 }}>更新失败：{clientErr}<br />可以点「打开下载页」手动下载安装。</div>}
             <div style={{ display: 'flex', gap: 8 }}>
               <Button type="primary" icon={<CloudDownloadOutlined />} disabled={!client?.canUpdate} onClick={startClient}>更新客户端</Button>
               <Button onClick={refreshClient} loading={clientLoading}>重新检查</Button>

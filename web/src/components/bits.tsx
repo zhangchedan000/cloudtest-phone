@@ -1,19 +1,47 @@
-import { Badge, Tag, Tooltip } from 'antd'
+import { CheckCircleFilled } from '@ant-design/icons'
+import { Badge, Tooltip } from 'antd'
+import type { ReactNode } from 'react'
 import type { Issue } from '@/data/consistency'
 import type { PhoneStatus, Proxy } from '@/data/types'
 
-const STATUS: Record<PhoneStatus, { text: string; color: string }> = {
-  running: { text: '运行中', color: 'var(--fb-success-dot)' },
-  stopped: { text: '已关机', color: 'var(--fb-idle)' },
-  starting: { text: '开机中', color: 'var(--fb-attention)' },
-  suspended: { text: '待机·秒开', color: '#8b5cf6' },
-  hibernated: { text: '休眠·约45秒', color: '#2563eb' },
-  error: { text: '异常', color: 'var(--fb-danger)' }
+/** 手机状态 → 文字 + 颜色类别。只用 5 种颜色：绿正常 / 黄进行中 / 红出错 / 灰停止 / 品牌蓝（待机、休眠这类「随时能叫醒」的状态）。 */
+type Tone = 'ok' | 'warn' | 'bad' | 'idle' | 'brand'
+const TONE_COLOR: Record<Tone, string> = { ok: 'var(--fb-success-dot)', warn: 'var(--fb-warning-strong)', bad: 'var(--fb-danger)', idle: 'var(--fb-idle)', brand: 'var(--fb-accent)' }
+const STATUS: Record<PhoneStatus, { text: string; tone: Tone; hint?: string }> = {
+  running: { text: '运行中', tone: 'ok' },
+  stopped: { text: '已关机', tone: 'idle' },
+  starting: { text: '开机中', tone: 'warn' },
+  suspended: { text: '待机', tone: 'brand', hint: '待机：点一下秒开' },
+  hibernated: { text: '休眠', tone: 'brand', hint: '休眠：唤醒约 45 秒' },
+  error: { text: '异常', tone: 'bad' }
 }
 
+/** 小圆点 + 文字（表格、树这类紧凑位置用）。 */
 export function StatusDot({ status }: { status: PhoneStatus }) {
   const s = STATUS[status]
-  return <span className="pp-status"><i style={{ background: s.color }} />{s.text}</span>
+  const el = <span className="pp-status"><i style={{ background: TONE_COLOR[s.tone] }} />{s.text}</span>
+  return s.hint ? <Tooltip title={s.hint}>{el}</Tooltip> : el
+}
+
+/** 状态标签（卡片、页头这类显眼位置用）：圆点 + 浅底。全站状态只用这一种样式。 */
+export function StatusTag({ status, text, tone }: { status?: PhoneStatus; text?: string; tone?: Tone }) {
+  const s = status ? STATUS[status] : undefined
+  const t = tone ?? s?.tone ?? 'idle'
+  const el = <span className={`pp-stag pp-stag-${t}`}><i />{text ?? s?.text}</span>
+  return s?.hint ? <Tooltip title={s.hint}>{el}</Tooltip> : el
+}
+
+/** 每个页面顶上的同一个页头：标题 + 一句说明 + 右边的操作按钮（主按钮最多一个）。 */
+export function PageHeader({ title, sub, actions }: { title: ReactNode; sub?: ReactNode; actions?: ReactNode }) {
+  return (
+    <div className="pp-pagehead">
+      <div className="pp-pagehead-text">
+        <h1 className="pp-pagehead-title">{title}</h1>
+        {sub && <p className="pp-pagehead-sub">{sub}</p>}
+      </div>
+      {actions && <div className="pp-pagehead-actions">{actions}</div>}
+    </div>
+  )
 }
 
 const FLAG: Record<string, string> = { US: '🇺🇸', GB: '🇬🇧', SG: '🇸🇬', CA: '🇨🇦', DE: '🇩🇪', JP: '🇯🇵', HK: '🇭🇰', CN: '🇨🇳' }
@@ -35,7 +63,7 @@ export function ProxyCell({ proxy }: { proxy?: Proxy }) {
 export function IssueBadge({ issues }: { issues: Issue[] }) {
   const errors = issues.filter((i) => i.level === 'error').length
   const warnings = issues.filter((i) => i.level === 'warning').length
-  if (!errors && !warnings) return <Tag color="success" variant="filled">检查通过</Tag>
+  if (!errors && !warnings) return <span className="pp-check-ok"><CheckCircleFilled />正常</span>
   return (
     <Tooltip title={issues.filter((i) => i.level !== 'info').map((i) => i.message).join('\n')}>
       <span className="pp-issues">

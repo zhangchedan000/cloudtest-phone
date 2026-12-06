@@ -15,7 +15,7 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .pp-header { display: flex; justify-content: space-between; align-items: center; padding: 14px 24px; background: var(--fb-surface); border-bottom: 1px solid var(--fb-line); }
 .pp-header h1 { margin: 0; font-size: 18px; }
-.pp-content { flex: 1; overflow: auto; padding: 20px 24px; }
+.pp-content { flex: 1; overflow: auto; padding: 24px; }
 .pp-content-flush { padding: 0; }
 
 /* 魔云腾风格：设备列表栏贴着导航栏、整列到底；右边主区自己留边距（2026-11-27 改版） */
@@ -26,8 +26,8 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-adddevice { font-weight: 600; }
 .pp-hostlist-counts { display: flex; gap: 14px; align-items: center; font-size: 12px; color: var(--fb-text-secondary); padding: 2px; }
 .pp-hostlist-counts i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; vertical-align: middle; }
-.pp-dot-on { background: #52c41a; }
-.pp-dot-off { background: #d9d9d9; }
+.pp-dot-on { background: var(--fb-success-dot); }
+.pp-dot-off { background: var(--fb-idle); }
 
 /* 魔云腾风格的左侧图标导航栏（2026-11-27 改版） */
 .pp-rail { width: 70px; flex: none; background: var(--fb-surface); border-right: 1px solid var(--fb-line); display: flex; flex-direction: column; align-items: center; padding: 10px 0; }
@@ -39,7 +39,7 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-rail-item.on { color: var(--fb-accent); }
 .pp-rail-item.on::before { content: ''; position: absolute; left: 0; top: 9px; bottom: 9px; width: 3px; border-radius: 0 2px 2px 0; background: var(--fb-accent); }
 .pp-rail-ico { position: relative; font-size: 21px; line-height: 1; }
-.pp-rail-dot { position: absolute; top: -3px; right: -5px; width: 9px; height: 9px; border-radius: 50%; background: var(--fb-danger, #ff4d4f); border: 1.5px solid var(--fb-surface); }
+.pp-rail-dot { position: absolute; top: -3px; right: -5px; width: 9px; height: 9px; border-radius: 50%; background: var(--fb-danger); border: 1.5px solid var(--fb-surface); }
 .pp-rail-label { font-size: 11px; line-height: 1; }
 .pp-page { display: flex; flex-direction: column; gap: 16px; }
 
@@ -72,7 +72,7 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-hostgroup-caret { font-size: 10px; }
 .pp-host-device { padding-left: 10px; }
 .pp-host-q { position: relative; flex: none; width: 30px; height: 30px; border-radius: 8px; background: var(--fb-chip); color: var(--fb-text-secondary); display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 14px; }
-.pp-host-q-on { background: #e7f3ea; color: #1a9b4b; }
+.pp-host-q-on { background: var(--fb-success-soft); color: var(--fb-success); }
 .pp-host-q i { position: absolute; right: -2px; bottom: -2px; border: 1.5px solid var(--fb-surface); }
 .pp-phones-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
 
@@ -249,7 +249,7 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-oswin-bar { flex: none; height: 30px; display: flex; align-items: center; gap: 8px; padding: 0 6px 0 10px; background: var(--fb-surface); border-bottom: 1px solid var(--fb-line); -webkit-app-region: drag; user-select: none; }
 .pp-oswin-title { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pp-oswin-x { -webkit-app-region: no-drag; flex: none; width: 24px; height: 22px; border: none; background: transparent; color: var(--fb-text, #333); cursor: pointer; border-radius: 5px; display: flex; align-items: center; justify-content: center; }
-.pp-oswin-x:hover { background: #ff4d4f; color: #fff; }
+.pp-oswin-x:hover { background: var(--fb-danger); color: #fff; }
 .pp-oswin-body { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
 .pp-oswin-body .pp-window { flex: 1; min-height: 0; height: auto; } /* 用 flex 撑满，盖掉基础的 height:100vh */
 
@@ -274,7 +274,7 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-float-bar { flex: none; height: 30px; display: flex; align-items: center; gap: 8px; padding: 0 6px 0 10px; background: var(--fb-surface); border-bottom: 1px solid var(--fb-line); cursor: move; user-select: none; touch-action: none; }
 .pp-float-title { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pp-float-x { flex: none; width: 24px; height: 22px; border: none; background: transparent; color: var(--fb-text, #333); cursor: pointer; border-radius: 5px; display: flex; align-items: center; justify-content: center; }
-.pp-float-x:hover { background: #ff4d4f; color: #fff; }
+.pp-float-x:hover { background: var(--fb-danger); color: #fff; }
 .pp-float-body { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
 .pp-float-body .pp-window { flex: 1; min-height: 0; min-width: 0; height: auto; } /* 用 flex 撑满宽高，盖掉基础的 height:100vh */
 .pp-float-resize { position: absolute; right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize; touch-action: none; background: linear-gradient(135deg, transparent 50%, var(--fb-line) 50%, var(--fb-line) 60%, transparent 60%, transparent 72%, var(--fb-line) 72%, var(--fb-line) 82%, transparent 82%); }
@@ -305,10 +305,10 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 /* 电脑键盘直接打字进手机（KeyboardInput） */
 .pp-kbd { position: relative; }
 .pp-kbd-box { position: absolute; left: 50%; bottom: 40px; width: 1px; height: 1px; opacity: 0; resize: none; border: 0; padding: 0; pointer-events: none; }
-.pp-dropping { outline: 2px dashed var(--ant-color-primary, #1677ff); outline-offset: 4px; border-radius: 8px; }
+.pp-dropping { outline: 2px dashed var(--fb-accent); outline-offset: 4px; border-radius: 8px; }
 
 /* 设置页（照魔云腾：存储 / 通用 / 关于） */
-.pp-settings { max-width: 760px; margin: 0 auto; padding: 8px 20px 32px; display: flex; flex-direction: column; gap: 18px; }
+.pp-settings { max-width: 880px; margin: 0; padding: 24px; display: flex; flex-direction: column; gap: 16px; }
 .pp-settings-head { padding: 8px 2px 0; }
 .pp-settings-head h2 { margin: 0; font-size: 22px; font-weight: 650; }
 .pp-settings-head p { margin: 4px 0 0; font-size: 13px; }
@@ -322,20 +322,20 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-set-row-main { flex: 1; min-width: 0; }
 .pp-set-row-title { font-size: 14px; font-weight: 500; }
 .pp-set-row-desc { font-size: 12.5px; color: var(--fb-text-muted); margin-top: 2px; line-height: 1.4; }
-.pp-set-row-extra { font-size: 12px; margin-top: 2px; color: var(--fb-warning-text, #c06a00); }
+.pp-set-row-extra { font-size: 12px; margin-top: 2px; color: var(--fb-warning-strong); }
 .pp-set-row-right { flex: none; display: flex; align-items: center; gap: 8px; }
-.pp-set-ok { display: inline-flex; align-items: center; gap: 5px; color: var(--fb-success-text, #3a9a52); font-size: 13px; }
+.pp-set-ok { display: inline-flex; align-items: center; gap: 5px; color: var(--fb-success); font-size: 13px; }
 
 /* ===== API 接入页（pages/other/AIPage.tsx） ===== */
 .pp-ai .pp-set-card { padding-bottom: 14px; }
 .pp-ai-master { padding-bottom: 4px !important; }
 .pp-ai-master .pp-set-row { border-top: 0; }
 .pp-ai-master.on { border-color: color-mix(in srgb, var(--fb-accent) 45%, var(--fb-line)); }
-.pp-ai-master.off .pp-set-row-desc { color: #d4380d; }
+.pp-ai-master.off .pp-set-row-desc { color: var(--fb-danger); }
 .pp-ai-sub { font-size: 13px; margin: -2px 2px 12px; line-height: 1.6; }
 .pp-ai-empty { display: flex; align-items: center; gap: 10px; padding: 18px; justify-content: center; }
-.pp-ai-good { color: #52c41a; }
-.pp-ai-bad { color: #ff4d4f; }
+.pp-ai-good { color: var(--fb-success); }
+.pp-ai-bad { color: var(--fb-danger); }
 .pp-ai-modes { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 @media (max-width: 720px) { .pp-ai-modes { grid-template-columns: 1fr; } }
 .pp-ai-mode { border: 1.5px solid var(--fb-line); border-radius: 12px; padding: 12px 14px; cursor: pointer; display: flex; flex-direction: column; gap: 6px; transition: border-color .15s, background .15s; }
@@ -350,7 +350,7 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-ai-mode-ctl { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: default; }
 .pp-ai-addr { display: flex; align-items: center; gap: 8px; background: var(--fb-surface-muted); border-radius: 8px; padding: 6px 6px 6px 10px; cursor: default; }
 .pp-ai-addr .pp-mono { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: all; }
-.pp-ai-warn { font-size: 12.5px; color: #d46b08; line-height: 1.55; }
+.pp-ai-warn { font-size: 12.5px; color: var(--fb-warning-strong); line-height: 1.55; }
 .pp-ai-token { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; background: var(--fb-surface-muted); border-radius: 8px; padding: 8px 10px; }
 .pp-ai-token .pp-mono { flex: 1; min-width: 200px; word-break: break-all; user-select: all; }
 .pp-ai-steps { margin: 4px 0 0; padding-left: 22px; display: flex; flex-direction: column; gap: 10px; font-size: 13.5px; line-height: 1.6; }
@@ -374,3 +374,26 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-page-head { display: flex; align-items: baseline; gap: 12px; }
 .pp-page-head b { font-size: 18px; }
 .pp-node-detail { margin: 4px 0 4px 8px; background: var(--fb-surface); }
+
+/* ===== 2026-12-06 界面改版第 1 步：统一框架 =====
+   字号只用 20（页标题）/ 15（区块标题）/ 13（正文）/ 12（辅助）；间距只用 4/8/12/16/24。
+   颜色只用 5 种：品牌蓝 + 绿（正常）/ 黄（注意）/ 红（出错）/ 灰（停止、次要）。 */
+.pp-page { display: flex; flex-direction: column; gap: 16px; padding: 24px; min-height: 100%; }
+.pp-page.pp-page-flush { padding: 0; }
+.pp-pagehead { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.pp-pagehead-text { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.pp-pagehead-title { margin: 0; font-size: 20px; line-height: 28px; font-weight: 600; color: var(--fb-text); }
+.pp-pagehead-sub { margin: 0; font-size: 13px; line-height: 20px; color: var(--fb-text-muted); max-width: 760px; }
+.pp-pagehead-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+
+/* 状态标签：小圆点 + 浅底，颜色按含义（绿正常 / 黄注意 / 红出错 / 灰停止 / 蓝特殊状态） */
+.pp-stag { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 500; white-space: nowrap; line-height: 1; }
+.pp-stag i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
+.pp-stag-ok { background: var(--fb-success-soft); color: var(--fb-success); }
+.pp-stag-warn { background: var(--fb-warning-soft); color: var(--fb-warning-strong); }
+.pp-stag-bad { background: var(--fb-danger-soft); color: var(--fb-danger); }
+.pp-stag-idle { background: var(--fb-chip); color: var(--fb-text-muted); }
+.pp-stag-brand { background: var(--fb-accent-soft); color: var(--fb-accent-text); }
+.pp-check-ok { font-size: 12px; color: var(--fb-text-muted); white-space: nowrap; }
+.pp-check-ok .anticon { color: var(--fb-success); margin-right: 4px; }

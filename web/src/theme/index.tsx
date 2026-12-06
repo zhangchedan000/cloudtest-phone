@@ -38,6 +38,8 @@ export function antdTheme(tokens: ThemeTokens, mode: ThemeChoice['mode']): Theme
       colorError: tokens.danger,
       colorWarning: tokens.warningStrong,
       borderRadius: 8,
+      fontSize: 13,
+      controlHeight: 32,
       borderRadiusLG: 12,
       colorBorder: tokens.controlBorder,
       colorTextPlaceholder: tokens.textFaint,
@@ -45,11 +47,8 @@ export function antdTheme(tokens: ThemeTokens, mode: ThemeChoice['mode']): Theme
       fontFamily: "Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
     },
     components: {
-      // 36 px: roomy enough to click, without the toolbar looking heavy.
-      Button: { controlHeight: 36, fontWeight: 500, primaryShadow: 'none', defaultShadow: 'none', dangerShadow: 'none' },
-      Input: { controlHeight: 36 },
-      InputNumber: { controlHeight: 36 },
-      Select: { controlHeight: 36 },
+      // 32 px（2026-12-06 改版统一）：工具栏不笨重；字号 13。
+      Button: { fontWeight: 500, primaryShadow: 'none', defaultShadow: 'none', dangerShadow: 'none' },
       Table: { headerBg: tokens.surfaceMuted, headerColor: tokens.textMuted, rowHoverBg: tokens.surfaceMuted, rowSelectedBg: tokens.accentSoft, rowSelectedHoverBg: tokens.accentSoft, headerSplitColor: 'transparent', borderColor: tokens.lineSoft },
       Dropdown: { paddingBlock: 7 },
       Drawer: { footerPaddingBlock: 12, footerPaddingInline: 24 },

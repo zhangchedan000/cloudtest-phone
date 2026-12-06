@@ -1,5 +1,6 @@
 import { CloudServerOutlined, DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons'
 import { Alert, App, Button, Card, Descriptions, Input, Modal, Progress, Space, Switch, Tag } from 'antd'
+import { PageHeader, StatusTag } from '@/components/bits'
 import { useState, Fragment } from 'react'
 import { api, LOCAL } from '@/data/api'
 import { useWorkspace } from '@/data/store'
@@ -41,10 +42,8 @@ export function HostsPage() {
 
   return (
     <div className="pp-page">
-      <div className="pp-toolbar">
-        <span className="pp-muted">一台机器（服务器）上跑一个管家程序。添加别的服务器后，它的手机、代理、分组都会出现在这个页面里，画面和操作直接连那台，不经过这台中转。</span>
-        <Button type="primary" icon={<PlusOutlined />} disabled={!live} onClick={() => setAdding(true)}>添加设备</Button>
-      </div>
+      <PageHeader title="主机" sub="一台机器上跑一个管家程序。添加别的机器后，它的手机、代理、分组都会出现在这里，画面和操作直接连那台。"
+        actions={<Button type="primary" icon={<PlusOutlined />} disabled={!live} onClick={() => setAdding(true)}>添加设备</Button>} />
       <div className="pp-grid pp-grid-wide">
         {ws.hosts.map((h) => {
           const phones = ws.phones.filter((p) => p.hostId === h.id)
@@ -57,7 +56,7 @@ export function HostsPage() {
               size="small"
               title={<Space><CloudServerOutlined />{h.name}{!remote && ws.servers.length > 0 && <Tag>本机</Tag>}</Space>}
               extra={<Space size={4}>
-                {h.online ? <Tag color="green">在线</Tag> : <Tag color="red">连不上</Tag>}
+                {h.online ? <StatusTag tone="ok" text="在线" /> : <StatusTag tone="bad" text="连不上" />}
                 <Button size="small" type="text" icon={<EditOutlined />} title="改名" disabled={!live || (!remote && !h.online)} onClick={() => rename(sid, h.name, remote)} />
                 {remote && <Button size="small" type="text" danger icon={<DeleteOutlined />} title="从列表去掉" onClick={() => remove(sid, h.name)} />}
               </Space>}
