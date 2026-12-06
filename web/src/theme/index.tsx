@@ -18,7 +18,20 @@ function savedAccent(): string {
   return DEFAULT_THEME.accent
 }
 
-let current: ThemeChoice = { ...DEFAULT_THEME, accent: savedAccent() }
+const MODE_KEY = 'fb.mode'
+
+/** 浅色 / 深色也记在这台电脑上（以前刷新就变回浅色）。 */
+function savedMode(): ThemeChoice['mode'] {
+  try {
+    const value = localStorage.getItem(MODE_KEY)
+    if (value === 'dark' || value === 'light') return value
+  } catch {
+    // No storage: light.
+  }
+  return DEFAULT_THEME.mode
+}
+
+let current: ThemeChoice = { ...DEFAULT_THEME, accent: savedAccent(), mode: savedMode() }
 let preferenceMode: 'light' | 'dark' | 'system' = 'light'
 const listeners = new Set<() => void>()
 
@@ -38,6 +51,8 @@ export function antdTheme(tokens: ThemeTokens, mode: ThemeChoice['mode']): Theme
       colorError: tokens.danger,
       colorWarning: tokens.warningStrong,
       borderRadius: 8,
+      fontSize: 13,
+      controlHeight: 32,
       borderRadiusLG: 12,
       colorBorder: tokens.controlBorder,
       colorTextPlaceholder: tokens.textFaint,
@@ -45,11 +60,8 @@ export function antdTheme(tokens: ThemeTokens, mode: ThemeChoice['mode']): Theme
       fontFamily: "Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
     },
     components: {
-      // 36 px: roomy enough to click, without the toolbar looking heavy.
-      Button: { controlHeight: 36, fontWeight: 500, primaryShadow: 'none', defaultShadow: 'none', dangerShadow: 'none' },
-      Input: { controlHeight: 36 },
-      InputNumber: { controlHeight: 36 },
-      Select: { controlHeight: 36 },
+      // 32 px（2026-12-06 改版统一）：工具栏不笨重；字号 13。
+      Button: { fontWeight: 500, primaryShadow: 'none', defaultShadow: 'none', dangerShadow: 'none' },
       Table: { headerBg: tokens.surfaceMuted, headerColor: tokens.textMuted, rowHoverBg: tokens.surfaceMuted, rowSelectedBg: tokens.accentSoft, rowSelectedHoverBg: tokens.accentSoft, headerSplitColor: 'transparent', borderColor: tokens.lineSoft },
       Dropdown: { paddingBlock: 7 },
       Drawer: { footerPaddingBlock: 12, footerPaddingInline: 24 },
@@ -70,6 +82,7 @@ export function applyTheme(choice: ThemeChoice): ThemeTokens {
   root.style.colorScheme = choice.mode
   root.dataset.theme = choice.mode
   current = choice
+  try { localStorage.setItem(MODE_KEY, choice.mode) } catch { /* kept until restart */ }
   for (const listener of listeners) listener()
   return tokens
 }

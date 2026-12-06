@@ -1,13 +1,11 @@
-import { ApiOutlined, AppstoreOutlined, BulbOutlined, CloseOutlined, DesktopOutlined, MobileOutlined, ProfileOutlined, RobotOutlined, SettingOutlined } from '@ant-design/icons'
-import { Input, Spin, Tooltip } from 'antd'
+import { ApiOutlined, CloseOutlined, DesktopOutlined, MobileOutlined, ProfileOutlined, RobotOutlined, SettingOutlined } from '@ant-design/icons'
+import { Input, Spin } from 'antd'
 import { useEffect, type ReactNode } from 'react'
-import { applyTheme, useTheme } from '@/theme'
 import { HostsPage } from '@/pages/other/HostsPage'
 import { ModelsPage } from '@/pages/other/ModelsPage'
 import { ProxiesPage } from '@/pages/other/ProxiesPage'
 import { AIPage } from '@/pages/other/AIPage'
 import { PhonesPage } from '@/pages/phones/PhonesPage'
-import { ConsolePage } from '@/pages/phones/ConsolePage'
 import { useWorkspace } from '@/data/store'
 import { PhoneDrawer } from '@/pages/phones/PhoneDrawer'
 import { windowPhoneId } from '@/pages/phones/phoneWindow'
@@ -18,7 +16,6 @@ import { usePersisted } from '@/data/persist'
 /** 页面登记表：侧边栏和标题都从这里读（同 Prism 的 registry）。 */
 const PAGES: { key: string; label: string; icon: ReactNode; render: () => ReactNode }[] = [
   { key: 'phones', label: '云机', icon: <MobileOutlined />, render: () => <PhonesPage /> },
-  { key: 'console', label: '多控', icon: <AppstoreOutlined />, render: () => <ConsolePage /> },
   { key: 'hosts', label: '主机', icon: <DesktopOutlined />, render: () => <HostsPage /> },
   { key: 'models', label: '机型', icon: <ProfileOutlined />, render: () => <ModelsPage /> },
   { key: 'proxies', label: '代理', icon: <ApiOutlined />, render: () => <ProxiesPage /> },
@@ -59,7 +56,6 @@ export function App() {
 function MainApp() {
   // 停在哪个页面也记住（关了重开回到上次那页）
   const [page, setPage] = usePersisted('pp.page', location.hash.slice(1) || 'phones')
-  const theme = useTheme()
   const ws = useWorkspace()
   const current = PAGES.find((p) => p.key === page) ?? PAGES[0]
   const go = (key: string) => { setPage(key); history.replaceState(null, '', `#${key}`) }
@@ -82,12 +78,6 @@ function MainApp() {
           ))}
         </nav>
         <div className="pp-rail-foot">
-          <Tooltip placement="right" title={theme.mode === 'dark' ? '浅色' : '深色'}>
-            <button className="pp-rail-item" onClick={() => applyTheme({ ...theme, mode: theme.mode === 'dark' ? 'light' : 'dark' })}>
-              <span className="pp-rail-ico"><BulbOutlined /></span>
-              <span className="pp-rail-label">主题</span>
-            </button>
-          </Tooltip>
           <UpdateButton />
           <button className={`pp-rail-item ${page === 'settings' ? 'on' : ''}`} onClick={() => go('settings')}>
             <span className="pp-rail-ico"><SettingOutlined /></span>

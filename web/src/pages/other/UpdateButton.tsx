@@ -113,7 +113,7 @@ export function UpdateButton() {
   const hasNew = (boardNew && boardPhase === 'idle') || !!client?.canUpdate
 
   const section = (icon: React.ReactNode, title: string, desc: string, body: React.ReactNode) => (
-    <div style={{ border: '1px solid var(--ant-color-border-secondary, #eee)', borderRadius: 8, padding: '12px 14px', marginBottom: 12 }}>
+    <div style={{ border: '1px solid var(--fb-line)', borderRadius: 8, padding: '12px 14px', marginBottom: 12 }}>
       <div style={{ fontWeight: 600, marginBottom: 2 }}>{icon} {title}</div>
       <div className="pp-muted pp-small" style={{ marginBottom: 8 }}>{desc}</div>
       {body}
@@ -131,7 +131,7 @@ export function UpdateButton() {
         ? <div><LoadingOutlined /> 查询中…</div>
         : <div>
           <div>当前版本：<b>{board?.current || '?'}</b>{board?.latest && <>　最新版本：<b>{board.latest}</b></>}</div>
-          <div style={{ margin: '4px 0 8px', color: board?.canUpdate ? '#1677ff' : undefined }} className={board?.canUpdate ? '' : 'pp-muted'}>
+          <div style={{ margin: '4px 0 8px', color: board?.canUpdate ? 'var(--fb-accent)' : undefined }} className={board?.canUpdate ? '' : 'pp-muted'}>
             {board?.canUpdate ? '有新版本，可以升级。' : (board?.note || '已是最新版本。')}
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
@@ -160,10 +160,10 @@ export function UpdateButton() {
           ? <div><LoadingOutlined /> 查询中…</div>
           : <div>
             <div>当前版本：<b>{client?.current || '?'}</b>{client?.latest && <>　最新版本：<b>{client.latest}</b></>}</div>
-            <div style={{ margin: '4px 0 8px', color: client?.canUpdate ? '#1677ff' : undefined }} className={client?.canUpdate ? '' : 'pp-muted'}>
+            <div style={{ margin: '4px 0 8px', color: client?.canUpdate ? 'var(--fb-accent)' : undefined }} className={client?.canUpdate ? '' : 'pp-muted'}>
               {client?.canUpdate ? '有新版本，可以更新。' : (client?.note || '已是最新版本。')}
             </div>
-            {clientErr && <div style={{ color: '#cf1322', whiteSpace: 'pre-wrap', marginBottom: 8 }}>更新失败：{clientErr}<br />可以点「打开下载页」手动下载安装。</div>}
+            {clientErr && <div style={{ color: 'var(--fb-danger)', whiteSpace: 'pre-wrap', marginBottom: 8 }}>更新失败：{clientErr}<br />可以点「打开下载页」手动下载安装。</div>}
             <div style={{ display: 'flex', gap: 8 }}>
               <Button type="primary" icon={<CloudDownloadOutlined />} disabled={!client?.canUpdate} onClick={startClient}>更新客户端</Button>
               <Button onClick={refreshClient} loading={clientLoading}>重新检查</Button>
@@ -173,13 +173,14 @@ export function UpdateButton() {
 
   return (
     <>
-      <button className="pp-rail-item" onClick={onOpen}>
+      {/* 2026-12-06 改版：平时不占侧边栏（升级在「设置 → 关于」里），有新版本 / 正在升级时才冒出来 */}
+      {(hasNew || boardPhase === 'upgrading' || clientProgress !== null) && <button className="pp-rail-item" onClick={onOpen}>
         <span className="pp-rail-ico">
           {boardPhase === 'upgrading' || clientProgress !== null ? <LoadingOutlined /> : <CloudDownloadOutlined />}
           {hasNew && <span className="pp-rail-dot" />}
         </span>
-        <span className="pp-rail-label">升级</span>
-      </button>
+        <span className="pp-rail-label">有更新</span>
+      </button>}
       <Modal open={open} onCancel={() => setOpen(false)} footer={null} destroyOnHidden title="升级" width={480}>
         {section(<HddOutlined />, '板子（管家程序）', '板子上跑的管家程序，这个管理界面也跟着它更新。', boardBody)}
         {section(<DesktopOutlined />, '电脑客户端', '你电脑上装的「云测机」桌面程序。', clientBody)}

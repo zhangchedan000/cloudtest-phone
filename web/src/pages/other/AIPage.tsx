@@ -4,6 +4,7 @@ import {
   UnorderedListOutlined, LinkOutlined
 } from '@ant-design/icons'
 import { App, Button, Empty, Switch, Tabs, Tag, Tooltip } from 'antd'
+import { PageHeader } from '@/components/bits'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { api, type AIAction, type AIInfo } from '@/data/api'
 import { usePersisted } from '@/data/persist'
@@ -271,10 +272,7 @@ export function AIPage() {
 
 function Head() {
   return (
-    <div className="pp-settings-head">
-      <h2>API 接入</h2>
-      <p className="pp-muted">让 AI（比如 Claude）直接帮你操作云手机：看屏幕、点、打字、开 App。照着下面三步接上就能用。</p>
-    </div>
+    <PageHeader title="API 接入" sub="让 AI（比如 Claude）直接帮你操作云手机：看屏幕、点、打字、开 App。照着下面三步接上就能用。" />
   )
 }
 

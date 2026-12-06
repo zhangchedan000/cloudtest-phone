@@ -123,7 +123,7 @@ export function PhoneDrawer({ phone, mode = 'view', onClose, onEdit, bare = fals
     { icon: <SoundOutlined style={{ opacity: 0.55, transform: 'scale(0.8)' }} />, label: '音量 -', tip: '音量 -', onClick: key('volume_down') },
     { icon: <RotateRightOutlined />, label: '旋转', tip: '横竖屏切换（桌面是锁竖屏的，打开支持横屏的 App 再转）', onClick: rotate },
     { icon: <CameraOutlined />, label: '截图', tip: '截图（新窗口打开原图）', onClick: guard(() => void openRawScreenshot(live.id).catch((e: Error) => message.error(e.message))) },
-    { icon: <VideoCameraOutlined style={recording ? { color: '#ff4d4f' } : undefined} />, label: recording ? '停止录屏' : '录屏', tip: recording ? '录屏中：点一下停止并下载' : '录屏（录浏览器里的实时画面，停止后下载成视频文件）', onClick: guard(toggleRecord) },
+    { icon: <VideoCameraOutlined style={recording ? { color: 'var(--fb-danger)' } : undefined} />, label: recording ? '停止录屏' : '录屏', tip: recording ? '录屏中：点一下停止并下载' : '录屏（录浏览器里的实时画面，停止后下载成视频文件）', onClick: guard(toggleRecord) },
     { icon: <UploadOutlined />, label: '上传', tip: '上传文件（图片、视频进相册，其他进下载目录；也可以直接把文件拖进窗口）', onClick: guard(() => fileInput.current?.click()) },
     { icon: <AppstoreOutlined />, label: '应用', tip: '应用列表（打开 / 卸载手机里的 App）', onClick: guard(() => setAppsOpen(true)) },
     { icon: <EnvironmentOutlined />, label: '定位', tip: '虚拟定位（给手机设一个假的 GPS 位置）', onClick: guard(() => setLocOpen(true)) },
@@ -134,7 +134,7 @@ export function PhoneDrawer({ phone, mode = 'view', onClose, onEdit, bare = fals
     { icon: <CodeOutlined />, label: 'ADB', tip: 'ADB 连接命令（复制到自己电脑上用）', onClick: guard(() => setAdbOpen(true)) }
   ]
 
-  const title = <Space size={10}>{mode === 'edit' && <span className="pp-muted">编辑</span>}<b>{live.name}</b><StatusDot status={live.status} />{live.dataJob?.state === 'running' && <span className="pp-small" style={{ color: '#1677ff' }}>{live.dataJob.kind === 'backup' ? '备份中…' : '恢复中…'}</span>}{mode === 'edit' && <span className="pp-muted">{String(model?.values.marketName ?? '')} · Android {live.androidVersion}</span>}</Space>
+  const title = <Space size={10}>{mode === 'edit' && <span className="pp-muted">编辑</span>}<b>{live.name}</b><StatusDot status={live.status} />{live.dataJob?.state === 'running' && <span className="pp-small" style={{ color: 'var(--fb-accent)' }}>{live.dataJob.kind === 'backup' ? '备份中…' : '恢复中…'}</span>}{mode === 'edit' && <span className="pp-muted">{String(model?.values.marketName ?? '')} · Android {live.androidVersion}</span>}</Space>
   const followers = ws.followers[live.id] ?? []
   const others = ws.phones.filter((p) => p.id !== live.id)
   const groupPicker = (
@@ -400,7 +400,7 @@ function AppsDialog({ open, phoneId, onClose }: { open: boolean; phoneId: string
                   onClick={() => modal.confirm({ title: `卸载 ${appName(a)}？`, content: a.package, okButtonProps: { danger: true }, onOk: () => act('uninstall', a) })} />
               ]}>
                 <List.Item.Meta
-                  avatar={<Avatar shape="square" size={40} src={a.icon} style={a.icon ? undefined : { background: '#1677ff' }}>{appName(a).charAt(0)}</Avatar>}
+                  avatar={<Avatar shape="square" size={40} src={a.icon} style={a.icon ? undefined : { background: 'var(--fb-accent)' }}>{appName(a).charAt(0)}</Avatar>}
                   title={<Space size={6}>{appName(a)}{a.user && <Tag color="blue">装的</Tag>}</Space>}
                   description={<span className="pp-muted pp-small">{a.package}</span>} />
               </List.Item>
@@ -468,7 +468,7 @@ function LocationDialog({ open, phoneId, onClose }: { open: boolean; phoneId: st
         <Button danger disabled={!cur} loading={busy} onClick={clear}>关闭定位</Button>
       </div>
       {cur
-        ? <p className="pp-small" style={{ marginTop: 10, color: '#52c41a' }}>当前已定位到：{cur.lat.toFixed(4)}, {cur.lng.toFixed(4)}（关机重开也会自动恢复）</p>
+        ? <p className="pp-small" style={{ marginTop: 10, color: 'var(--fb-success)' }}>当前已定位到：{cur.lat.toFixed(4)}, {cur.lng.toFixed(4)}（关机重开也会自动恢复）</p>
         : <p className="pp-muted pp-small" style={{ marginTop: 10 }}>当前没有设虚拟定位。</p>}
       <p className="pp-muted pp-small" style={{ marginTop: 2 }}>换城市直接点一下就切。关闭后 App 不再更新到这个位置；个别 App 可能还缓存着上一个，重开手机彻底清掉。</p>
     </Modal>

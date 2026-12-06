@@ -4,6 +4,7 @@ import {
   LoginOutlined, PoweroffOutlined, ReloadOutlined, SaveOutlined,
 } from '@ant-design/icons'
 import { App, Button, Radio, Space, Switch, Tag } from 'antd'
+import { PageHeader } from '@/components/bits'
 import { useEffect, useRef, useState } from 'react'
 import { api } from '@/data/api'
 import { usePersisted } from '@/data/persist'
@@ -74,10 +75,7 @@ export function SettingsPage() {
 
   return (
     <div className="pp-settings">
-      <div className="pp-settings-head">
-        <h2>设置</h2>
-        <p className="pp-muted">外观、客户端行为、存储和版本信息</p>
-      </div>
+      <PageHeader title="设置" sub="外观、客户端行为、存储和版本信息" />
 
       <section className="pp-set-card">
         <div className="pp-set-card-head"><BgColorsOutlined /><span>通用</span></div>

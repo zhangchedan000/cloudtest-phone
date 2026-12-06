@@ -50,7 +50,6 @@ export function NewPhoneModal({ open, onClose, presetHostId, presetName }: { ope
   // 右边坑位图：这台机器已有的手机占满前面的坑，接下来 count 个高亮成「新建」。
   // 不按「同时最多」限制坑位数量——想建多少建多少；格子最少排 8 个、最多排 40 个好看。
   const occupied = host ? ws.phones.filter((p) => p.hostId === host.id).length : 0
-  const slotCount = host ? Math.min(Math.max(occupied + count, 8), 40) : 0
 
   const create = async (v: Values) => {
     // 国家/地区：选了就把虚拟定位设到该地（建完这台之后设；语言/时区仍跟代理走）
@@ -77,8 +76,8 @@ export function NewPhoneModal({ open, onClose, presetHostId, presetName }: { ope
   return (
     <Modal
       open={open}
-      width={760}
-      title={<div><div>新建云手机</div>{host && <div className="pp-muted pp-small" style={{ fontWeight: 400 }}>{host.name}{host.gpu ? ` · ${host.gpu}` : ''}</div>}</div>}
+      width={720}
+      title={<div><div>新建云机</div>{host && <div className="pp-muted pp-small" style={{ fontWeight: 400 }}>{host.name}{host.gpu ? ` · ${host.gpu}` : ''}</div>}</div>}
       onCancel={onClose}
       onOk={() => form.submit()}
       okText="创建"
@@ -88,48 +87,36 @@ export function NewPhoneModal({ open, onClose, presetHostId, presetName }: { ope
         if ('hostId' in changed) form.setFieldsValue({ proxyId: undefined, groupId: undefined })
         if ('modelId' in changed) { const v = bestVer(ws.models.find((m) => m.id === changed.modelId)?.androidVersions); if (v) form.setFieldValue('androidVersion', v) }
       }} initialValues={{ name: presetName ?? '手机-', count: 1, hostId: presetHostId ?? ws.hosts.find((h) => h.online)?.id ?? ws.hosts[0]?.id, modelId: ws.models[0]?.id, androidVersion: bestVer(ws.models[0]?.androidVersions) ?? 14, gapps: true, groupId: ws.groups.filter(same)[0]?.id }}>
-        <div className="pp-newphone">
-          <div className="pp-newphone-form">
-            <div className="pp-form-2col">
-              <Form.Item label="名称" name="name" rules={[{ required: true }]}><Input placeholder="留空自动取名" /></Form.Item>
-              <Form.Item label="数量" name="count"><InputNumber min={1} max={20} style={{ width: '100%' }} /></Form.Item>
-              <Form.Item label="机型" name="modelId" rules={[{ required: true }]}><Select showSearch optionFilterProp="label"
-                options={ws.models.map((m) => ({ value: m.id, label: `${String(m.values.marketName)} · ${m.gpuFamily}` }))}
-                optionRender={(opt) => { const cons = sameAsBoard(String(ws.models.find((m) => m.id === opt.value)?.gpuFamily)); return <span>{opt.label}{cons ? <Tag color="green" style={{ marginInlineStart: 6 }}>一致</Tag> : <Tag style={{ marginInlineStart: 6 }}>伪装</Tag>}</span> }}
-              /></Form.Item>
-              <Form.Item label="安卓版本（镜像）" name="androidVersion" extra={verOffModel ? `这款机型出厂是 Android ${model?.androidVersions?.join('/')}，选更高版本相当于「升级后」，部分数据用兜底，原生版最稳。` : undefined}><Select options={availVers.map((v) => ({ value: v, label: `Android ${v}${model?.androidVersions?.includes(v) ? '（机型原生）' : ''}` }))} /></Form.Item>
-              <Form.Item label="代理" name="proxyId" rules={[{ required: true, message: '必须分配代理：没有代理禁止开机' }]}><Select showSearch optionFilterProp="label" options={proxyOptions(ws.proxies.filter(same))} /></Form.Item>
-              <Form.Item label="分组" name="groupId"><Select allowClear options={ws.groups.filter(same).map((g) => ({ value: g.id, label: g.name }))} /></Form.Item>
-              <Form.Item label="国家/地区（GPS 定位）" name="region" tooltip="选了就把这台的虚拟定位设到该地区；语言、时区本来就跟着代理走"><Select allowClear showSearch optionFilterProp="label" placeholder="跟随代理（不单独设）" options={REGIONS.map((r) => ({ value: r.v, label: r.label }))} /></Form.Item>
-            </div>
-            {gpuWarn && <Alert type="error" showIcon title="这个机型的显卡和机器对不上，会露馅" className="pp-alert" />}
-            <Form.Item name="gapps" valuePropName="checked" className="pp-newphone-gapps" extra={gappsOK ? '开机带谷歌服务（GMS / Play 商店），可登谷歌账号。镜像较大、开机稍慢。' : '这台机器没装当前安卓版本的谷歌服务镜像（在服务器上运行 host/build-gapps-image.sh 生成）。'}>
-              <Checkbox disabled={!gappsOK}>带谷歌服务（GMS / Play 商店）</Checkbox>
-            </Form.Item>
+        <section className="pp-formblock">
+          <div className="pp-formblock-title">1 · 放在哪</div>
+          <div className="pp-form-3col">
+            <Form.Item label="机器" name="hostId" rules={[{ required: true }]} extra={host ? `已有 ${occupied} 台，新的编号从 #${occupied + 1} 开始` : undefined}><Select options={ws.hosts.map((h) => ({ value: h.id, label: h.online ? h.name : `${h.name}（离线）`, disabled: !h.online }))} /></Form.Item>
+            <Form.Item label="名称" name="name" rules={[{ required: true }]}><Input placeholder="留空自动取名" /></Form.Item>
+            <Form.Item label="数量" name="count" extra={count > 1 ? '名字后面自动加序号' : undefined}><InputNumber min={1} max={20} style={{ width: '100%' }} /></Form.Item>
           </div>
-
-          <aside className="pp-newphone-slots">
-            <Form.Item label="机器" name="hostId" rules={[{ required: true }]}><Select options={ws.hosts.map((h) => ({ value: h.id, label: h.online ? h.name : `${h.name}（离线）`, disabled: !h.online }))} /></Form.Item>
-            {host && (
-              <>
-                <div className="pp-newslot-head"><span>坑位</span><span className="pp-muted pp-small">已选 {count}</span></div>
-                <div className="pp-newslot-grid">
-                  {Array.from({ length: slotCount }, (_, i) => {
-                    const n = i + 1
-                    const state = n <= occupied ? 'occupied' : n <= occupied + count ? 'picked' : 'empty'
-                    return <div key={n} className={`pp-newslot pp-newslot-${state}`}>{n}</div>
-                  })}
-                </div>
-                <div className="pp-newslot-legend">
-                  <span><i style={{ background: 'var(--fb-accent-soft)', border: '1px solid var(--fb-accent)' }} />新建</span>
-                  <span><i style={{ background: 'var(--fb-chip)' }} />已用</span>
-                  <span><i style={{ background: 'var(--fb-surface-muted)', border: '1px solid var(--fb-line)' }} />空坑位</span>
-                </div>
-                <div className="pp-muted pp-small" style={{ marginTop: 10 }}>这台机器已有 {occupied} 台，想建多少建多少。</div>
-              </>
-            )}
-          </aside>
-        </div>
+        </section>
+        <section className="pp-formblock">
+          <div className="pp-formblock-title">2 · 手机型号</div>
+          <div className="pp-form-2col">
+            <Form.Item label="机型" name="modelId" rules={[{ required: true }]}><Select showSearch optionFilterProp="label"
+              options={ws.models.map((m) => ({ value: m.id, label: `${String(m.values.marketName)} · ${m.gpuFamily}` }))}
+              optionRender={(opt) => { const cons = sameAsBoard(String(ws.models.find((m) => m.id === opt.value)?.gpuFamily)); return <span>{opt.label}{cons ? <Tag color="green" style={{ marginInlineStart: 6 }}>一致</Tag> : <Tag style={{ marginInlineStart: 6 }}>伪装</Tag>}</span> }}
+            /></Form.Item>
+            <Form.Item label="安卓版本（镜像）" name="androidVersion" extra={verOffModel ? `这款机型出厂是 Android ${model?.androidVersions?.join('/')}，选更高版本相当于「升级后」，部分数据用兜底，原生版最稳。` : undefined}><Select options={availVers.map((v) => ({ value: v, label: `Android ${v}${model?.androidVersions?.includes(v) ? '（机型原生）' : ''}` }))} /></Form.Item>
+          </div>
+          {gpuWarn && <Alert type="error" showIcon title="这个机型的显卡和机器对不上，会露馅" className="pp-alert" />}
+          <Form.Item name="gapps" valuePropName="checked" className="pp-newphone-gapps" extra={gappsOK ? '开机带谷歌服务（GMS / Play 商店），可登谷歌账号。镜像较大、开机稍慢。' : '这台机器没装当前安卓版本的谷歌服务镜像（在服务器上运行 host/build-gapps-image.sh 生成）。'}>
+            <Checkbox disabled={!gappsOK}>带谷歌服务（GMS / Play 商店）</Checkbox>
+          </Form.Item>
+        </section>
+        <section className="pp-formblock">
+          <div className="pp-formblock-title">3 · 网络和分组</div>
+          <div className="pp-form-3col">
+            <Form.Item label="代理" name="proxyId" rules={[{ required: true, message: '必须分配代理：没有代理禁止开机' }]}><Select showSearch optionFilterProp="label" options={proxyOptions(ws.proxies.filter(same))} /></Form.Item>
+            <Form.Item label="国家/地区（GPS 定位）" name="region" tooltip="选了就把这台的虚拟定位设到该地区；语言、时区本来就跟着代理走"><Select allowClear showSearch optionFilterProp="label" placeholder="跟随代理" options={REGIONS.map((r) => ({ value: r.v, label: r.label }))} /></Form.Item>
+            <Form.Item label="分组" name="groupId"><Select allowClear options={ws.groups.filter(same).map((g) => ({ value: g.id, label: g.name }))} /></Form.Item>
+          </div>
+        </section>
       </Form>
     </Modal>
   )

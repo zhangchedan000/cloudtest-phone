@@ -1,12 +1,12 @@
-import { AppstoreAddOutlined, AppstoreOutlined, CaretRightOutlined, DeleteOutlined, DownOutlined, EditOutlined, LockOutlined, PauseOutlined, PlusOutlined, PoweroffOutlined, ReloadOutlined, SearchOutlined, SwapOutlined, TeamOutlined, UnlockOutlined, UnorderedListOutlined, UploadOutlined } from '@ant-design/icons'
-import { Alert, App, Button, Card, Checkbox, Dropdown, Empty, Input, Modal, Segmented, Select, Slider, Space, Table, Tag, Tooltip } from 'antd'
+import { AppstoreAddOutlined, AppstoreOutlined, CaretRightOutlined, ControlOutlined, DeleteOutlined, EditOutlined, LockOutlined, PauseOutlined, PlusOutlined, PoweroffOutlined, ReloadOutlined, SearchOutlined, SettingOutlined, SwapOutlined, TeamOutlined, UnlockOutlined, UnorderedListOutlined, UpOutlined, UploadOutlined } from '@ant-design/icons'
+import { Alert, App, Button, Checkbox, Dropdown, Empty, Input, Modal, Popover, Segmented, Select, Slider, Space, Table, Tag, Tooltip } from 'antd'
 import { useMemo, useRef, useState } from 'react'
 import { batchUpload, type BatchResult } from '@/data/api'
 import { usePersisted } from '@/data/persist'
-import { DataTable } from '@/components/DataTable'
+import { DataTable, type DataColumn } from '@/components/DataTable'
 import { PhoneScreen } from '@/components/PhoneScreen'
-import { IssueBadge, ProxyCell, StatusDot } from '@/components/bits'
-import { blocksStart } from '@/data/consistency'
+import { IssueBadge, PageHeader, ProxyCell, StatusTag } from '@/components/bits'
+import { blocksStart, type Issue } from '@/data/consistency'
 import { useWorkspace } from '@/data/store'
 import type { Host, Phone } from '@/data/types'
 import { AddServerModal } from '../other/AddServerModal'
@@ -15,24 +15,31 @@ import { NewPhoneModal } from './NewPhoneModal'
 import { FloatWindow } from './FloatWindow'
 import { PhoneDrawer } from './PhoneDrawer'
 import { proxyOptions } from './ProxySwitcher'
+import { ConsolePage } from './ConsolePage'
+
+/** 状态筛选标签各自的判断（「有问题」= 异常、上不了网、或检查出错误）。 */
+const STATUS_TESTS: Record<string, (p: Phone, issues: Issue[]) => boolean> = {
+  running: (p) => p.status === 'running' || p.status === 'starting',
+  sleep: (p) => p.status === 'suspended' || p.status === 'hibernated',
+  stopped: (p) => p.status === 'stopped',
+  problem: (p, issues) => p.status === 'error' || (p.status === 'running' && !!p.net && !p.net.ok) || issues.some((i) => i.level === 'error')
+}
 
 export function PhonesPage() {
   const ws = useWorkspace()
   const { message } = App.useApp()
   // 这些「偏好」存本地，关了重开保持（usePersisted）：视图、分组筛选、搜索、隐藏空坑位、窗口 / 投屏大小
-  const [view, setView] = usePersisted<'cards' | 'list'>('pp.phones.view', 'cards')
+  const [view, setView] = usePersisted<'cards' | 'list' | 'console'>('pp.phones.view', 'cards')
+  const [statusKey, setStatusKey] = usePersisted('pp.phones.status', 'all')
+  const [hiddenCols, setHiddenCols] = usePersisted<string[]>('pp.phones.hiddenCols', ['exitip', 'usage', 'host'])
   const [groupId, setGroupId] = usePersisted<string>('pp.phones.group', 'all')
   const [hostId, setHostId] = usePersisted<string>('pp.phones.host', 'all')
   const [query, setQuery] = usePersisted('pp.phones.query', '')
-  const [hostQuery, setHostQuery] = useState('')
   const [selected, setSelected] = useState<string[]>([])
   const [managingGroups, setManagingGroups] = useState(false)
-  const [hideEmpty, setHideEmpty] = usePersisted('pp.phones.hideEmpty', false)
   const [slotW, setSlotW] = usePersisted('pp.phones.slotW', 210)
   // 投屏大小 = 手机画面占卡片宽度的百分比（55~100）；画面始终竖屏 1:2，放大就整体按竖版变大
   const [screenPct, setScreenPct] = usePersisted('pp.phones.screenPct', 82)
-  // 每台机器固定给几个「空坑位」快捷创建入口（不按同时并发数限制，想建多少建多少）
-  const EMPTY_SLOTS = 8
   const [open, setOpen] = useState<Phone>()
   const [openMode, setOpenMode] = useState<'view' | 'edit'>('view')
   const [floatIds, setFloatIds] = useState<string[]>([]) // 开着的浮窗（按叠放顺序，末尾=最上面）
@@ -78,14 +85,12 @@ export function PhonesPage() {
   const list = useMemo(() => ws.phones.filter((p) =>
     (groupId === 'all' || `${p.serverId ?? 'local'}|${p.groupId}` === groupId) && (hostId === 'all' || p.hostId === hostId) &&
     (!onlyRunning || p.status === 'running' || p.status === 'starting') &&
+    (STATUS_TESTS[statusKey] ?? (() => true))(p, ws.issuesOf(p)) &&
     (!query || `${p.name} ${String(ws.modelOf(p)?.values.marketName ?? '')}`.toLowerCase().includes(query.toLowerCase()))
-  ), [ws, groupId, hostId, query, onlyRunning])
+  ), [ws, groupId, hostId, query, onlyRunning, statusKey])
 
   // 上网健康检查：运行中但连不上外网的手机（管家程序每 2 分钟查一次）
   const offline = ws.phones.filter((p) => p.status === 'running' && p.net && !p.net.ok)
-  // 左侧设备列表：在线的排前面
-  const onlineHosts = ws.hosts.filter((h) => h.online).length
-  const hostHits = ws.hosts.filter((h) => !hostQuery || h.name.toLowerCase().includes(hostQuery.toLowerCase()))
 
   const start = (ids: string[]) => {
     const ok = ids.filter((id) => !blocksStart(ws.issuesOf(ws.phones.find((p) => p.id === id)!)))
@@ -133,87 +138,170 @@ export function PhonesPage() {
 
   const toggle = (id: string, on: boolean) => setSelected((s) => (on ? [...s, id] : s.filter((x) => x !== id)))
 
-  // 坑位网格里渲染一台已创建的手机（num = 坑位编号 #1 #2 #3…，照魔云腾）
+  /** 卡片「···」里的次要操作（常用的两个直接放按钮上，其余都收进这里）。 */
+  const moreMenu = (p: Phone, shown: string[]) => {
+    const on = p.status === 'running' || p.status === 'suspended'
+    const items = [
+      !shown.includes('edit') && { key: 'edit', label: '编辑参数', icon: <EditOutlined /> },
+      !shown.includes('open') && p.status === 'running' && { key: 'open', label: '打开画面' },
+      p.status === 'running' && { key: 'suspend', label: '待机（冻住省内存，秒恢复）', icon: <PauseOutlined /> },
+      on && { key: 'hibernate', label: '休眠（存到硬盘，约 45 秒开机）' },
+      on && { key: 'pin', label: p.pinned ? '解除锁定待机' : '锁定在待机（内存满也不转休眠）', icon: p.pinned ? <UnlockOutlined /> : <LockOutlined /> },
+      !shown.includes('stop') && (on || p.status === 'starting') && { key: 'stop', label: '关机', icon: <PoweroffOutlined /> },
+      { type: 'divider' as const },
+      { key: 'renew', label: '一键新机（换身份，保留数据）', icon: <ReloadOutlined /> },
+      { key: 'reset', label: '一键重置（清空数据）', danger: true },
+      { key: 'delete', label: '删除', danger: true, icon: <DeleteOutlined /> }
+    ].filter(Boolean) as NonNullable<Parameters<typeof Dropdown>[0]['menu']>['items']
+    const onClick = ({ key }: { key: string }) => {
+      if (key === 'edit') edit(p)
+      else if (key === 'open') view_(p)
+      else if (key === 'suspend') void ws.suspend([p.id])
+      else if (key === 'hibernate') void ws.hibernate([p.id])
+      else if (key === 'pin') void ws.pin(p.id, !p.pinned)
+      else if (key === 'stop') void ws.setStatus([p.id], 'stopped')
+      else if (key === 'renew') Modal.confirm({ title: `一键新机「${p.name}」？`, content: '重新随机序列号、MAC、Android ID 等身份（锁定的字段不变），机型、App 数据、代理都保留。重启后生效。', onOk: () => ws.renewPhones([p.id]) })
+      else if (key === 'reset') Modal.confirm({ title: `重置「${p.name}」？`, content: '手机里的 App、账号、相册全部清空，旧数据挪到回收站。参数和代理不变。', okButtonProps: { danger: true }, onOk: () => ws.resetPhones([p.id]) })
+      else if (key === 'delete') Modal.confirm({ title: `删除「${p.name}」？`, content: '数据会先挪到服务器回收站，误删还能找回。', okButtonProps: { danger: true }, onOk: () => { ws.removePhones([p.id]); setSelected((s) => s.filter((x) => x !== p.id)) } })
+    }
+    return { items, onClick }
+  }
+
+  /** 卡片上固定的两个按钮：开着的 = 打开 / 关机；关着的 = 开机 / 编辑。 */
+  const mainActions = (p: Phone) => {
+    const blocked = blocksStart(ws.issuesOf(p))
+    switch (p.status) {
+      case 'running': return { shown: ['open', 'stop'], el: <><Button size="small" type="primary" onClick={() => view_(p)}>打开</Button><Button size="small" onClick={() => ws.setStatus([p.id], 'stopped')}>关机</Button></> }
+      case 'suspended': return { shown: ['stop'], el: <><Button size="small" type="primary" icon={<CaretRightOutlined />} onClick={() => ws.resume([p.id])}>恢复</Button><Button size="small" onClick={() => ws.setStatus([p.id], 'stopped')}>关机</Button></> }
+      case 'starting': return { shown: ['stop', 'edit'], el: <><Button size="small" onClick={() => ws.setStatus([p.id], 'stopped')}>关机</Button><Button size="small" onClick={() => edit(p)}>编辑</Button></> }
+      default: return { shown: ['edit'], el: <><Tooltip title={blocked ? '有错误没解决，不能开机：点「编辑」看检查结果' : ''}><Button size="small" type="primary" disabled={blocked} onClick={() => start([p.id])}>开机</Button></Tooltip><Button size="small" onClick={() => edit(p)}>编辑</Button></> }
+    }
+  }
+
+  // 画面视图里的一张手机卡片：画面、名字 + 状态、一行说明、两个按钮 + ···
   const renderPhoneCard = (p: Phone, num: number) => {
     const issues = ws.issuesOf(p)
+    const act = mainActions(p)
+    const noNet = p.status === 'running' && p.net && !p.net.ok
+    const group = ws.groupOf(p)
     return (
-      <Card key={p.id} className={`pp-card ${selected.includes(p.id) ? 'pp-card-selected' : ''}`} size="small" variant="outlined">
-        <div className="pp-card-top">
-          <Checkbox checked={selected.includes(p.id)} onChange={(e) => toggle(p.id, e.target.checked)} />
-          <span className="pp-card-num">#{num}</span>
-          <b className="pp-card-name">{p.name}</b>
-          <StatusDot status={p.status} />
-        </div>
-        <Tooltip title={p.status === 'running' ? '点击放大' : p.status === 'suspended' ? '点击恢复' : p.status === 'hibernated' ? '点击开机（约45秒，看着一直在线）' : p.status === 'stopped' || p.status === 'error' ? '点击开机' : ''}>
+      <div key={p.id} className={`pp-card pp-pcard ${selected.includes(p.id) ? 'pp-card-selected' : ''}`}>
+        <Checkbox className="pp-pcard-check" checked={selected.includes(p.id)} onChange={(e) => toggle(p.id, e.target.checked)} />
+        <Tooltip title={p.status === 'running' ? '点击打开' : p.status === 'suspended' ? '点击恢复' : p.status === 'hibernated' ? '点击开机（约45秒）' : p.status === 'stopped' || p.status === 'error' ? '点击开机' : ''}>
           <div className="pp-card-screen" onClick={() => clickScreen(p)} role="button" tabIndex={0}>
             <PhoneScreen id={p.id} status={p.status} name={p.name} seed={p.name.length + p.id.charCodeAt(5)} startHint startBlocked={blocksStart(issues)} />
           </div>
         </Tooltip>
-        <div className="pp-card-meta">
-          <div>{String(ws.modelOf(p)?.values.marketName ?? '未选机型')} · A{p.androidVersion}</div>
-          <div className="pp-card-row"><span className="pp-chip" style={{ borderColor: ws.groupOf(p)?.color }}>{ws.groupOf(p)?.name ?? '未分组'}</span><IssueBadge issues={issues} /></div>
-          {p.usage && <div className="pp-card-row pp-small pp-muted">{usageText(p.usage)}</div>}
-          {p.status === 'running' && p.net && !p.net.ok && <Tooltip title={p.net.error}><Tag color="error" className="pp-small">上不了网</Tag></Tooltip>}
+        <div className="pp-pcard-title">
+          <span className="pp-card-num">#{num}</span>
+          <b className="pp-card-name" title={p.name}>{p.name}</b>
+          <StatusTag status={p.status} />
         </div>
-        <div className="pp-card-actions">
-          {p.status === 'running' && <Tooltip title="冻住并让出内存，秒恢复、不重启（可去开别的台）"><Button size="small" icon={<PauseOutlined />} onClick={() => ws.suspend([p.id])}>待机</Button></Tooltip>}
-          {p.status === 'suspended' && <Button size="small" type="primary" icon={<CaretRightOutlined />} onClick={() => ws.resume([p.id])}>恢复</Button>}
-          {(p.status === 'running' || p.status === 'suspended') && <Tooltip title="停掉存固态（0内存/binder），约45秒冷开、但看着一直在线。适合备着不常用的"><Button size="small" onClick={() => ws.hibernate([p.id])}>休眠</Button></Tooltip>}
-          {p.status === 'hibernated' && <Button size="small" type="primary" icon={<CaretRightOutlined />} onClick={() => start([p.id])}>开机</Button>}
-          {(p.status === 'running' || p.status === 'starting' || p.status === 'suspended') && <Button size="small" onClick={() => ws.setStatus([p.id], 'stopped')}>关机</Button>}
-          {(p.status === 'running' || p.status === 'suspended') && <Tooltip title={p.pinned ? '已锁定待机：内存满自动下沉绝不动它。点击解锁' : '锁定在待机：内存满自动下沉时绝不把它转休眠'}><Button size="small" type={p.pinned ? 'primary' : 'default'} icon={p.pinned ? <LockOutlined /> : <UnlockOutlined />} onClick={() => ws.pin(p.id, !p.pinned)} /></Tooltip>}
-          <Button size="small" icon={<EditOutlined />} onClick={() => edit(p)}>编辑</Button>
+        <div className="pp-pcard-meta" title={`${String(ws.modelOf(p)?.values.marketName ?? '未选机型')} · Android ${p.androidVersion} · ${group?.name ?? '未分组'}`}>
+          {group?.color && <i className="pp-pcard-gdot" style={{ background: group.color }} />}
+          {String(ws.modelOf(p)?.values.marketName ?? '未选机型')} · A{p.androidVersion} · {group?.name ?? '未分组'}
         </div>
-      </Card>
+        <div className="pp-pcard-state">
+          {noNet ? <Tooltip title={p.net?.error}><span className="pp-stag pp-stag-bad"><i />上不了网</span></Tooltip> : <IssueBadge issues={issues} />}
+          {p.usage && <span className="pp-muted pp-small">{usageText(p.usage)}</span>}
+        </div>
+        <div className="pp-pcard-actions">
+          {act.el}
+          <Dropdown menu={moreMenu(p, act.shown)} trigger={['click']}><Button size="small" className="pp-pcard-more" aria-label="更多操作">···</Button></Dropdown>
+        </div>
+      </div>
     )
   }
 
-  // 坑位网格里渲染一个空坑位（num = 坑位编号，点「创建」新建、默认名按编号顺延）
-  const renderEmptySlot = (h: Host, i: number, num: number) => (
-    <div key={`empty-${h.id}-${i}`} className="pp-card pp-slot-empty" onClick={() => addPhoneOn(h.id, `手机-${num}`)} role="button" tabIndex={0}>
-      <span className="pp-slot-num pp-muted">#{num}</span>
-      <PlusOutlined className="pp-slot-plus" />
-      <span className="pp-muted">空坑位</span>
-      <Button size="small" type="primary" ghost icon={<PlusOutlined />}>创建</Button>
-    </div>
+  // 「+ 新建」磁贴：每台机器的网格最后只放一个
+  const renderNewTile = (h: Host, num: number) => (
+    <button key={`new-${h.id}`} className="pp-card pp-newtile" onClick={() => addPhoneOn(h.id, `手机-${num}`)}>
+      <PlusOutlined className="pp-newtile-plus" />
+      <span>新建云机</span>
+    </button>
   )
 
-  // 一台机器的坑位区：已创建的手机 + 空坑位（空坑位数 = 同时最多 − 这台机器上的手机数）
+  // 一台机器的一组卡片：只有一台机器时不显示组标题
   const renderHostSection = (h: Host) => {
     const mine = list.filter((p) => p.hostId === h.id)
-    const total = ws.phones.filter((p) => p.hostId === h.id).length
-    const empties = EMPTY_SLOTS
     const ids = mine.map((p) => p.id)
     const sel = ids.filter((id) => selected.includes(id))
+    const total = ws.phones.filter((p) => p.hostId === h.id).length
     return (
       <section key={h.id} className="pp-host-section">
-        <div className="pp-host-section-head">
-          <Checkbox
-            checked={ids.length > 0 && sel.length === ids.length}
-            indeterminate={sel.length > 0 && sel.length < ids.length}
-            onChange={(e) => setSelected((s) => (e.target.checked ? [...new Set([...s, ...ids])] : s.filter((x) => !ids.includes(x))))}
-          />
-          <StatusDot status={h.online ? 'running' : 'stopped'} />
-          <b>{h.name}</b>
-          <span className="pp-muted pp-small">{total} 个实例 · 运行 {ws.phones.filter((p) => p.hostId === h.id && p.status === 'running').length}</span>
-          <Button size="small" type="text" className="pp-host-section-toggle" onClick={() => setHideEmpty((v) => !v)}>{hideEmpty ? '显示空坑位' : `隐藏空坑位(${empties})`}</Button>
-        </div>
-        {mine.length === 0 && hideEmpty ? (
-          <Empty description="这台机器还没有云手机" image={Empty.PRESENTED_IMAGE_SIMPLE}><Button type="primary" icon={<PlusOutlined />} onClick={() => addPhoneOn(h.id)}>创建</Button></Empty>
-        ) : (
-          <div className="pp-grid" style={{ ['--slot-w' as string]: `${slotW}px`, ['--screen-pct' as string]: `${screenPct}%` }}>
-            {mine.map((p, i) => renderPhoneCard(p, i + 1))}
-            {!hideEmpty && Array.from({ length: empties }, (_, i) => renderEmptySlot(h, i, mine.length + i + 1))}
+        {shownHosts.length > 1 && (
+          <div className="pp-host-section-head">
+            <Checkbox
+              checked={ids.length > 0 && sel.length === ids.length}
+              indeterminate={sel.length > 0 && sel.length < ids.length}
+              onChange={(e) => setSelected((s) => (e.target.checked ? [...new Set([...s, ...ids])] : s.filter((x) => !ids.includes(x))))}
+            />
+            <b>{h.name}</b>
+            <span className="pp-muted pp-small">{total} 台 · 运行 {ws.phones.filter((p) => p.hostId === h.id && p.status === 'running').length}</span>
           </div>
         )}
+        <div className="pp-grid" style={{ ['--slot-w' as string]: `${slotW}px`, ['--screen-pct' as string]: `${screenPct}%` }}>
+          {mine.map((p, i) => renderPhoneCard(p, i + 1))}
+          {h.online && renderNewTile(h, total + 1)}
+        </div>
       </section>
     )
   }
 
   const shownHosts = hostId === 'all' ? ws.hosts.filter((h) => h.online) : ws.hosts.filter((h) => h.id === hostId)
 
+  // 状态筛选标签（带数量）
+  const inScope = ws.phones.filter((p) => hostId === 'all' || p.hostId === hostId)
+  const STATUS_CHIPS = [{ key: 'all', label: '全部' }, { key: 'running', label: '运行中' }, { key: 'sleep', label: '待机 / 休眠' }, { key: 'stopped', label: '已关机' }, { key: 'problem', label: '有问题' }]
+  const countOf = (key: string) => (key === 'all' ? inScope.length : inScope.filter((p) => STATUS_TESTS[key](p, ws.issuesOf(p))).length)
+
+  // 列表视图：可以选显示哪些列（记在本地）
+  const allColumns: DataColumn<Phone>[] = [
+    { key: 'name', title: '名称', dataIndex: 'name', width: 150, render: (name: string, p) => <a onClick={() => view_(p)}>{name}</a> },
+    { key: 'status', title: '状态', width: 100, sortValue: (p) => p.status, render: (_, p) => <StatusTag status={p.status} /> },
+    { key: 'model', title: '机型', width: 170, sortValue: (p) => String(ws.modelOf(p)?.values.marketName ?? ''), render: (_, p) => <Space size={4}>{String(ws.modelOf(p)?.values.marketName ?? '—')}{p.gapps && <span className="pp-stag pp-stag-brand">谷歌</span>}</Space> },
+    { key: 'android', title: '安卓', width: 100, sortValue: (p) => p.androidVersion, render: (_, p) => `Android ${p.androidVersion}` },
+    { key: 'proxy', title: '代理', width: 160, sortValue: (p) => ws.proxyOf(p)?.name ?? '', render: (_, p) => <ProxyCell proxy={ws.proxyOf(p)} /> },
+    { key: 'exitip', title: '出口 IP', width: 130, sortValue: (p) => ws.proxyOf(p)?.check?.exitIp ?? '', render: (_, p) => { const ip = ws.proxyOf(p)?.check?.exitIp; return ip ? <span className="pp-small">{ip}</span> : <span className="pp-muted">—</span> } },
+    { key: 'net', title: '上网', width: 100, sortValue: (p) => (p.status !== 'running' || !p.net ? -1 : p.net.ok ? 1 : 0), render: (_, p) => (p.status !== 'running' || !p.net ? <span className="pp-muted">—</span> : p.net.ok ? <StatusTag tone="ok" text="正常" /> : <Tooltip title={p.net.error}><span><StatusTag tone="bad" text="上不了网" /></span></Tooltip>) },
+    { key: 'group', title: '分组', width: 110, sortValue: (p) => ws.groupOf(p)?.name ?? '', render: (_, p) => ws.groupOf(p)?.name ?? '未分组' },
+    { key: 'usage', title: '占用', width: 180, sortValue: (p) => p.usage?.cpuPercent ?? -1, render: (_, p) => (p.usage ? usageText(p.usage) : '—') },
+    { key: 'host', title: '机器', width: 140, sortValue: (p) => ws.hostOf(p)?.name ?? '', render: (_, p) => ws.hostOf(p)?.name },
+    { key: 'check', title: '检查', width: 110, sortValue: (p) => ws.issuesOf(p).length, render: (_, p) => <IssueBadge issues={ws.issuesOf(p)} /> },
+    { key: 'actions', title: '', width: 170, fixed: 'right', resizable: false, reorderable: false, render: (_, p) => { const a = mainActions(p); return <Space size={4}>{a.el}<Dropdown menu={moreMenu(p, a.shown)} trigger={['click']}><Button size="small" aria-label="更多操作">···</Button></Dropdown></Space> } }
+  ]
+  const OPTIONAL = allColumns.filter((c) => c.key !== 'name' && c.key !== 'actions')
+  const columns = allColumns.filter((c) => !hiddenCols.includes(String(c.key)))
+  const tableWidth = columns.reduce((n, c) => n + Number(c.width ?? 120), 0)
+
+  const displaySettings = (
+    <div className="pp-display-pop">
+      <div className="pp-display-row"><span>卡片大小</span><Slider min={170} max={360} value={slotW} onChange={setSlotW} tooltip={{ open: false }} /></div>
+      <div className="pp-display-row"><span>画面大小</span><Slider min={55} max={100} value={screenPct} onChange={setScreenPct} tooltip={{ open: false }} /></div>
+    </div>
+  )
+  const columnPicker = (
+    <div className="pp-display-pop">
+      {OPTIONAL.map((c) => (
+        <Checkbox key={String(c.key)} checked={!hiddenCols.includes(String(c.key))} onChange={(e) => setHiddenCols((h) => (e.target.checked ? h.filter((x) => x !== c.key) : [...h, String(c.key)]))}>{c.title as string}</Checkbox>
+      ))}
+    </div>
+  )
+
+  const runningCount = ws.phones.filter((p) => p.status === 'running').length
+  const newPhone = () => { const hid = hostId === 'all' ? undefined : hostId; const n = ws.phones.filter((p) => !hid || p.hostId === hid).length + 1; addPhoneOn(hid, `手机-${n}`) }
+
   return (
-    <div className="pp-page pp-page-flush">
+    <div className={`pp-page pp-phones ${selected.length ? 'pp-phones-selecting' : ''}`}>
+      <PageHeader
+        title="云机"
+        sub={`共 ${ws.phones.length} 台，运行中 ${runningCount} 台`}
+        actions={<>
+          <Button icon={<TeamOutlined />} onClick={() => setManagingGroups(true)}>分组管理</Button>
+          <Button type="primary" icon={<PlusOutlined />} onClick={newPhone}>新建云机</Button>
+        </>}
+      />
+
       {ws.mode === 'live' && ws.hosts.filter((h) => h.netHealth && !h.netHealth.ok).map((h) => (
         <Alert key={`net-${h.id}`} type="error" showIcon className="pp-alert" title={`${h.name}：网络模块有问题，这台服务器上的云手机可能都上不了网`} description={(h.netHealth?.problems ?? []).join('；')} />
       ))}
@@ -230,95 +318,60 @@ export function PhonesPage() {
         <Alert type="warning" showIcon className="pp-alert" title="网络模块没开：云手机直接用服务器自己的网络，只适合开发测试。正式使用前在服务器上运行 host/network.sh，并给管家程序加 -mihomo-api 参数。" />
       )}
 
-      <div className="pp-phones-layout">
-        <aside className="pp-hostlist">
-          <div className="pp-hostlist-head">
-            <b className="pp-hostlist-title">设备列表</b>
-            <Button size="small" type="text" icon={<TeamOutlined />} onClick={() => setManagingGroups(true)}>分组</Button>
+      <div className="pp-filterbar">
+        <Segmented value={view} onChange={(v) => setView(v as 'cards' | 'list' | 'console')} options={[{ value: 'cards', icon: <AppstoreOutlined />, label: '画面' }, { value: 'list', icon: <UnorderedListOutlined />, label: '列表' }, { value: 'console', icon: <ControlOutlined />, label: '多控' }]} />
+        {view !== 'console' && <>
+          <div className="pp-chips">
+            {STATUS_CHIPS.map((c) => (
+              <button key={c.key} className={`pp-fchip ${statusKey === c.key ? 'on' : ''}`} onClick={() => setStatusKey(c.key)}>{c.label}<b>{countOf(c.key)}</b></button>
+            ))}
           </div>
-          <Button block type="primary" icon={<PlusOutlined />} disabled={ws.mode !== 'live'} onClick={() => setAddingDevice(true)} className="pp-adddevice">添加设备</Button>
-          <div className="pp-hostlist-counts">
-            <span><i className="pp-dot-on" /> 在线 {onlineHosts}</span>
-            <span><i className="pp-dot-off" /> 离线 {ws.hosts.length - onlineHosts}</span>
-            <span className="pp-muted">总 {ws.hosts.length}</span>
-          </div>
-          <Input allowClear size="small" prefix={<SearchOutlined />} placeholder="搜索 IP / 备注" value={hostQuery} onChange={(e) => setHostQuery(e.target.value)} />
-          <div className="pp-hostlist-items">
-            <button className={`pp-host-item ${hostId === 'all' ? 'pp-host-item-active' : ''}`} onClick={() => setHostId('all')}>
-              <AppstoreOutlined />
-              <div className="pp-host-item-main"><div className="pp-host-item-name">全部设备</div><div className="pp-muted pp-small">{ws.phones.length} 台云手机</div></div>
-            </button>
-            {/* 照魔云腾：设备归到「未分组」组下面 */}
-            <div className="pp-hostgroup-head"><DownOutlined className="pp-hostgroup-caret" /><span>未分组</span><span className="pp-muted">({hostHits.length})</span></div>
-            {hostHits.map((h) => {
-              const total = ws.phones.filter((p) => p.hostId === h.id).length
-              const run = ws.phones.filter((p) => p.hostId === h.id && p.status === 'running').length
-              return (
-                <button key={h.id} className={`pp-host-item pp-host-device ${hostId === h.id ? 'pp-host-item-active' : ''}`} onClick={() => setHostId(h.id)}>
-                  <span className={`pp-host-q ${h.online ? 'pp-host-q-on' : ''}`}><span className="pp-host-q-letter">{h.name.replace(/[^A-Za-z0-9]/g, '').slice(0, 1).toUpperCase() || 'Q'}</span><i className={h.online ? 'pp-dot-on' : 'pp-dot-off'} /></span>
-                  <div className="pp-host-item-main">
-                    <div className="pp-host-item-name">{h.name}</div>
-                    <div className="pp-muted pp-small">{h.diskGb ? `${h.diskUsedGb}/${h.diskGb}GB · ` : ''}{total} 台 · 运行 {run}</div>
-                  </div>
-                </button>
-              )
-            })}
-          </div>
-        </aside>
-
-        <div className="pp-phones-main">
-          <div className="pp-toolbar">
-            <Space wrap>
-              <Segmented value={view} onChange={(v) => setView(v as 'cards' | 'list')} options={[{ value: 'cards', icon: <AppstoreOutlined />, label: '画面' }, { value: 'list', icon: <UnorderedListOutlined />, label: '列表' }]} />
-              <Select style={{ width: 150 }} value={groupId} onChange={setGroupId} options={[{ value: 'all', label: '全部分组' }, ...ws.groups.map((g) => ({ value: `${g.serverId ?? 'local'}|${g.id}`, label: ws.servers.length ? `${g.name}（${ws.serverName(g.serverId)}）` : g.name }))]} />
-              <Button onClick={() => setManagingGroups(true)}>分组管理</Button>
-              <Input allowClear prefix={<SearchOutlined />} placeholder="名称 / 机型" value={query} onChange={(e) => setQuery(e.target.value)} style={{ width: 180 }} />
-              {view === 'cards' && <span className="pp-slot-slider"><span className="pp-muted pp-small">窗口大小</span><Slider min={170} max={360} value={slotW} onChange={setSlotW} style={{ width: 96 }} tooltip={{ open: false }} /></span>}
-              {view === 'cards' && <span className="pp-slot-slider"><span className="pp-muted pp-small">投屏大小</span><Slider min={55} max={100} value={screenPct} onChange={setScreenPct} style={{ width: 96 }} tooltip={{ open: false }} /></span>}
-            </Space>
-            <Space wrap>
-              {selected.length > 0 && <span className="pp-muted">已选 {selected.length} 台</span>}
-              <Dropdown disabled={!selected.length || !!batchBusy} menu={{ items: batch }}><Button loading={!!batchBusy}>批量操作 <DownOutlined /></Button></Dropdown>
-              {batchBusy && <span className="pp-muted">{batchBusy}</span>}
-              <input ref={apkInput} type="file" accept=".apk" hidden onChange={(e) => { void runBatch('apk', e.target.files?.[0]); e.target.value = '' }} />
-              <input ref={fileInput} type="file" hidden onChange={(e) => { void runBatch('file', e.target.files?.[0]); e.target.value = '' }} />
-              <Button type="primary" icon={<PlusOutlined />} onClick={() => { const hid = hostId === 'all' ? undefined : hostId; const n = ws.phones.filter((p) => !hid || p.hostId === hid).length + 1; addPhoneOn(hid, `手机-${n}`) }}>新建云手机</Button>
-            </Space>
-          </div>
-
-          {view === 'list' ? (
-            list.length === 0 ? <Empty description="没有符合条件的云手机" /> : (
-              <DataTable<Phone>
-                tableId="phones"
-                rowKey="id"
-                dataSource={list}
-                pagination={false}
-                scroll={{ x: 1450 }}
-                rowSelection={{ selectedRowKeys: selected, onChange: (keys) => setSelected(keys as string[]) }}
-                onRow={(p) => ({ onDoubleClick: () => view_(p) })}
-                columns={[
-                  { key: 'name', title: '名称', dataIndex: 'name', width: 150, render: (name: string, p) => <a onClick={() => view_(p)}>{name}</a> },
-                  { key: 'status', title: '状态', width: 90, sortValue: (p) => p.status, render: (_, p) => <StatusDot status={p.status} /> },
-                  { key: 'model', title: '机型', width: 160, sortValue: (p) => String(ws.modelOf(p)?.values.marketName ?? ''), render: (_, p) => <Space size={4}>{String(ws.modelOf(p)?.values.marketName ?? '—')}{p.gapps && <Tag color="blue" className="pp-small">谷歌</Tag>}</Space> },
-                  { key: 'android', title: '安卓', width: 90, sortValue: (p) => p.androidVersion, render: (_, p) => `Android ${p.androidVersion}` },
-                  { key: 'proxy', title: '代理', width: 150, sortValue: (p) => ws.proxyOf(p)?.name ?? '', render: (_, p) => <ProxyCell proxy={ws.proxyOf(p)} /> },
-                  { key: 'exitip', title: '出口 IP', width: 130, sortValue: (p) => ws.proxyOf(p)?.check?.exitIp ?? '', render: (_, p) => { const ip = ws.proxyOf(p)?.check?.exitIp; return ip ? <span className="pp-small">{ip}</span> : <span className="pp-muted">—</span> } },
-                  { key: 'net', title: '上网', width: 90, sortValue: (p) => (p.status !== 'running' || !p.net ? -1 : p.net.ok ? 1 : 0), render: (_, p) => (p.status !== 'running' ? <span className="pp-muted">—</span> : !p.net ? <span className="pp-muted">—</span> : p.net.ok ? <Tag color="success" className="pp-small">正常</Tag> : <Tooltip title={p.net.error}><Tag color="error" className="pp-small">上不了网</Tag></Tooltip>) },
-                  { key: 'group', title: '分组', width: 110, sortValue: (p) => ws.groupOf(p)?.name ?? '', render: (_, p) => ws.groupOf(p)?.name ?? '未分组' },
-                  { key: 'usage', title: '占用', width: 150, sortValue: (p) => p.usage?.cpuPercent ?? -1, render: (_, p) => (p.usage ? usageText(p.usage) : '—') },
-                  { key: 'host', title: '机器', width: 140, sortValue: (p) => ws.hostOf(p)?.name ?? '', render: (_, p) => ws.hostOf(p)?.name },
-                  { key: 'check', title: '检查', width: 90, sortValue: (p) => ws.issuesOf(p).length, render: (_, p) => <IssueBadge issues={ws.issuesOf(p)} /> },
-                  { key: 'actions', title: '', width: 150, resizable: false, reorderable: false, render: (_, p) => <Space size={4}>{p.status === 'running' || p.status === 'starting' ? <><Button size="small" onClick={() => view_(p)}>打开</Button><Button size="small" onClick={() => ws.setStatus([p.id], 'stopped')}>关机</Button></> : <Button size="small" type="primary" disabled={blocksStart(ws.issuesOf(p))} onClick={() => start([p.id])}>开机</Button>}<Button size="small" onClick={() => edit(p)}>编辑</Button></Space> }
-                ]}
-              />
-            )
-          ) : shownHosts.length === 0 ? (
-            <Empty description="没有在线的机器" />
-          ) : (
-            <div className="pp-host-sections">{shownHosts.map(renderHostSection)}</div>
-          )}
-        </div>
+          <span className="pp-filterbar-gap" />
+          {ws.hosts.length > 1 && <Select style={{ width: 150 }} value={hostId} onChange={setHostId} options={[{ value: 'all', label: '全部机器' }, ...ws.hosts.map((h) => ({ value: h.id, label: `${h.online ? '' : '（离线）'}${h.name}` }))]} />}
+          <Select style={{ width: 140 }} value={groupId} onChange={setGroupId} options={[{ value: 'all', label: '全部分组' }, ...ws.groups.map((g) => ({ value: `${g.serverId ?? 'local'}|${g.id}`, label: ws.servers.length ? `${g.name}（${ws.serverName(g.serverId)}）` : g.name }))]} />
+          <Input allowClear prefix={<SearchOutlined />} placeholder="名称 / 机型" value={query} onChange={(e) => setQuery(e.target.value)} style={{ width: 170 }} />
+          {view === 'cards' && <Popover trigger="click" placement="bottomRight" title="显示设置" content={displaySettings}><Tooltip title="显示设置"><Button icon={<SettingOutlined />} aria-label="显示设置" /></Tooltip></Popover>}
+          {view === 'list' && <Popover trigger="click" placement="bottomRight" title="显示哪些列" content={columnPicker}><Button icon={<SettingOutlined />}>列</Button></Popover>}
+        </>}
       </div>
+
+      {view === 'console' ? <ConsolePage /> : view === 'list' ? (
+        list.length === 0 ? <Empty description="没有符合条件的云机" /> : (
+          <DataTable<Phone>
+            tableId="phones"
+            className="pp-nowrap-table"
+            rowKey="id"
+            dataSource={list}
+            pagination={false}
+            scroll={{ x: tableWidth }}
+            rowSelection={{ selectedRowKeys: selected, onChange: (keys) => setSelected(keys as string[]) }}
+            onRow={(p) => ({ onDoubleClick: () => view_(p) })}
+            columns={columns}
+          />
+        )
+      ) : shownHosts.length === 0 ? (
+        <Empty description="没有在线的机器">{ws.mode === 'live' && <Button onClick={() => setAddingDevice(true)}>添加设备</Button>}</Empty>
+      ) : (
+        <div className="pp-host-sections">{shownHosts.map(renderHostSection)}</div>
+      )}
+
+      {/* 底部批量操作条：勾选了手机才出现 */}
+      {selected.length > 0 && view !== 'console' && (
+        <div className="pp-selbar">
+          <span className="pp-selbar-count">已选 <b>{selected.length}</b> 台</span>
+          <Button size="small" type="link" onClick={() => setSelected([...new Set([...selected, ...list.map((p) => p.id)])])}>全选当前 {list.length} 台</Button>
+          <Button size="small" type="link" onClick={() => setSelected([])}>取消选择</Button>
+          <span className="pp-selbar-gap" />
+          {batchBusy && <span className="pp-muted pp-small">{batchBusy}</span>}
+          <Button icon={<PoweroffOutlined />} onClick={() => start(selected)}>开机</Button>
+          <Button onClick={() => ws.setStatus(selected, 'stopped')}>关机</Button>
+          <Button icon={<AppstoreAddOutlined />} loading={!!batchBusy} onClick={() => apkInput.current?.click()}>装 APK</Button>
+          <Button icon={<UploadOutlined />} disabled={!!batchBusy} onClick={() => fileInput.current?.click()}>传文件</Button>
+          <Dropdown menu={{ items: batch.filter((b) => !['start', 'stop', 'apk', 'files'].includes(('key' in b && b.key) || '')) }} placement="topRight"><Button>更多 <UpOutlined /></Button></Dropdown>
+        </div>
+      )}
+      <input ref={apkInput} type="file" accept=".apk" hidden onChange={(e) => { void runBatch('apk', e.target.files?.[0]); e.target.value = '' }} />
+      <input ref={fileInput} type="file" hidden onChange={(e) => { void runBatch('file', e.target.files?.[0]); e.target.value = '' }} />
 
       <Modal
         open={!!pick}

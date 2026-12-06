@@ -1,6 +1,8 @@
 import { CloudServerOutlined, DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons'
-import { Alert, App, Button, Card, Descriptions, Input, Modal, Progress, Space, Switch, Tag } from 'antd'
-import { useState, Fragment } from 'react'
+import { Alert, App, Button, Card, Descriptions, Input, Modal, Progress, Space, Switch, Tabs, Tag } from 'antd'
+import { PageHeader, StatusTag } from '@/components/bits'
+import { useState } from 'react'
+import { usePersisted } from '@/data/persist'
 import { api, LOCAL } from '@/data/api'
 import { useWorkspace } from '@/data/store'
 import { AddServerModal } from './AddServerModal'
@@ -15,6 +17,7 @@ export function HostsPage() {
   const ws = useWorkspace()
   const { message } = App.useApp()
   const [adding, setAdding] = useState(false)
+  const [tab, setTab] = usePersisted('pp.hosts.tab', 'hosts')
   const live = ws.mode === 'live'
 
   // 改名：本机（LOCAL）存到那台管家自己身上（PUT /api/host），别的服务器改这个页面里的显示名。
@@ -41,11 +44,14 @@ export function HostsPage() {
 
   return (
     <div className="pp-page">
-      <div className="pp-toolbar">
-        <span className="pp-muted">一台机器（服务器）上跑一个管家程序。添加别的服务器后，它的手机、代理、分组都会出现在这个页面里，画面和操作直接连那台，不经过这台中转。</span>
-        <Button type="primary" icon={<PlusOutlined />} disabled={!live} onClick={() => setAdding(true)}>添加设备</Button>
-      </div>
-      <div className="pp-grid pp-grid-wide">
+      <PageHeader title="主机" sub="一台机器上跑一个管家程序。添加别的机器后，它的手机、代理、分组都会出现在这里，画面和操作直接连那台。"
+        actions={<Button type="primary" icon={<PlusOutlined />} disabled={!live} onClick={() => setAdding(true)}>添加设备</Button>} />
+      <Tabs activeKey={tab} onChange={setTab} items={[
+        { key: 'hosts', label: `机器 ${ws.hosts.length}` },
+        { key: 'backups', label: '备份' },
+        { key: 'trash', label: '回收站' }
+      ]} />
+      {tab === 'hosts' && <div className="pp-grid pp-grid-wide">
         {ws.hosts.map((h) => {
           const phones = ws.phones.filter((p) => p.hostId === h.id)
           const running = phones.filter((p) => p.status === 'running').length
@@ -57,13 +63,13 @@ export function HostsPage() {
               size="small"
               title={<Space><CloudServerOutlined />{h.name}{!remote && ws.servers.length > 0 && <Tag>本机</Tag>}</Space>}
               extra={<Space size={4}>
-                {h.online ? <Tag color="green">在线</Tag> : <Tag color="red">连不上</Tag>}
+                {h.online ? <StatusTag tone="ok" text="在线" /> : <StatusTag tone="bad" text="连不上" />}
                 <Button size="small" type="text" icon={<EditOutlined />} title="改名" disabled={!live || (!remote && !h.online)} onClick={() => rename(sid, h.name, remote)} />
                 {remote && <Button size="small" type="text" danger icon={<DeleteOutlined />} title="从列表去掉" onClick={() => remove(sid, h.name)} />}
               </Space>}
             >
               {!h.online && <Alert type="error" showIcon className="pp-alert" title="连不上这台服务器" description={`${h.url ?? ''}：${h.error ?? ''}。检查地址、口令（服务器上 /etc/prism-phone/agent.env 的 PP_TOKEN），以及那台的管家程序在不在运行。`} />}
-              {h.online && h.gpuFamily === 'software' && <Alert type="info" showIcon className="pp-alert" title="开发机：没有显卡（软件渲染），只用于开发测试，不要登录真实账号。" />}
+              {h.online && h.gpuFamily === 'software' && <div className="pp-host-note">开发机：没有显卡（软件渲染），只用于开发测试，不要登录真实账号。</div>}
               {h.online && <>
                 <Descriptions column={1} size="small" items={[
                   ...(remote ? [{ label: '地址', children: h.url }] : []),
@@ -79,13 +85,9 @@ export function HostsPage() {
             </Card>
           )
         })}
-      </div>
-      {ws.hosts.filter((h) => h.online).map((h) => (
-        <Fragment key={h.id}>
-          <BackupsCard serverId={h.serverId ?? LOCAL} title={ws.hosts.length > 1 ? h.name : undefined} />
-          <TrashCard serverId={h.serverId ?? LOCAL} title={ws.hosts.length > 1 ? h.name : undefined} />
-        </Fragment>
-      ))}
+      </div>}
+      {tab === 'backups' && ws.hosts.filter((h) => h.online).map((h) => <BackupsCard key={h.id} serverId={h.serverId ?? LOCAL} title={ws.hosts.length > 1 ? h.name : undefined} />)}
+      {tab === 'trash' && ws.hosts.filter((h) => h.online).map((h) => <TrashCard key={h.id} serverId={h.serverId ?? LOCAL} title={ws.hosts.length > 1 ? h.name : undefined} />)}
 
       <AddServerModal open={adding} onClose={() => setAdding(false)} />
     </div>

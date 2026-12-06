@@ -1,5 +1,6 @@
 import { ImportOutlined, InboxOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
 import { Alert, App, Button, Descriptions, Input, Modal, Select, Space, Tag, Tooltip, Upload, type UploadFile } from 'antd'
+import { PageHeader } from '@/components/bits'
 import { useMemo, useState } from 'react'
 import { api, importModels, LOCAL } from '@/data/api'
 import { DataTable } from '@/components/DataTable'
@@ -79,6 +80,7 @@ export function ModelsPage() {
 
   return (
     <div className="pp-page">
+      <PageHeader title="机型" sub={`新建云机时可选的手机型号，共 ${ws.models.length} 款`} />
       <div className="pp-toolbar">
         <Space wrap>
           <Input allowClear prefix={<SearchOutlined />} placeholder="搜机型 / 型号 / 芯片" style={{ width: 220 }} value={query} onChange={(e) => setQuery(e.target.value)} />
@@ -161,7 +163,7 @@ export function ModelsPage() {
         <Upload.Dragger multiple accept=".zip,.json,.prop,.properties,.txt" fileList={files} beforeUpload={() => false} onChange={({ fileList }) => setFiles(fileList)}>
           <p className="ant-upload-drag-icon"><InboxOutlined /></p>
           <p>把机型包（.zip）拖到这里，或点这里选，可以一次多个</p>
-          <p style={{ color: '#888', fontSize: 12 }}>也支持兜底导入：单个 device_info.json、机型档 .json、或 build.prop / getprop 转储——缺的字段按板子默认补上</p>
+          <p style={{ color: 'var(--fb-text-muted)', fontSize: 12 }}>也支持兜底导入：单个 device_info.json、机型档 .json、或 build.prop / getprop 转储——缺的字段按板子默认补上</p>
         </Upload.Dragger>
         {output.length > 0 && <pre className="pp-log-text" style={{ marginTop: 12, maxHeight: 260, overflow: 'auto' }}>{output.join('\n')}</pre>}
       </Modal>
