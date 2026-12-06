@@ -34,6 +34,8 @@ type Options struct {
 	// CheckPort 检测入口：只监听 127.0.0.1 的本地代理端口，背后是可切换的 pp-check 分组，
 	// 管家程序检测 vless / trojan 等协议时把它切到要测的节点。0 = 不开。
 	CheckPort int
+	// OutPort 管家自己上网（在线升级下载等）的本地代理端口，只监听 127.0.0.1，背后是 pp-out 分组。0 = 不开。
+	OutPort int
 	// Redir 用 REDIRECT(NAT)模式而不是 TPROXY（有的板子 vendor 内核 tproxy 投递不进 mihomo，踩坑 #101）。
 	// 只代理 TCP；UDP（除 DNS）由 nft 规则 drop，逼 QUIC 回退 TCP。
 	Redir bool
@@ -44,6 +46,12 @@ const CheckGroup = "pp-check"
 
 // DNSGroup 手机 DNS（DoH）出门走的分组：手机在用的节点挨个试，都不通才直连（踩坑 #217）。
 const DNSGroup = "pp-dns"
+
+// OutGroup 管家自己上网走的分组（踩坑 #217）：先直连，直连不通（比如板子在国内连 GitHub）就用能用的节点。
+const OutGroup = "pp-out"
+
+// outMax pp-out 里最多放几个节点（按延迟挑最快的；每个都要定时健康检查，别把上百个机场节点全塞进去）。
+const outMax = 8
 
 // Result 生成的配置，以及哪些设备没能分到出口（会被拦截，管理页要提示）。
 type Result struct {
@@ -223,6 +231,10 @@ func Build(st store.State, opt Options) Result {
 		groups = append(groups, map[string]any{"name": DNSGroup, "type": "fallback", "proxies": append(dnsNames, "DIRECT"),
 			"url": "https://www.gstatic.com/generate_204", "interval": 300, "lazy": false})
 	}
+	if opt.OutPort > 0 {
+		groups = append(groups, map[string]any{"name": OutGroup, "type": "fallback", "proxies": append([]string{"DIRECT"}, outNodes(st, used, dnsNames)...),
+			"url": "https://www.gstatic.com/generate_204", "interval": 300, "lazy": false})
+	}
 	if opt.CheckPort > 0 {
 		groups = append(groups, map[string]any{"name": CheckGroup, "type": "select", "proxies": append([]string{"REJECT"}, checkable...)})
 	}
@@ -233,8 +245,14 @@ func Build(st store.State, opt Options) Result {
 			fmt.Fprintf(&b, "  - %s\n", line)
 		}
 	}
+	if opt.CheckPort > 0 || opt.OutPort > 0 {
+		b.WriteString("listeners:\n")
+	}
 	if opt.CheckPort > 0 {
-		fmt.Fprintf(&b, "listeners:\n  - {name: pp-check-in, type: mixed, listen: 127.0.0.1, port: %d, proxy: %s}\n", opt.CheckPort, CheckGroup)
+		fmt.Fprintf(&b, "  - {name: pp-check-in, type: mixed, listen: 127.0.0.1, port: %d, proxy: %s}\n", opt.CheckPort, CheckGroup)
+	}
+	if opt.OutPort > 0 {
+		fmt.Fprintf(&b, "  - {name: pp-out-in, type: mixed, listen: 127.0.0.1, port: %d, proxy: %s}\n", opt.OutPort, OutGroup)
 	}
 	b.WriteString("rules:\n")
 	for _, r := range rules {
@@ -242,6 +260,37 @@ func Build(st store.State, opt Options) Result {
 	}
 	res.YAML = b.String()
 	return res
+}
+
+// outNodes pp-out 用的节点：先放手机在用的（dnsNames），再按 ID 补代理库里的，最多 outMax 个。
+// 故意不看检测结果 / 延迟：那些常变，配置一变 mihomo 就要重载、手机的连接会断；挑能用的交给 fallback 自己的健康检查。
+func outNodes(st store.State, used map[string]map[string]any, first []string) []string {
+	names := append([]string(nil), first...)
+	seen := map[string]bool{}
+	for _, n := range names {
+		seen[n] = true
+	}
+	ids := make([]string, 0, len(used))
+	for id := range used {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		if len(names) >= outMax {
+			break
+		}
+		if px := st.Proxy(id); px == nil || px.Protocol == "subscription" {
+			continue
+		}
+		if n := used[id]["name"].(string); !seen[n] {
+			seen[n] = true
+			names = append(names, n)
+		}
+	}
+	if len(names) > outMax {
+		names = names[:outMax]
+	}
+	return names
 }
 
 // yamlString 生成安全的 YAML 字符串（双引号转义）。

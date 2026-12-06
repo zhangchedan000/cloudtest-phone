@@ -25,6 +25,11 @@ case "${1:-}" in
 esac
 # 分支名（如 main）先解析成具体提交号，所有文件都从同一个提交取：免得安装途中正好有新提交（或 raw CDN 缓存不齐）
 # 混装新旧文件。解析不到（GitHub API 不通 / 限流）就照旧用分支名。
+# 板子在国内直连时 GitHub 经常卡死（踩坑 #217）：管家的出门入口（pp-out，127.0.0.1:7897）能用就让 https 下载都走它
+# （它自己先试直连，不通才挑能用的代理节点）。入口不在 / 不通就照旧直连。
+if [ -z "${https_proxy:-}" ] && curl -fsS -m 10 -x http://127.0.0.1:7897 -o /dev/null "https://raw.githubusercontent.com/$REPO/main/README.md" 2>/dev/null; then
+  export https_proxy=http://127.0.0.1:7897
+fi
 [ -n "${PP_INSTALL_REF:-}" ] && REF=$PP_INSTALL_REF   # 自我重跑时沿用第一遍解析好的提交号
 case "$REF" in
   [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*) ;;

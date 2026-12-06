@@ -104,3 +104,25 @@ func TestDNSGoesThroughProxies(t *testing.T) {
 		t.Fatalf("没代理时不该引用 pp-dns：\n%s", e)
 	}
 }
+
+// 管家自己上网的入口：pp-out 先直连，再手机在用的节点、再补代理库的（不含订阅那条），只监听本机（踩坑 #217）。
+func TestOutGroup(t *testing.T) {
+	y := Build(state(), Options{TProxyPort: 7893, DNSListen: "10.88.0.1:1053", CheckPort: 7899, OutPort: 7897}).YAML
+	for _, want := range []string{
+		`"name":"pp-out"`, `"proxies":["DIRECT","px-p1","px-p2"]`,
+		`{name: pp-out-in, type: mixed, listen: 127.0.0.1, port: 7897, proxy: pp-out}`,
+		`{name: pp-check-in, type: mixed, listen: 127.0.0.1, port: 7899, proxy: pp-check}`,
+	} {
+		if !strings.Contains(y, want) {
+			t.Fatalf("配置里缺 %q：\n%s", want, y)
+		}
+	}
+	if strings.Count(y, "listeners:") != 1 {
+		t.Fatalf("listeners 只能有一段：\n%s", y)
+	}
+	// 没有任何代理也能生成（只有直连）
+	e := Build(store.State{}, Options{TProxyPort: 7893, OutPort: 7897}).YAML
+	if !strings.Contains(e, `"proxies":["DIRECT"]`) || !strings.Contains(e, "pp-out-in") {
+		t.Fatalf("没代理时 pp-out 只放直连：\n%s", e)
+	}
+}
