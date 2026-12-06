@@ -18,7 +18,20 @@ function savedAccent(): string {
   return DEFAULT_THEME.accent
 }
 
-let current: ThemeChoice = { ...DEFAULT_THEME, accent: savedAccent() }
+const MODE_KEY = 'fb.mode'
+
+/** 浅色 / 深色也记在这台电脑上（以前刷新就变回浅色）。 */
+function savedMode(): ThemeChoice['mode'] {
+  try {
+    const value = localStorage.getItem(MODE_KEY)
+    if (value === 'dark' || value === 'light') return value
+  } catch {
+    // No storage: light.
+  }
+  return DEFAULT_THEME.mode
+}
+
+let current: ThemeChoice = { ...DEFAULT_THEME, accent: savedAccent(), mode: savedMode() }
 let preferenceMode: 'light' | 'dark' | 'system' = 'light'
 const listeners = new Set<() => void>()
 
@@ -69,6 +82,7 @@ export function applyTheme(choice: ThemeChoice): ThemeTokens {
   root.style.colorScheme = choice.mode
   root.dataset.theme = choice.mode
   current = choice
+  try { localStorage.setItem(MODE_KEY, choice.mode) } catch { /* kept until restart */ }
   for (const listener of listeners) listener()
   return tokens
 }

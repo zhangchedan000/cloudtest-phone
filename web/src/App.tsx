@@ -1,7 +1,6 @@
-import { ApiOutlined, BulbOutlined, CloseOutlined, DesktopOutlined, MobileOutlined, ProfileOutlined, RobotOutlined, SettingOutlined } from '@ant-design/icons'
-import { Input, Spin, Tooltip } from 'antd'
+import { ApiOutlined, CloseOutlined, DesktopOutlined, MobileOutlined, ProfileOutlined, RobotOutlined, SettingOutlined } from '@ant-design/icons'
+import { Input, Spin } from 'antd'
 import { useEffect, type ReactNode } from 'react'
-import { applyTheme, useTheme } from '@/theme'
 import { HostsPage } from '@/pages/other/HostsPage'
 import { ModelsPage } from '@/pages/other/ModelsPage'
 import { ProxiesPage } from '@/pages/other/ProxiesPage'
@@ -57,7 +56,6 @@ export function App() {
 function MainApp() {
   // 停在哪个页面也记住（关了重开回到上次那页）
   const [page, setPage] = usePersisted('pp.page', location.hash.slice(1) || 'phones')
-  const theme = useTheme()
   const ws = useWorkspace()
   const current = PAGES.find((p) => p.key === page) ?? PAGES[0]
   const go = (key: string) => { setPage(key); history.replaceState(null, '', `#${key}`) }
@@ -80,12 +78,6 @@ function MainApp() {
           ))}
         </nav>
         <div className="pp-rail-foot">
-          <Tooltip placement="right" title={theme.mode === 'dark' ? '浅色' : '深色'}>
-            <button className="pp-rail-item" onClick={() => applyTheme({ ...theme, mode: theme.mode === 'dark' ? 'light' : 'dark' })}>
-              <span className="pp-rail-ico"><BulbOutlined /></span>
-              <span className="pp-rail-label">主题</span>
-            </button>
-          </Tooltip>
           <UpdateButton />
           <button className={`pp-rail-item ${page === 'settings' ? 'on' : ''}`} onClick={() => go('settings')}>
             <span className="pp-rail-ico"><SettingOutlined /></span>

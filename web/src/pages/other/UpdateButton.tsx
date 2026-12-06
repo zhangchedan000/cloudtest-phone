@@ -113,7 +113,7 @@ export function UpdateButton() {
   const hasNew = (boardNew && boardPhase === 'idle') || !!client?.canUpdate
 
   const section = (icon: React.ReactNode, title: string, desc: string, body: React.ReactNode) => (
-    <div style={{ border: '1px solid var(--ant-color-border-secondary, #eee)', borderRadius: 8, padding: '12px 14px', marginBottom: 12 }}>
+    <div style={{ border: '1px solid var(--fb-line)', borderRadius: 8, padding: '12px 14px', marginBottom: 12 }}>
       <div style={{ fontWeight: 600, marginBottom: 2 }}>{icon} {title}</div>
       <div className="pp-muted pp-small" style={{ marginBottom: 8 }}>{desc}</div>
       {body}
@@ -173,13 +173,14 @@ export function UpdateButton() {
 
   return (
     <>
-      <button className="pp-rail-item" onClick={onOpen}>
+      {/* 2026-12-06 改版：平时不占侧边栏（升级在「设置 → 关于」里），有新版本 / 正在升级时才冒出来 */}
+      {(hasNew || boardPhase === 'upgrading' || clientProgress !== null) && <button className="pp-rail-item" onClick={onOpen}>
         <span className="pp-rail-ico">
           {boardPhase === 'upgrading' || clientProgress !== null ? <LoadingOutlined /> : <CloudDownloadOutlined />}
           {hasNew && <span className="pp-rail-dot" />}
         </span>
-        <span className="pp-rail-label">升级</span>
-      </button>
+        <span className="pp-rail-label">有更新</span>
+      </button>}
       <Modal open={open} onCancel={() => setOpen(false)} footer={null} destroyOnHidden title="升级" width={480}>
         {section(<HddOutlined />, '板子（管家程序）', '板子上跑的管家程序，这个管理界面也跟着它更新。', boardBody)}
         {section(<DesktopOutlined />, '电脑客户端', '你电脑上装的「云测机」桌面程序。', clientBody)}
