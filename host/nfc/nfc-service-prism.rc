@@ -1,0 +1,8 @@
+# prism-phone 假 NFC 芯片（踩坑 #219）。开机把 INfc/default 注册上去，让 NfcService 不再卡。
+# seclabel 直接指定 hal_nfc_default（和蓝牙 bluetooth-service-default.rc 同一个套路）：这个 SELinux 域
+# 在镜像的 precompiled_sepolicy 里本来就有，不用改策略、不用加 file_contexts。
+service vendor.nfc-default /vendor/bin/hw/android.hardware.nfc-service.default
+    class hal
+    user nfc
+    group nfc
+    seclabel u:r:hal_nfc_default:s0

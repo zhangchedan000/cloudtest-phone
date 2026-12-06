@@ -1,0 +1,4 @@
+# NDK sysroot（build-nfc-hal.sh 没有会自动下 r27c，~2GB，不入库）
+android-ndk-r27c/
+# 编译产物（脚本重新生成）
+out/
