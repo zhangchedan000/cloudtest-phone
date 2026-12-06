@@ -1,14 +1,13 @@
 import { ImportOutlined, LockOutlined, ReloadOutlined, UnlockOutlined } from '@ant-design/icons'
-import { Alert, App, Button, Collapse, Input, InputNumber, Modal, Select, Space, Tag, Tooltip } from 'antd'
+import { App, Button, Collapse, Input, InputNumber, Modal, Select, Space, Tag, Tooltip } from 'antd'
 import { useMemo, useState } from 'react'
 import { api } from '@/data/api'
 import { catalog, fieldsOfGroup, formatValue, resolveField } from '@/data/catalog'
-import { checkPhone } from '@/data/consistency'
+import { checkPhone, type Issue } from '@/data/consistency'
 import { randomValue } from '@/data/random'
 import { useWorkspace } from '@/data/store'
 import type { FieldDef, FieldMode, FieldSetting, Phone } from '@/data/types'
 
-const APPLY_COLOR: Record<string, string> = { live: 'green', restart: 'blue', image: 'default', board: 'default' }
 
 /** 参数面板：每个字段都能看到实际值，也都能改（字段清单来自 profiles/fields.json）。 */
 export function ParamPanel({ phone, onSaved }: { phone: Phone; onSaved?: (restartNeeded: boolean) => void }) {
@@ -100,14 +99,7 @@ export function ParamPanel({ phone, onSaved }: { phone: Phone; onSaved?: (restar
         <Input.TextArea value={dumpText} onChange={(e) => setDumpText(e.target.value)} rows={12} placeholder={'[ro.product.brand]: [Redmi]\n[ro.product.model]: [23049RAD8C]\n[ro.product.device]: [sapphire]\n[ro.build.fingerprint]: [Redmi/sapphire/...:user/release-keys]\n[ro.serialno]: [...]\n...'} />
       </Modal>
 
-      <Alert type="info" showIcon className="pp-alert" message="这些参数建手机时已经自动配好、每台也都唯一，一般不用改。"
-        description="想改哪一项再动哪一项就行：「跟随机型」= 跟机型走；「按真实范围」= 每台随机生成（右边 ↻ 换一个、🔒 锁定）。改完——关机的下次开机生效，开机中的点右侧「重启生效」。" />
-      {issues.filter((i) => i.level !== 'info').map((issue) => (
-        <Alert key={issue.code} type={issue.level === 'error' ? 'error' : 'warning'} showIcon title={issue.message} className="pp-alert" />
-      ))}
-      {issues.filter((i) => i.level === 'info').map((issue) => (
-        <Alert key={issue.code} type="info" showIcon title={issue.message} className="pp-alert" />
-      ))}
+      <IssueSummary issues={issues} />
 
       <Collapse
         defaultActiveKey={[catalog.groups[0]?.key].filter(Boolean)}
@@ -153,7 +145,7 @@ export function ParamPanel({ phone, onSaved }: { phone: Phone; onSaved?: (restar
                       )}
                     </div>
                     <div className="pp-field-apply">
-                      <Tag color={APPLY_COLOR[field.apply]}>{catalog.apply[field.apply]}</Tag>
+                      <span className={`pp-apply pp-apply-${field.apply}`}>{catalog.apply[field.apply]}</span>
                       {field.stage === 'later' && <Tag color="orange">后期</Tag>}
                     </div>
                   </div>
@@ -191,3 +183,34 @@ function FieldEditor({ field, setting, display, onChange }: { field: FieldDef; s
   }
   return <Input size="small" value={value === undefined ? '' : String(value)} onChange={(e) => onChange(e.target.value)} placeholder={field.pattern ? `格式：${field.pattern}` : undefined} />
 }
+
+/**
+ * 检查结果收成一行：「2 个错误 · 3 个提醒 · 2 条说明  展开」，点开才列出每一条
+ * （以前每条一个大色块，五六条就把参数挤到屏幕外）。
+ */
+function IssueSummary({ issues }: { issues: Issue[] }) {
+  const [open, setOpen] = useState(false)
+  const errors = issues.filter((i) => i.level === 'error').length
+  const warnings = issues.filter((i) => i.level === 'warning').length
+  const infos = issues.filter((i) => i.level === 'info').length
+  const tone = errors ? 'bad' : warnings ? 'warn' : 'ok'
+  const parts = [errors && `${errors} 个错误`, warnings && `${warnings} 个提醒`, infos && `${infos} 条说明`].filter(Boolean)
+  const sorted = [...issues].sort((a, b) => LEVEL_ORDER[a.level] - LEVEL_ORDER[b.level])
+  return (
+    <div className={`pp-issuebar pp-issuebar-${tone}`}>
+      <div className="pp-issuebar-line">
+        <span className={`pp-stag pp-stag-${tone}`}><i />{parts.length ? parts.join(' · ') : '检查没发现问题'}</span>
+        <Tooltip title="这些参数建手机时已经自动配好、每台也都唯一，一般不用改。想改哪一项再动哪一项：「跟随机型」= 跟机型走；「按真实范围」= 每台随机生成（↻ 换一个、🔒 锁定）。改完——关机的下次开机生效，开机中的点右侧「重启生效」。">
+          <span className="pp-issuebar-hint">参数已自动配好，一般不用改 <span className="pp-help">?</span></span>
+        </Tooltip>
+        {issues.length > 0 && <Button size="small" type="link" onClick={() => setOpen((v) => !v)}>{open ? '收起' : '看详情'}</Button>}
+      </div>
+      {open && (
+        <ul className="pp-issuebar-list">
+          {sorted.map((i) => <li key={i.code} className={`pp-issue-${i.level}`}>{i.message}</li>)}
+        </ul>
+      )}
+    </div>
+  )
+}
+const LEVEL_ORDER: Record<Issue['level'], number> = { error: 0, warning: 1, info: 2 }

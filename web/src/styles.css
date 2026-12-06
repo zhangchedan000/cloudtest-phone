@@ -437,3 +437,23 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-selbar-count { font-size: 13px; white-space: nowrap; }
 .pp-selbar-count b { color: var(--fb-accent); }
 .pp-selbar-gap { width: 8px; }
+
+/* ===== 改版第 3 步：编辑页检查结果一行、新建表单分块 ===== */
+.pp-issuebar { border: 1px solid var(--fb-line); border-radius: 8px; padding: 8px 12px; background: var(--fb-surface-muted); margin-bottom: 8px; }
+.pp-issuebar-line { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.pp-issuebar-hint { font-size: 12px; color: var(--fb-text-muted); cursor: help; }
+.pp-issuebar-line .ant-btn-link { margin-left: auto; padding: 0; }
+.pp-issuebar-list { margin: 8px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.pp-issuebar-list li { position: relative; padding-left: 16px; line-height: 20px; color: var(--fb-text-secondary); }
+.pp-issuebar-list li::before { content: ''; position: absolute; left: 2px; top: 7px; width: 6px; height: 6px; border-radius: 50%; background: var(--fb-idle); }
+.pp-issuebar-list li.pp-issue-error::before { background: var(--fb-danger); }
+.pp-issuebar-list li.pp-issue-warning::before { background: var(--fb-warning-strong); }
+.pp-issuebar-list li.pp-issue-info::before { background: var(--fb-accent); }
+.pp-formblock { padding: 12px 0 4px; border-top: 1px solid var(--fb-line-soft); }
+.pp-formblock:first-child { border-top: 0; padding-top: 4px; }
+.pp-formblock-title { font-size: 13px; font-weight: 600; color: var(--fb-text-secondary); margin-bottom: 8px; }
+.pp-form-3col { display: grid; grid-template-columns: 1.2fr 1.2fr 1fr; gap: 0 16px; }
+.pp-formblock .ant-form-item { margin-bottom: 12px; }
+@media (max-width: 720px) { .pp-form-3col, .pp-form-2col { grid-template-columns: 1fr; } }
+.pp-apply { font-size: 12px; color: var(--fb-text-faint); white-space: nowrap; }
+.pp-apply-live { color: var(--fb-success); }
