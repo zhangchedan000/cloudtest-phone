@@ -166,9 +166,11 @@ type Service struct {
 	// netRecheckAt 上网检查失败时重测代理的限频记录（netcheck.go）
 	netRecheckMu sync.Mutex
 	netRecheckAt map[string]time.Time
-	batt         tracker[batteryState] // 电池漂移状态（battery.go）
-	settings     settingsTracker
-	drags        dragManager // 实时拖拽会话（drag.go，每台手机最多一个在进行）
+	// nf 断网自动待机（netfreeze.go）
+	nf       netFreezer
+	batt     tracker[batteryState] // 电池漂移状态（battery.go）
+	settings settingsTracker
+	drags    dragManager // 实时拖拽会话（drag.go，每台手机最多一个在进行）
 	// netGuard 网络模块开着时检查这台设备有没有出口；返回错误就禁止开机（绝不走宿主机网络）。
 	netGuard func(id string) error
 	// netPeek 只读网络模块的现状（不触发同步），列表页每 5 秒刷新用；没接就退回 netGuard。
@@ -995,6 +997,7 @@ var ErrBlocked = errors.New("禁止开机")
 // ---------- 开机 / 关机 / 删除 ----------
 
 func (s *Service) Start(ctx context.Context, id string) error {
+	s.clearNetFrozen(id) // 用户自己操作了：断网自动待机不再替它做主
 	defer s.plocks.lock(id)()
 	return s.startLocked(ctx, id)
 }
@@ -1208,6 +1211,7 @@ func (s *Service) startLocked(ctx context.Context, id string) error {
 }
 
 func (s *Service) Stop(ctx context.Context, id string) error {
+	s.clearNetFrozen(id) // 用户自己操作了：断网自动待机不再替它做主
 	defer s.plocks.lock(id)()
 	return s.stopLocked(ctx, id)
 }

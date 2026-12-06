@@ -173,6 +173,9 @@ export const api = {
   /** 内存满自动把闲的待机台下沉休眠（防憋爆）的全局开关。 */
   getAutoSink: () => call<{ on: boolean }>('GET', '/auto-sink'),
   setAutoSink: (on: boolean) => call('POST', '/auto-sink', { on }),
+  /** 断网自动待机：代理节点连续不通就待机，恢复 / 换了能用的代理自动拉起（默认开）。 */
+  getNetFreeze: () => call<{ on: boolean }>('GET', '/net-freeze'),
+  setNetFreeze: (on: boolean) => call('POST', '/net-freeze', { on }),
   reset: (id: string, androidVersion?: number) => call('POST', `/phones/${id}/reset`, { renew: false, androidVersion: androidVersion ?? 0 }),
   renew: (id: string) => call('POST', `/phones/${id}/renew`),
   input: (id: string, req: InputRequest) => call<{ ok: boolean; landscape?: boolean; wantLandscape?: boolean }>('POST', `/phones/${id}/input`, req),

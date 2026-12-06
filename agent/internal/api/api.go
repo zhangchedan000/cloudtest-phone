@@ -133,6 +133,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/phones/{id}/pin", s.pinPhone)
 	mux.HandleFunc("GET /api/auto-sink", s.getAutoSink)
 	mux.HandleFunc("POST /api/auto-sink", s.setAutoSink)
+	mux.HandleFunc("GET /api/net-freeze", s.getNetFreeze)
+	mux.HandleFunc("POST /api/net-freeze", s.setNetFreeze)
 	mux.HandleFunc("POST /api/phones/{id}/reset", s.notDuringDataJob(s.resetPhone))
 	mux.HandleFunc("POST /api/phones/{id}/renew", s.action(func(_ *http.Request, id string) error { return s.svc.Renew(id) }))
 	mux.HandleFunc("GET /api/phones/{id}/screen", s.screen)
@@ -500,6 +502,26 @@ func (s *Server) setAutoSink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.svc.SetAutoSink(req.On); err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// 断网自动待机开关（phones/netfreeze.go）
+func (s *Server) getNetFreeze(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]bool{"on": s.svc.NetFreezeEnabled()})
+}
+
+func (s *Server) setNetFreeze(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		On bool `json:"on"`
+	}
+	if err := decode(r, &req); err != nil {
+		fail(w, err)
+		return
+	}
+	if err := s.svc.SetNetFreeze(r.Context(), req.On); err != nil {
 		fail(w, err)
 		return
 	}

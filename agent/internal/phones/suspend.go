@@ -55,6 +55,7 @@ func (s *Service) Suspend(ctx context.Context, id string) error {
 // Hibernate 把一台转「休眠」：停掉容器（0 内存、0 binder、数据留固态），下次开机造假成「一直在线」
 // （开机时长从创建算、boot_id 不变、电池按时长接着走，见 service.go/battery.go）。约 45 秒冷开（踩坑 #178）。
 func (s *Service) Hibernate(ctx context.Context, id string) error {
+	s.clearNetFrozen(id) // 用户自己操作了：断网自动待机不再替它做主
 	defer s.plocks.lock(id)()
 	st := s.store.Snapshot()
 	if _, err := st.Phone(id); err != nil {
@@ -67,6 +68,7 @@ func (s *Service) Hibernate(ctx context.Context, id string) error {
 // Resume 从待机恢复：先确认运行名额 / 内存够（待机时让出去了，可能被别人占了），再 docker unpause。
 // 拿着这台的锁（腾位置 makeRoom 对别的台只 tryLock，不会互相等死）。
 func (s *Service) Resume(ctx context.Context, id string) error {
+	s.clearNetFrozen(id) // 用户自己操作了：断网自动待机不再替它做主
 	defer s.plocks.lock(id)()
 	st := s.store.Snapshot()
 	p, err := st.Phone(id)

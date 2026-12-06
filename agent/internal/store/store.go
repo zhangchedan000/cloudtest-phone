@@ -55,6 +55,9 @@ type Phone struct {
 	StandbyMode string `json:"standbyMode,omitempty"`
 	// Pinned 锁定在待机池：内存满自动下沉时绝不动它（用户标重要的台子）。
 	Pinned bool `json:"pinned,omitempty"`
+	// NetFrozen 因为这台的代理节点不通，被「断网自动待机」冻住了（phones/netfreeze.go）。
+	// 节点恢复、或在管理页给它换了能用的代理，会自动恢复；用户手动开机 / 关机 / 恢复 / 休眠会清掉这个标记。
+	NetFrozen bool `json:"netFrozen,omitempty"`
 }
 
 // LatLng 一个经纬度点。
@@ -116,6 +119,8 @@ type State struct {
 	Servers []Server `json:"servers,omitempty"`
 	// AutoSink 内存/binder 满时自动把最久没用的待机台转休眠（下沉固态）腾位置，防憋爆。nil = 默认开（踩坑 #178）。
 	AutoSink *bool `json:"autoSink,omitempty"`
+	// NetFreeze 断网自动待机：手机的代理节点连续不通就自动待机，节点恢复 / 换了能用的代理就自动恢复。nil = 默认开（2026-12-07）。
+	NetFreeze *bool `json:"netFreeze,omitempty"`
 }
 
 // Server 另一台跑着管家程序的机器。

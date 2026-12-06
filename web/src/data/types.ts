@@ -96,6 +96,8 @@ export interface Phone {
   standbyMode?: 'warm' | 'cold'
   /** 锁定在待机池：内存满自动下沉时绝不动它。 */
   pinned?: boolean
+  /** 代理节点不通被「断网自动待机」冻住了（节点恢复 / 换了能用的代理会自动恢复）。 */
+  netFrozen?: boolean
   fields: Record<string, FieldSetting>
   /** 管家程序返回：开机后设置（时区、语言）的结果。 */
   settings?: { state: 'pending' | 'applied' | 'failed'; applied?: string[]; error?: string }

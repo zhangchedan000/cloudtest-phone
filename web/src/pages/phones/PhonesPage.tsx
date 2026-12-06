@@ -79,6 +79,9 @@ export function PhonesPage() {
   // 批量换代理 / 移分组：菜单里只放一项，点了弹小窗选（代理多了菜单会很长，把「删除」挤到看不见）
   const [pick, setPick] = useState<'proxy' | 'group'>()
   const [pickValue, setPickValue] = useState<string>()
+  // 单台换代理（卡片 / 列表上点代理，或「···」第一项）：用同一个小窗，只改这一台
+  const [pickFor, setPickFor] = useState<Phone>()
+  const pickProxyFor = (p: Phone) => { setPickFor(p); setPickValue(p.proxyId || undefined); setPick('proxy') }
 
   // 「只显示运行中」开关（设置页里开）
   const [onlyRunning] = usePersisted('pp.onlyRunning', false)
@@ -129,8 +132,8 @@ export function PhonesPage() {
     { key: 'apk', label: '安装 APK（选中的每台，只上传一次）', icon: <AppstoreAddOutlined />, onClick: () => apkInput.current?.click() },
     { key: 'files', label: '上传文件（图片视频进相册，其他进下载目录）', icon: <UploadOutlined />, onClick: () => fileInput.current?.click() },
     { type: 'divider' as const },
-    { key: 'proxy', label: '换代理…', icon: <SwapOutlined />, disabled: selSid === undefined, onClick: () => { setPickValue(undefined); setPick('proxy') } },
-    { key: 'group', label: '移到分组…', icon: <TeamOutlined />, disabled: selSid === undefined, onClick: () => { setPickValue(undefined); setPick('group') } },
+    { key: 'proxy', label: '换代理…', icon: <SwapOutlined />, disabled: selSid === undefined, onClick: () => { setPickFor(undefined); setPickValue(undefined); setPick('proxy') } },
+    { key: 'group', label: '移到分组…', icon: <TeamOutlined />, disabled: selSid === undefined, onClick: () => { setPickFor(undefined); setPickValue(undefined); setPick('group') } },
     ...(selSid === undefined && selected.length ? [{ key: 'mixed', label: '选中的手机在不同服务器上：换分组、换代理要分开选', disabled: true }] : []),
     { type: 'divider' as const },
     { key: 'delete', label: '删除', danger: true, icon: <DeleteOutlined />, onClick: () => Modal.confirm({ title: `删除 ${selected.length} 台云手机？`, content: '数据（账号登录状态、App、相册）会一起删除；服务器上会先挪到回收站，误删还能找回。', okButtonProps: { danger: true }, onOk: () => { ws.removePhones(selected); setSelected([]) } }) }
@@ -142,6 +145,7 @@ export function PhonesPage() {
   const moreMenu = (p: Phone, shown: string[]) => {
     const on = p.status === 'running' || p.status === 'suspended'
     const items = [
+      { key: 'proxy', label: '换代理…', icon: <SwapOutlined /> },
       !shown.includes('edit') && { key: 'edit', label: '编辑参数', icon: <EditOutlined /> },
       !shown.includes('open') && p.status === 'running' && { key: 'open', label: '打开画面' },
       p.status === 'running' && { key: 'suspend', label: '待机（冻住省内存，秒恢复）', icon: <PauseOutlined /> },
@@ -154,7 +158,8 @@ export function PhonesPage() {
       { key: 'delete', label: '删除', danger: true, icon: <DeleteOutlined /> }
     ].filter(Boolean) as NonNullable<Parameters<typeof Dropdown>[0]['menu']>['items']
     const onClick = ({ key }: { key: string }) => {
-      if (key === 'edit') edit(p)
+      if (key === 'proxy') pickProxyFor(p)
+      else if (key === 'edit') edit(p)
       else if (key === 'open') view_(p)
       else if (key === 'suspend') void ws.suspend([p.id])
       else if (key === 'hibernate') void ws.hibernate([p.id])
@@ -201,8 +206,9 @@ export function PhonesPage() {
           {group?.color && <i className="pp-pcard-gdot" style={{ background: group.color }} />}
           {String(ws.modelOf(p)?.values.marketName ?? '未选机型')} · A{p.androidVersion} · {group?.name ?? '未分组'}
         </div>
+        <ProxyLink phone={p} onPick={pickProxyFor} className="pp-pcard-proxy" />
         <div className="pp-pcard-state">
-          {noNet ? <Tooltip title={p.net?.error}><span className="pp-stag pp-stag-bad"><i />上不了网</span></Tooltip> : <IssueBadge issues={issues} />}
+          {p.netFrozen ? <NetFrozenTag /> : noNet ? <Tooltip title={p.net?.error}><span className="pp-stag pp-stag-bad"><i />上不了网</span></Tooltip> : <IssueBadge issues={issues} />}
           {p.usage && <span className="pp-muted pp-small">{usageText(p.usage)}</span>}
         </div>
         <div className="pp-pcard-actions">
@@ -261,13 +267,13 @@ export function PhonesPage() {
     { key: 'status', title: '状态', width: 100, sortValue: (p) => p.status, render: (_, p) => <StatusTag status={p.status} /> },
     { key: 'model', title: '机型', width: 170, sortValue: (p) => String(ws.modelOf(p)?.values.marketName ?? ''), render: (_, p) => <Space size={4}>{String(ws.modelOf(p)?.values.marketName ?? '—')}{p.gapps && <span className="pp-stag pp-stag-brand">谷歌</span>}</Space> },
     { key: 'android', title: '安卓', width: 100, sortValue: (p) => p.androidVersion, render: (_, p) => `Android ${p.androidVersion}` },
-    { key: 'proxy', title: '代理', width: 160, sortValue: (p) => ws.proxyOf(p)?.name ?? '', render: (_, p) => <ProxyCell proxy={ws.proxyOf(p)} /> },
+    { key: 'proxy', title: '代理', width: 160, sortValue: (p) => ws.proxyOf(p)?.name ?? '', render: (_, p) => <ProxyLink phone={p} onPick={pickProxyFor} /> },
     { key: 'exitip', title: '出口 IP', width: 130, sortValue: (p) => ws.proxyOf(p)?.check?.exitIp ?? '', render: (_, p) => { const ip = ws.proxyOf(p)?.check?.exitIp; return ip ? <span className="pp-small">{ip}</span> : <span className="pp-muted">—</span> } },
     { key: 'net', title: '上网', width: 100, sortValue: (p) => (p.status !== 'running' || !p.net ? -1 : p.net.ok ? 1 : 0), render: (_, p) => (p.status !== 'running' || !p.net ? <span className="pp-muted">—</span> : p.net.ok ? <StatusTag tone="ok" text="正常" /> : <Tooltip title={p.net.error}><span><StatusTag tone="bad" text="上不了网" /></span></Tooltip>) },
     { key: 'group', title: '分组', width: 110, sortValue: (p) => ws.groupOf(p)?.name ?? '', render: (_, p) => ws.groupOf(p)?.name ?? '未分组' },
     { key: 'usage', title: '占用', width: 180, sortValue: (p) => p.usage?.cpuPercent ?? -1, render: (_, p) => (p.usage ? usageText(p.usage) : '—') },
     { key: 'host', title: '机器', width: 140, sortValue: (p) => ws.hostOf(p)?.name ?? '', render: (_, p) => ws.hostOf(p)?.name },
-    { key: 'check', title: '检查', width: 110, sortValue: (p) => ws.issuesOf(p).length, render: (_, p) => <IssueBadge issues={ws.issuesOf(p)} /> },
+    { key: 'check', title: '检查', width: 110, sortValue: (p) => ws.issuesOf(p).length, render: (_, p) => (p.netFrozen ? <NetFrozenTag /> : <IssueBadge issues={ws.issuesOf(p)} />) },
     { key: 'actions', title: '', width: 170, fixed: 'right', resizable: false, reorderable: false, render: (_, p) => { const a = mainActions(p); return <Space size={4}>{a.el}<Dropdown menu={moreMenu(p, a.shown)} trigger={['click']}><Button size="small" aria-label="更多操作">···</Button></Dropdown></Space> } }
   ]
   const OPTIONAL = allColumns.filter((c) => c.key !== 'name' && c.key !== 'actions')
@@ -377,12 +383,17 @@ export function PhonesPage() {
         open={!!pick}
         width={380}
         destroyOnHidden
-        title={`${pick === 'proxy' ? '换代理' : '移到分组'}（选中的 ${selected.length} 台）`}
+        title={pickFor ? `换代理（${pickFor.name}）` : `${pick === 'proxy' ? '换代理' : '移到分组'}（选中的 ${selected.length} 台）`}
         okText="确定"
-        okButtonProps={{ disabled: !pickValue }}
+        okButtonProps={{ disabled: !pickValue || (!!pickFor && pickValue === pickFor.proxyId) }}
         onCancel={() => setPick(undefined)}
+        afterClose={() => setPickFor(undefined)}
         onOk={() => {
-          if (pickValue) ws.assign(selected, pick === 'proxy' ? { proxyId: pickValue } : { groupId: pickValue })
+          if (pickValue) {
+            const ids = pickFor ? [pickFor.id] : selected
+            void ws.assign(ids, pick === 'proxy' ? { proxyId: pickValue } : { groupId: pickValue })
+            if (pickFor && pick === 'proxy') message.success(pickFor.netFrozen ? `已换代理；新代理通了，「${pickFor.name}」会自动恢复` : `「${pickFor.name}」已换代理`)
+          }
           setPick(undefined)
         }}
       >
@@ -394,9 +405,9 @@ export function PhonesPage() {
           placeholder={pick === 'proxy' ? '选一条代理（可以打字搜）' : '选一个分组（可以打字搜）'}
           value={pickValue}
           onChange={setPickValue}
-          options={pick === 'proxy' ? proxyOptions(ws.proxies.filter(sameSel)) : ws.groups.filter(sameSel).map((x) => ({ value: x.id, label: x.name }))}
+          options={pick === 'proxy' ? proxyOptions(ws.proxies.filter(pickFor ? (x) => (x.serverId ?? 'local') === (pickFor.serverId ?? 'local') : sameSel)) : ws.groups.filter(sameSel).map((x) => ({ value: x.id, label: x.name }))}
         />
-        {pick === 'proxy' && <p className="pp-muted pp-small" style={{ marginTop: 10 }}>换了之后，开着的手机时区会马上跟着换。</p>}
+        {pick === 'proxy' && <p className="pp-muted pp-small" style={{ marginTop: 10 }}>换了之后，开着的手机时区会马上跟着换{pickFor?.netFrozen ? '；这台是「断网待机」，新代理通了会自动恢复' : ''}。</p>}
       </Modal>
       <Modal open={!!batchDone} title={batchDone?.title} footer={null} onCancel={() => setBatchDone(undefined)}>
         <Table size="small" pagination={false} rowKey="id" dataSource={batchDone?.results ?? []} columns={[
@@ -427,4 +438,24 @@ export function PhonesPage() {
 function usageText(u: NonNullable<Phone['usage']>): string {
   const gb = (mb: number) => (mb / 1024).toFixed(mb >= 10240 ? 0 : 1)
   return `CPU ${Math.round(u.cpuPercent)}% · 内存 ${gb(u.memMB)} / ${gb(u.memLimitMB)} GB`
+}
+
+/** 「断网待机」标签：代理节点不通被管家自动待机了（phones/netfreeze.go）。 */
+function NetFrozenTag() {
+  return (
+    <Tooltip title="代理节点连续不通，已自动待机（登录和 App 都保留）。节点恢复，或者给它换一个能用的代理，会自动恢复。">
+      <span className="pp-stag pp-stag-bad"><i />断网待机</span>
+    </Tooltip>
+  )
+}
+
+/** 卡片 / 列表上的代理：点一下直接换代理（2026-12-07 用户要求：别再进编辑翻到最后才能换）。 */
+function ProxyLink({ phone, onPick, className }: { phone: Phone; onPick: (p: Phone) => void; className?: string }) {
+  const ws = useWorkspace()
+  return (
+    <button type="button" className={`pp-proxy-link ${className ?? ''}`} title="点击换代理" onClick={(e) => { e.stopPropagation(); onPick(phone) }}>
+      <ProxyCell proxy={ws.proxyOf(phone)} />
+      <SwapOutlined className="pp-proxy-link-ico" />
+    </button>
+  )
 }

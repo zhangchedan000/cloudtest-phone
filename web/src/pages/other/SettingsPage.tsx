@@ -1,7 +1,7 @@
 import {
   ApartmentOutlined, AppstoreOutlined, BgColorsOutlined, CheckCircleFilled, CloudDownloadOutlined,
   DatabaseOutlined, EyeOutlined, FontSizeOutlined, FolderOpenOutlined, GlobalOutlined, InfoCircleOutlined, LoadingOutlined,
-  LoginOutlined, PoweroffOutlined, ReloadOutlined, SaveOutlined,
+  DisconnectOutlined, LoginOutlined, MobileOutlined, PoweroffOutlined, ReloadOutlined, SaveOutlined,
 } from '@ant-design/icons'
 import { App, Button, Radio, Slider, Space, Switch, Tag } from 'antd'
 import { PageHeader } from '@/components/bits'
@@ -30,6 +30,16 @@ export function SettingsPage() {
   const inClient = !!pp()?.getPrefs
   useEffect(() => { pp()?.getPrefs?.().then(setClient).catch(() => setClient({})) }, [])
   const setClientPref = (k: keyof ClientPrefs, v: unknown) => { pp()?.setPref?.(k, v); setClient((p) => ({ ...p, [k]: v })) }
+
+  // 断网自动待机（板子上的管家存这个开关）；读不到（预览模式）就不显示开关
+  const [netFreeze, setNetFreezeOn] = useState<boolean | null>(null)
+  const [netFreezeBusy, setNetFreezeBusy] = useState(false)
+  useEffect(() => { void api.getNetFreeze().then((r) => setNetFreezeOn(typeof r?.on === 'boolean' ? r.on : null)).catch(() => setNetFreezeOn(null)) }, [])
+  const toggleNetFreeze = (on: boolean) => {
+    setNetFreezeBusy(true)
+    void api.setNetFreeze(on).then(() => { setNetFreezeOn(on); message.success(on ? '已开启断网自动待机' : '已关闭断网自动待机（被冻住的手机已恢复）') })
+      .catch((e: Error) => message.error(e.message)).finally(() => setNetFreezeBusy(false))
+  }
 
   const [ver, setVer] = useState('')
   const [latest, setLatest] = useState<{ canUpdate: boolean; latest?: string; note?: string }>()
@@ -101,6 +111,14 @@ export function SettingsPage() {
         <Row icon={<SaveOutlined />} title="记住界面设置" desc="视图、大小、筛选、停在哪页等，关了重开自动恢复"
           right={<Tag color="success" bordered={false}>已开启</Tag>} />
         <Row icon={<GlobalOutlined />} title="语言" desc="界面显示语言" right={<span className="pp-muted">中文</span>} />
+      </section>
+
+      <section className="pp-set-card">
+        <div className="pp-set-card-head"><MobileOutlined /><span>云机</span></div>
+        <Row icon={<DisconnectOutlined />} title="断网自动待机"
+          desc="手机的代理节点连续约 45 秒不通，就自动待机（保留登录和打开的 App）；节点恢复，或者给它换一个能用的代理，十几秒内自动恢复"
+          right={netFreeze === null ? <span className="pp-muted">读不到</span>
+            : <Switch checked={netFreeze} loading={netFreezeBusy} onChange={toggleNetFreeze} />} />
       </section>
 
       <section className="pp-set-card">

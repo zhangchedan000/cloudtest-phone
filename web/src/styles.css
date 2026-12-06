@@ -449,6 +449,14 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-pcard-gdot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
 .pp-pcard-state { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 22px; }
 .pp-pcard-state .pp-small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 卡片 / 列表上的代理：点一下换代理 */
+.pp-proxy-link { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 1px 6px; margin: 0 -6px; border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.pp-proxy-link > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-proxy-link-ico { flex: none; font-size: calc(11px * var(--pp-fs, 1)); color: var(--fb-text-muted); opacity: 0; transition: opacity .15s; }
+.pp-proxy-link:hover { background: var(--fb-accent-soft); }
+.pp-proxy-link:hover .pp-proxy-link-ico, .pp-proxy-link:focus-visible .pp-proxy-link-ico { opacity: 1; color: var(--fb-accent); }
+.pp-pcard-proxy { font-size: calc(12px * var(--pp-fs, 1)); }
+.pp-pcard-proxy .pp-proxy-link-ico { opacity: .6; }
 .pp-pcard-actions { display: flex; gap: 6px; }
 .pp-pcard-actions > .ant-btn, .pp-pcard-actions > span:not(:last-child) { flex: 1; }
 .pp-pcard-actions > span > .ant-btn { width: 100%; }

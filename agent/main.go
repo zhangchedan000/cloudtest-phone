@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"github.com/zhangchedan000/prism-phone/agent/internal/hostguard"
@@ -295,6 +296,15 @@ func main() {
 		// 网络模块的宿主机检查：策略路由被删了 30 秒内自动补回
 		health = &netcfg.HealthChecker{Syncer: net}
 		go health.Loop(context.Background(), 30*time.Second)
+		// 断网自动待机：手机的代理节点连续不通就待机，节点恢复 / 换了能用的代理就自动恢复（phones/netfreeze.go）
+		svc.SetNodeProbe(func(ctx context.Context, proxyID string) (ok, sure bool) {
+			err := net.NodeDelay(ctx, proxyID)
+			if errors.Is(err, netcfg.ErrMihomoDown) || errors.Is(err, netcfg.ErrNodeUnknown) {
+				return false, false
+			}
+			return err == nil, true
+		})
+		go svc.RunNetFreeze(context.Background())
 	}
 	if *trashDays > 0 {
 		go func() {
