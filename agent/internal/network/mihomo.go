@@ -34,6 +34,8 @@ type Options struct {
 	// CheckPort 检测入口：只监听 127.0.0.1 的本地代理端口，背后是可切换的 pp-check 分组，
 	// 管家程序检测 vless / trojan 等协议时把它切到要测的节点。0 = 不开。
 	CheckPort int
+	// OutPort 管家自己上网（在线升级下载等）的本地代理端口，只监听 127.0.0.1，背后是 pp-out 分组。0 = 不开。
+	OutPort int
 	// Redir 用 REDIRECT(NAT)模式而不是 TPROXY（有的板子 vendor 内核 tproxy 投递不进 mihomo，踩坑 #101）。
 	// 只代理 TCP；UDP（除 DNS）由 nft 规则 drop，逼 QUIC 回退 TCP。
 	Redir bool
@@ -41,6 +43,15 @@ type Options struct {
 
 // CheckGroup 检测入口背后的分组名。
 const CheckGroup = "pp-check"
+
+// DNSGroup 手机 DNS（DoH）出门走的分组：手机在用的节点挨个试，都不通才直连（踩坑 #217）。
+const DNSGroup = "pp-dns"
+
+// OutGroup 管家自己上网走的分组（踩坑 #217）：先直连，直连不通（比如板子在国内连 GitHub）就用能用的节点。
+const OutGroup = "pp-out"
+
+// outMax pp-out 里最多放几个节点（按延迟挑最快的；每个都要定时健康检查，别把上百个机场节点全塞进去）。
+const outMax = 8
 
 // Result 生成的配置，以及哪些设备没能分到出口（会被拦截，管理页要提示）。
 type Result struct {
@@ -144,6 +155,13 @@ func Build(st store.State, opt Options) Result {
 	// 其余所有流量（包括没分到出口的设备）一律拒绝。
 	rules = append(rules, "MATCH,REJECT")
 
+	// 手机在用的节点（DNS 分组只用这些；下面检测入口会把整个代理库都加进 used，上百个机场节点不能都拿去做 DNS 健康检查）
+	phoneUsed := make([]string, 0, len(used))
+	for _, ob := range used {
+		phoneUsed = append(phoneUsed, ob["name"].(string))
+	}
+	sort.Strings(phoneUsed)
+
 	// 检测入口：代理库里所有能用的节点都放进配置，供 pp-check 分组切换（不影响任何设备的规则）。
 	var checkable []string
 	if opt.CheckPort > 0 {
@@ -178,7 +196,18 @@ func Build(st store.State, opt Options) Result {
 	// 现在手机拿到真实的公网 IP（DoH 查的，不走宿主机系统 DNS）；连接时下面的 sniffer 从 TLS / HTTP / QUIC 里读出域名，
 	// 交给节点按域名去连（节点那头解析）——访问的服务器还是节点当地的，和以前 fake-ip 效果一样。
 	b.WriteString("  ipv6: false\n  enhanced-mode: redir-host\n")
-	b.WriteString("  default-nameserver: [1.1.1.1, 8.8.8.8]\n  nameserver: [\"https://1.1.1.1/dns-query\"]\n")
+	// 2026-12-06（踩坑 #217）：DoH 查询本身也要走代理节点。以前它从宿主机直连 1.1.1.1，板子网络在国外或经路由器代理时没事；
+	// 用户把板子在路由器上设成直连（国内出口）后，1.1.1.1 被墙，所有手机查不到域名 → 管理页每 2 分钟报「上不了外网」。
+	// 现在 DoH 走 pp-dns 分组（手机正在用的节点里挑能用的，都不行最后才直连），不管板子在哪都能查。
+	dnsNames := phoneUsed
+	if len(dnsNames) > outMax {
+		dnsNames = dnsNames[:outMax]
+	}
+	doh := `"https://1.1.1.1/dns-query"`
+	if len(dnsNames) > 0 {
+		doh = `"https://1.1.1.1/dns-query#` + DNSGroup + `", "https://8.8.8.8/dns-query#` + DNSGroup + `"`
+	}
+	b.WriteString("  default-nameserver: [1.1.1.1, 8.8.8.8]\n  nameserver: [" + doh + "]\n")
 	// 解析「节点服务器自己的域名」用宿主机系统 DNS（踩坑 #123）：和宿主机本身连节点的效果一致。
 	// 板子在家里的网络下，路由器（iStoreOS + OpenClash 假 IP 模式）会拦所有 DNS：被墙的节点域名拿到 198.18 假地址，
 	// 连过去由路由器代理转发——家里别的设备能用这些节点就是靠这个。mihomo 原来用 1.1.1.1 / 阿里 DoH 拿到真实 IP，
@@ -203,10 +232,33 @@ func Build(st store.State, opt Options) Result {
 		}
 		fmt.Fprintf(&b, "  - %s\n", line)
 	}
+	var groups []map[string]any
+	if len(dnsNames) > 0 {
+		groups = append(groups, map[string]any{"name": DNSGroup, "type": "fallback", "proxies": append(dnsNames, "DIRECT"),
+			"url": "https://www.gstatic.com/generate_204", "interval": 300, "lazy": false})
+	}
+	if opt.OutPort > 0 {
+		groups = append(groups, map[string]any{"name": OutGroup, "type": "fallback", "proxies": append([]string{"DIRECT"}, outNodes(st, used, dnsNames)...),
+			"url": "https://www.gstatic.com/generate_204", "interval": 300, "lazy": false})
+	}
 	if opt.CheckPort > 0 {
-		group, _ := json.Marshal(map[string]any{"name": CheckGroup, "type": "select", "proxies": append([]string{"REJECT"}, checkable...)})
-		fmt.Fprintf(&b, "proxy-groups:\n  - %s\n", group)
-		fmt.Fprintf(&b, "listeners:\n  - {name: pp-check-in, type: mixed, listen: 127.0.0.1, port: %d, proxy: %s}\n", opt.CheckPort, CheckGroup)
+		groups = append(groups, map[string]any{"name": CheckGroup, "type": "select", "proxies": append([]string{"REJECT"}, checkable...)})
+	}
+	if len(groups) > 0 {
+		b.WriteString("proxy-groups:\n")
+		for _, g := range groups {
+			line, _ := json.Marshal(g)
+			fmt.Fprintf(&b, "  - %s\n", line)
+		}
+	}
+	if opt.CheckPort > 0 || opt.OutPort > 0 {
+		b.WriteString("listeners:\n")
+	}
+	if opt.CheckPort > 0 {
+		fmt.Fprintf(&b, "  - {name: pp-check-in, type: mixed, listen: 127.0.0.1, port: %d, proxy: %s}\n", opt.CheckPort, CheckGroup)
+	}
+	if opt.OutPort > 0 {
+		fmt.Fprintf(&b, "  - {name: pp-out-in, type: mixed, listen: 127.0.0.1, port: %d, proxy: %s}\n", opt.OutPort, OutGroup)
 	}
 	b.WriteString("rules:\n")
 	for _, r := range rules {
@@ -214,6 +266,37 @@ func Build(st store.State, opt Options) Result {
 	}
 	res.YAML = b.String()
 	return res
+}
+
+// outNodes pp-out 用的节点：先放手机在用的（dnsNames），再按 ID 补代理库里的，最多 outMax 个。
+// 故意不看检测结果 / 延迟：那些常变，配置一变 mihomo 就要重载、手机的连接会断；挑能用的交给 fallback 自己的健康检查。
+func outNodes(st store.State, used map[string]map[string]any, first []string) []string {
+	names := append([]string(nil), first...)
+	seen := map[string]bool{}
+	for _, n := range names {
+		seen[n] = true
+	}
+	ids := make([]string, 0, len(used))
+	for id := range used {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		if len(names) >= outMax {
+			break
+		}
+		if px := st.Proxy(id); px == nil || px.Protocol == "subscription" {
+			continue
+		}
+		if n := used[id]["name"].(string); !seen[n] {
+			seen[n] = true
+			names = append(names, n)
+		}
+	}
+	if len(names) > outMax {
+		names = names[:outMax]
+	}
+	return names
 }
 
 // yamlString 生成安全的 YAML 字符串（双引号转义）。

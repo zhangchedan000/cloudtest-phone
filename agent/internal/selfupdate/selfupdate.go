@@ -43,13 +43,34 @@ const (
 	verPath = "tools/dist/prism-phone-agent-arm64.version"
 )
 
+// OutProxy 管家自己上网的本地代理（网络模块 pp-out 入口，例如 http://127.0.0.1:7897）；空 = 只直连。
+// 板子在国内直连时 GitHub 经常卡死（踩坑 #217），先走这个入口（它自己会先试直连、不通再挑能用的节点），
+// 入口不可用（网络模块没开 / mihomo 没起来）再退回直连。main 里设置。
+var OutProxy string
+
 // httpGet 取一个文件（小文件用；带超时）。
-func httpGet(ctx context.Context, url string) ([]byte, error) {
+func httpGet(ctx context.Context, u string) ([]byte, error) {
+	if OutProxy != "" {
+		if pu, err := url.Parse(OutProxy); err == nil {
+			c := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(pu)}}
+			b, err := get(ctx, c, u)
+			if err == nil {
+				return b, nil
+			}
+			if ctx.Err() != nil {
+				return nil, err
+			}
+		}
+	}
+	return get(ctx, http.DefaultClient, u)
+}
+
+func get(ctx context.Context, c *http.Client, url string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := c.Do(req)
 	if err != nil {
 		return nil, err
 	}
