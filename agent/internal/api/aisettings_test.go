@@ -209,6 +209,11 @@ func TestAILogNewestFirstAndClear(t *testing.T) {
 	if f := getLog("?key=k-a"); len(f) != 1 || f[0]["tool"] != "tap" {
 		t.Fatalf("按钥匙过滤：%v", f)
 	}
+	// 日志滚动过（旧的在 .1）：两份都要读到，旧的排在后面
+	_ = os.WriteFile(filepath.Join(dir, "ai-actions.log.1"), []byte(`{"time":"2026-01-01T00:00:00Z","tool":"swipe","key":"秘钥1","keyId":"k-a","ok":true}`+"\n"), 0o600)
+	if f := getLog("?key=k-a"); len(f) != 2 || f[0]["tool"] != "tap" || f[1]["tool"] != "swipe" {
+		t.Fatalf("应连 .1 一起读、新的在前：%v", f)
+	}
 	if c, _ := aiReq(t, http.MethodDelete, ts+"/api/ai/log", ""); c != 200 {
 		t.Fatalf("清空：%d", c)
 	}

@@ -1,9 +1,9 @@
 import {
   CheckCircleFilled, CloseCircleFilled, CopyOutlined, DeleteOutlined, EditOutlined, EyeInvisibleOutlined, EyeOutlined,
-  GlobalOutlined, HomeOutlined, KeyOutlined, LoadingOutlined, PlusOutlined, ReloadOutlined, RobotOutlined, StopOutlined,
-  SyncOutlined, UnorderedListOutlined, LinkOutlined
+  FileSearchOutlined, GlobalOutlined, HomeOutlined, KeyOutlined, LoadingOutlined, PlusOutlined, ReloadOutlined, RobotOutlined, StopOutlined,
+  SyncOutlined, UnorderedListOutlined, LinkOutlined, ReadOutlined
 } from '@ant-design/icons'
-import { App, Button, Checkbox, Empty, Input, InputNumber, Modal, Radio, Select, Switch, Tabs, Tag, Tooltip } from 'antd'
+import { App, Button, Checkbox, Empty, Input, InputNumber, Menu, Modal, Radio, Select, Switch, Tabs, Tag, Tooltip, type MenuProps } from 'antd'
 import { PageHeader } from '@/components/bits'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { api, type AIAction, type AIActionKind, type AIInfo, type AIKey, type AIKeyInput } from '@/data/api'
@@ -12,8 +12,11 @@ import { useWorkspace } from '@/data/store'
 
 /**
  * 「API」页（2026-12-04 用户要求，2026-12-06 改成多钥匙管理）：让 AI（Claude 等）操作云手机的接入口。
- * 用户不是程序员，所以按「使用者」的思路排：先选连法 → 管钥匙（每把可设权限和有效期）→ 照着填到 AI 里 → 按钥匙看 AI 做了什么。
- * 后端接口在 agent/internal/api/aisettings.go。
+ * 2026-12-06 用户要求拆成二级菜单：
+ *   接入说明 —— 总开关、连法、照着填到 AI 里
+ *   钥匙管理 —— 新建（起名字）/ 改权限 / 换口令 / 停用 / 删除
+ *   操作日志 —— 下面按钥匙列出子菜单（全部、秘钥1、秘钥2……），点开看这把钥匙做过的操作
+ * 用户不是程序员，所以按「使用者」的思路排。后端接口在 agent/internal/api/aisettings.go。
  */
 
 /** 复制到剪贴板：http 页面（局域网打开）里 navigator.clipboard 用不了，退回老办法。 */
@@ -70,6 +73,13 @@ function keyStatus(k: AIKey): { text: string; color: string } {
 }
 
 const fmtDate = (iso?: string) => (iso ? new Date(iso).toLocaleDateString('zh-CN') : '')
+const fmtTime = (iso?: string) => (iso ? new Date(iso).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '')
+
+/** 二级菜单当前停在哪：guide / keys / log（全部）/ log:<钥匙ID>。 */
+type Sub = string
+const LOG_ALL = 'log:'
+/** 日志最多拉这么多条（后端上限 3000，含滚动出去的旧日志）。 */
+const LOG_N = 3000
 
 export function AIPage() {
   const { message, modal } = App.useApp()
@@ -79,11 +89,12 @@ export function AIPage() {
   const [probing, setProbing] = useState(false)
   const [busy, setBusy] = useState('')
   const [mode, setMode] = usePersisted<'lan' | 'public'>('pp.aiMode', 'public')
+  const [sub, setSub] = usePersisted<Sub>('pp.aiSub', 'guide')
   const [log, setLog] = useState<AIAction[]>()
-  const [logKeyId, setLogKeyId] = useState('') // '' = 全部
+  const [logLoading, setLogLoading] = useState(false)
   const [revealed, setRevealed] = useState<Set<string>>(new Set())
   const [editor, setEditor] = useState<{ open: boolean; key?: AIKey }>({ open: false })
-  const [pickId, setPickId] = useState('') // 第三步选哪把钥匙
+  const [pickId, setPickId] = useState('') // 「填到 AI 里」选哪把钥匙
 
   const load = useCallback((probe: boolean) => {
     if (probe) setProbing(true)
@@ -91,87 +102,147 @@ export function AIPage() {
       .catch((e: Error) => setLoadErr(e.message))
       .finally(() => setProbing(false))
   }, [])
-  const loadLog = useCallback(() => api.aiLog(300).then(setLog).catch(() => setLog([])), [])
+  const loadLog = useCallback(() => {
+    setLogLoading(true)
+    return api.aiLog(LOG_N).then(setLog).catch(() => setLog([])).finally(() => setLogLoading(false))
+  }, [])
   useEffect(() => { void load(true); void loadLog() }, [load, loadLog])
+  // 每次点进「操作日志」都刷新一下，看到的是最新的
+  const isLog = sub === 'log' || sub.startsWith(LOG_ALL)
+  useEffect(() => { if (isLog) void loadLog() }, [isLog, sub, loadLog])
 
   const copy = (text: string, what: string) => { copyText(text).then(() => message.success(`已复制${what}`)).catch(() => message.error('复制失败，请手动选中复制')) }
   const toggleReveal = (id: string) => setRevealed((prev) => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n })
 
-  // 日志按钥匙分组（用日志里自带的 keyId/key，删过的钥匙也还能看它的历史）
-  const logGroups = useMemo(() => {
-    const m = new Map<string, { id: string; name: string; count: number }>()
+  const keys = info?.keys ?? []
+
+  // 日志里出现过的钥匙（用日志自带的 keyId/key：删掉的钥匙也还能看它的历史）
+  const logCount = useMemo(() => {
+    const m = new Map<string, { name: string; count: number }>()
     for (const a of log ?? []) {
       const id = a.keyId ?? ''
-      const g = m.get(id) ?? { id, name: a.key || '（未知）', count: 0 }
+      const g = m.get(id) ?? { name: a.key || '（未知）', count: 0 }
       g.count++
-      if (a.key) g.name = a.key
+      if (a.key && g.count === 1) g.name = a.key // 日志新的在前：第一条就是最近用的名字
       m.set(id, g)
     }
-    return [...m.values()].sort((x, y) => y.count - x.count)
+    return m
   }, [log])
-  const shownLog = useMemo(() => (log ?? []).filter((a) => !logKeyId || (a.keyId ?? '') === logKeyId), [log, logKeyId])
+  const deletedKeys = useMemo(() => [...logCount.entries()]
+    .filter(([id]) => !keys.some((k) => k.id === id))
+    .map(([id, g]) => ({ id, name: g.name, count: g.count })), [logCount, keys])
 
   if (!info) {
     return (
       <div className="pp-settings">
-        <Head />
+        <PageHeader title="API 接入" sub="让 AI（比如 Claude）直接帮你操作云手机：看屏幕、点、打字、开 App。" />
         {loadErr ? <div className="pp-set-card pp-ai-empty"><CloseCircleFilled className="pp-ai-bad" /> 读不到 AI 设置：{loadErr}<Button size="small" onClick={() => void load(true)}>重试</Button></div>
           : <div className="pp-set-card pp-ai-empty"><LoadingOutlined /> 正在读取…</div>}
       </div>
     )
   }
 
+  // 停在一把已经不存在的钥匙的日志上（比如在别的电脑上删了）：只要日志里还有它就照样能看，否则回到「全部」
+  const logKeyId = sub === 'log' ? '' : sub.startsWith(LOG_ALL) ? sub.slice(LOG_ALL.length) : null
+  const view: 'guide' | 'keys' | 'log' = logKeyId !== null ? 'log' : sub === 'keys' ? 'keys' : 'guide'
+
+  const total = log?.length ?? 0
+  const countLabel = (n: number) => <span className="pp-ai-nav-count">{n}</span>
+  const menuItems: MenuProps['items'] = [
+    { key: 'guide', icon: <ReadOutlined />, label: '接入说明' },
+    { key: 'keys', icon: <KeyOutlined />, label: <span className="pp-ai-nav-label">钥匙管理{countLabel(keys.length)}</span> },
+    {
+      key: 'log', icon: <UnorderedListOutlined />, label: '操作日志',
+      children: [
+        { key: LOG_ALL, label: <span className="pp-ai-nav-label">全部{countLabel(total)}</span> },
+        ...keys.map((k) => ({
+          key: LOG_ALL + k.id,
+          label: <span className={`pp-ai-nav-label ${keyUsable(k) ? '' : 'off'}`} title={k.name}><span className="pp-ai-nav-name">{k.name}</span>{countLabel(logCount.get(k.id)?.count ?? 0)}</span>
+        })),
+        ...deletedKeys.map((g) => ({
+          key: LOG_ALL + g.id,
+          label: <span className="pp-ai-nav-label off" title={`${g.name}（钥匙已删除，记录还在）`}><span className="pp-ai-nav-name">{g.name}（已删）</span>{countLabel(g.count)}</span>
+        }))
+      ]
+    }
+  ]
+  const selected = view === 'log' ? LOG_ALL + (logKeyId ?? '') : view
+
+  const go = (s: Sub) => setSub(s)
+
+  let body: ReactNode
+  if (view === 'keys') {
+    body = <KeysView keys={keys} revealed={revealed} onReveal={toggleReveal} onCopy={copy} onEdit={(k) => setEditor({ open: true, key: k })}
+      onNew={() => setEditor({ open: true })} onReload={() => load(false)} onRevealAdd={(id) => setRevealed((p) => new Set(p).add(id))}
+      logCount={(id) => logCount.get(id)?.count ?? 0} onOpenLog={(id) => go(LOG_ALL + id)} />
+  } else if (view === 'log') {
+    const k = keys.find((x) => x.id === logKeyId)
+    const delName = deletedKeys.find((g) => g.id === logKeyId)?.name
+    body = <LogView keyId={logKeyId ?? ''} keyObj={k} deletedName={delName} log={log} loading={logLoading}
+      onReload={() => void loadLog()} onCleared={() => { setLog([]); go(LOG_ALL) }} onEditKey={(kk) => setEditor({ open: true, key: kk })} />
+  } else {
+    body = <GuideView info={info} keys={keys} mode={mode} setMode={setMode} probing={probing} busy={busy} setBusy={setBusy}
+      setInfo={setInfo} load={load} copy={copy} revealed={revealed} pickId={pickId} setPickId={setPickId} onGoKeys={() => go('keys')}
+      modal={modal} message={message} />
+  }
+
+  return (
+    <div className="pp-ai-shell">
+      <nav className="pp-ai-nav">
+        <div className="pp-ai-nav-title"><RobotOutlined /> API</div>
+        <Menu mode="inline" selectedKeys={[selected]} defaultOpenKeys={['log']} items={menuItems}
+          onClick={(e) => go(e.key)} inlineIndent={14} />
+      </nav>
+      <div className="pp-ai-body">
+        {body}
+      </div>
+      <KeyEditor
+        open={editor.open}
+        edit={editor.key}
+        phones={ws.phones.map((p) => ({ value: p.id, label: p.name }))}
+        onClose={() => setEditor({ open: false })}
+        onSaved={() => { setEditor({ open: false }); void load(false) }}
+      />
+    </div>
+  )
+}
+
+type Msg = ReturnType<typeof App.useApp>['message']
+type Mdl = ReturnType<typeof App.useApp>['modal']
+
+/** 接入说明：总开关 → 第一步选连法 → 第二步填到 AI 里。 */
+function GuideView({ info, keys, mode, setMode, probing, busy, setBusy, setInfo, load, copy, revealed, pickId, setPickId, onGoKeys, modal, message }: {
+  info: AIInfo; keys: AIKey[]; mode: 'lan' | 'public'; setMode: (m: 'lan' | 'public') => void; probing: boolean; busy: string; setBusy: (b: string) => void
+  setInfo: (f: (p?: AIInfo) => AIInfo | undefined) => void; load: (probe: boolean) => Promise<void>; copy: (t: string, w: string) => void
+  revealed: Set<string>; pickId: string; setPickId: (id: string) => void; onGoKeys: () => void; modal: Mdl; message: Msg
+}) {
   const t = info.tunnel
   const hasPublic = t.configured && !!info.publicUrl
   const lanUrl = info.lanUrl || 'http://板子IP:8099/mcp'
   const pubUrl = info.publicUrl || ''
   const useMode: 'lan' | 'public' = hasPublic ? mode : 'lan'
   const url = useMode === 'public' ? pubUrl : lanUrl
-
-  const keys = info.keys ?? []
   const usable = keys.filter(keyUsable)
   const currentKey = keys.find((k) => k.id === pickId) ?? usable[0] ?? keys[0]
 
   const setEnabled = (on: boolean) => {
-    const go = () => {
+    const goOn = () => {
       setBusy('enabled')
       api.setAIEnabled(on).then(() => { setInfo((p) => p && { ...p, enabled: on }); message.success(on ? 'AI 控制已打开' : 'AI 控制已关闭，所有 AI 都连不上了') })
         .catch((e: Error) => message.error(e.message)).finally(() => setBusy(''))
     }
-    if (on) go()
-    else modal.confirm({ title: '关闭 AI 控制？', content: '关掉后，所有 AI（局域网和外网）都连不上这台板子。钥匙都还在，以后再打开就能接着用。', okText: '关闭', cancelText: '取消', onOk: go })
+    if (on) goOn()
+    else modal.confirm({ title: '关闭 AI 控制？', content: '关掉后，所有 AI（局域网和外网）都连不上这台板子。钥匙都还在，以后再打开就能接着用。', okText: '关闭', cancelText: '取消', onOk: goOn })
   }
   const setTunnel = (on: boolean) => {
-    const go = () => {
+    const goOn = () => {
       setBusy('tunnel')
       api.setAITunnel(on).then((tn) => { setInfo((p) => p && { ...p, tunnel: { ...tn } }); message.success(on ? '外网入口已打开，正在检测…' : '外网入口已关闭'); if (on) setTimeout(() => void load(true), 3000) })
         .catch((e: Error) => message.error(e.message)).finally(() => setBusy(''))
     }
-    if (on) go()
-    else modal.confirm({ title: '关闭外网入口？', content: '关掉后，只有和板子在同一个网络里的电脑能连；Claude 网页版 / 手机 App 就用不了了。板子重启后也保持关闭。', okText: '关闭', cancelText: '取消', onOk: go })
+    if (on) goOn()
+    else modal.confirm({ title: '关闭外网入口？', content: '关掉后，只有和板子在同一个网络里的电脑能连；Claude 网页版 / 手机 App 就用不了了。板子重启后也保持关闭。', okText: '关闭', cancelText: '取消', onOk: goOn })
   }
-
-  // 钥匙操作
-  const rotateKey = (k: AIKey) => modal.confirm({
-    title: `给「${k.name}」换一个新口令？`,
-    content: '这把钥匙的旧口令马上失效，已经用它接好的 AI 要把新口令重新填一遍（第三步选中这把钥匙重新复制即可）。备注名、权限、有效期都不变。',
-    okText: '换新口令', cancelText: '取消',
-    onOk: () => api.rotateAIKey(k.id).then(() => { setRevealed((p) => new Set(p).add(k.id)); message.success('新口令已生成'); return load(false) }).catch((e: Error) => message.error(e.message))
-  })
-  const toggleDisabled = (k: AIKey) => {
-    const on = !k.disabled
-    api.updateAIKey(k.id, { disabled: on }).then(() => { message.success(on ? `已停用「${k.name}」` : `已启用「${k.name}」`); return load(false) }).catch((e: Error) => message.error(e.message))
-  }
-  const deleteKey = (k: AIKey) => modal.confirm({
-    title: `删除「${k.name}」？`, content: '删掉后这把钥匙马上失效、无法恢复，用它接好的 AI 会断开。它的历史操作记录还能在下面按名字查到。',
-    okText: '删除', okButtonProps: { danger: true }, cancelText: '取消',
-    onOk: () => api.deleteAIKey(k.id).then(() => { message.success('已删除'); return load(false) }).catch((e: Error) => message.error(e.message))
-  })
-
-  const clearLog = () => modal.confirm({
-    title: '清空 AI 操作记录？', content: '清空后无法恢复（所有钥匙的记录都会清掉）。', okText: '清空', okButtonProps: { danger: true }, cancelText: '取消',
-    onOk: () => api.clearAILog().then(() => { setLog([]); setLogKeyId(''); message.success('已清空') }).catch((e: Error) => { message.error(e.message) })
-  })
 
   // 外网状态灯
   const pubState: { color: string; text: string; icon: ReactNode } = !t.running
@@ -181,34 +252,20 @@ export function AIPage() {
         : t.reachable ? { color: 'error', text: '不通', icon: <CloseCircleFilled /> }
           : { color: 'processing', text: '已打开', icon: <CheckCircleFilled /> }
 
-  // 第三步：拿当前选中钥匙的口令拼出要填的内容
+  // 拿当前选中钥匙的口令拼出要填的内容
   const secret = currentKey?.secret ?? ''
   const build = (k: string) => ({
     urlWithToken: `${pubUrl}/${k}`,
     cmd: `claude mcp add --transport http yuncs ${url} --header "Authorization: Bearer ${k}"`,
     json: JSON.stringify({ mcpServers: { yuncs: { type: 'http', url, headers: { Authorization: `Bearer ${k}` } } } }, null, 2)
   })
-  const real = build(secret || '<先在上面建一把钥匙>')
+  const real = build(secret || '<先在「钥匙管理」里建一把钥匙>')
   const curRevealed = currentKey ? revealed.has(currentKey.id) : false
   const shown = curRevealed || !secret ? real : build(mask(secret))
 
-  const phoneName = (id: unknown) => (typeof id === 'string' ? ws.phones.find((p) => p.id === id || p.name === id)?.name ?? id : '')
-  const describe = (a: AIAction) => {
-    const g = a.args ?? {}
-    const parts: string[] = []
-    if (a.tool === 'launch_app' && g.package) parts.push(String(g.package))
-    if (a.tool === 'type_text' && g.text) parts.push(`「${String(g.text)}」`)
-    if (a.tool === 'press_key' && g.key) parts.push(KEY_NAMES[String(g.key)] ?? String(g.key))
-    if ((a.tool === 'tap' || a.tool === 'long_press') && g.x !== undefined) parts.push(`(${String(g.x)}, ${String(g.y)})`)
-    if (a.tool === 'wait' && g.seconds !== undefined) parts.push(`${String(g.seconds)} 秒`)
-    return parts.join(' ')
-  }
-
-  const phoneScopeText = (k: AIKey) => (!k.phones || k.phones.length === 0 ? '所有手机' : `${k.phones.length} 台指定`)
-
   return (
     <div className="pp-settings pp-ai">
-      <Head />
+      <PageHeader title="接入说明" sub="让 AI（比如 Claude）直接帮你操作云手机：看屏幕、点、打字、开 App。照着下面两步接上就能用。" />
 
       {/* 总开关 */}
       <section className={`pp-set-card pp-ai-master ${info.enabled ? 'on' : 'off'}`}>
@@ -251,55 +308,11 @@ export function AIPage() {
         </div>
       </section>
 
-      {/* 第二步：钥匙管理 */}
+      {/* 第二步：填到 AI 里 */}
       <section className="pp-set-card">
-        <div className="pp-set-card-head pp-ai-loghead"><KeyOutlined /><span>第二步：钥匙（给 AI 的通行证）</span>
-          <span className="pp-ai-loghead-btns">
-            <Button type="primary" size="small" icon={<PlusOutlined />} onClick={() => setEditor({ open: true })}>新建钥匙</Button>
-          </span>
-        </div>
-        <div className="pp-ai-sub pp-muted">每把钥匙可以单独设「能操作哪些手机、能做哪些动作、能用多久」。给不同的 AI / 不同的人发不同的钥匙，便于分别管理和看记录。<b>别把钥匙发给不该给的人</b>，不想用了就停用或删掉。</div>
+        <div className="pp-set-card-head"><RobotOutlined /><span>第二步：填到 AI 里（照着做就行）</span></div>
         {keys.length === 0 ? (
-          <div className="pp-ai-keys-empty"><Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有钥匙，点右上角「新建钥匙」建一把" /></div>
-        ) : (
-          <div className="pp-ai-keys">
-            {keys.map((k) => {
-              const st = keyStatus(k)
-              const rev = revealed.has(k.id)
-              const off = !keyUsable(k)
-              return (
-                <div key={k.id} className={`pp-ai-key ${off ? 'off' : ''}`}>
-                  <div className="pp-ai-key-top">
-                    <span className="pp-ai-key-name"><KeyOutlined /> {k.name}</span>
-                    <Tag bordered={false} color={st.color}>{st.text}</Tag>
-                    <span className="pp-ai-key-perm pp-muted">
-                      {phoneScopeText(k)} · {k.actions.map((a) => ACTION_LABEL[a] ?? a).join('/')}
-                      {k.expiresAt && !k.disabled && <> · 到期 {fmtDate(k.expiresAt)}</>}
-                    </span>
-                  </div>
-                  <div className="pp-ai-key-bot">
-                    <span className="pp-mono pp-ai-key-secret">{rev ? k.secret : mask(k.secret)}</span>
-                    <Tooltip title={rev ? '隐藏' : '显示'}><Button size="small" icon={rev ? <EyeInvisibleOutlined /> : <EyeOutlined />} onClick={() => toggleReveal(k.id)} /></Tooltip>
-                    <Button size="small" icon={<CopyOutlined />} onClick={() => copy(k.secret, '钥匙')}>复制</Button>
-                    <span className="pp-ai-key-acts">
-                      <Tooltip title="改名 / 改权限 / 改有效期"><Button size="small" icon={<EditOutlined />} onClick={() => setEditor({ open: true, key: k })}>修改</Button></Tooltip>
-                      <Tooltip title="单独换一个新口令（旧的失效）"><Button size="small" icon={<SyncOutlined />} onClick={() => rotateKey(k)} /></Tooltip>
-                      <Tooltip title={k.disabled ? '重新启用' : '暂停这把钥匙'}><Button size="small" icon={k.disabled ? <CheckCircleFilled /> : <StopOutlined />} onClick={() => toggleDisabled(k)} /></Tooltip>
-                      <Tooltip title="删除"><Button size="small" danger icon={<DeleteOutlined />} onClick={() => deleteKey(k)} /></Tooltip>
-                    </span>
-                  </div>
-                </div>
-              )
-            })}
-          </div>
-        )}
-      </section>
-
-      {/* 第三步：填到 AI 里 */}
-      <section className="pp-set-card">
-        <div className="pp-set-card-head"><RobotOutlined /><span>第三步：填到 AI 里（照着做就行）</span></div>
-        {keys.length === 0 ? (
-          <div className="pp-ai-warn pp-muted">先在第二步建一把钥匙，这里才会生成要填的内容。</div>
+          <div className="pp-ai-warn pp-muted">还没有钥匙。先去 <Button size="small" type="link" icon={<KeyOutlined />} onClick={onGoKeys}>钥匙管理</Button> 建一把，这里才会生成要填的内容。</div>
         ) : (<>
           <div className="pp-ai-pick">
             <span className="pp-muted">用哪把钥匙：</span>
@@ -310,8 +323,9 @@ export function AIPage() {
               options={keys.map((k) => ({ value: k.id, label: keyUsable(k) ? k.name : `${k.name}（${keyStatus(k).text}）`, disabled: !keyUsable(k) }))}
             />
             {currentKey && !keyUsable(currentKey) && <span className="pp-ai-bad">这把钥匙现在不能用（{keyStatus(currentKey).text}）</span>}
+            <Button size="small" type="link" icon={<KeyOutlined />} onClick={onGoKeys}>管理钥匙</Button>
           </div>
-          <div className="pp-ai-sub pp-muted">下面已经按你选的「{useMode === 'public' ? '外网' : '局域网'}」和「{currentKey?.name}」填好了，点「复制」就是完整的（口令在屏幕上藏着，第二步点小眼睛才显示）。</div>
+          <div className="pp-ai-sub pp-muted">下面已经按你选的「{useMode === 'public' ? '外网' : '局域网'}」和「{currentKey?.name}」填好了，点「复制」就是完整的（口令在屏幕上藏着，在「钥匙管理」里点小眼睛才显示）。</div>
           <Tabs size="small" items={[
             {
               key: 'web', label: 'Claude 网页版 / 桌面版 / 手机 App',
@@ -348,51 +362,169 @@ export function AIPage() {
           ]} />
         </>)}
       </section>
-
-      {/* AI 操作记录（按钥匙分组） */}
-      <section className="pp-set-card">
-        <div className="pp-set-card-head pp-ai-loghead"><UnorderedListOutlined /><span>AI 最近做了什么</span>
-          <span className="pp-ai-loghead-btns">
-            <Button size="small" type="text" icon={<ReloadOutlined />} onClick={() => void loadLog()}>刷新</Button>
-            <Button size="small" type="text" danger icon={<DeleteOutlined />} disabled={!log?.length} onClick={clearLog}>清空</Button>
-          </span>
-        </div>
-        {log && log.length > 0 && (
-          <div className="pp-ai-logtabs">
-            <Tag.CheckableTag checked={logKeyId === ''} onChange={() => setLogKeyId('')}>全部（{log.length}）</Tag.CheckableTag>
-            {logGroups.map((g) => (
-              <Tag.CheckableTag key={g.id} checked={logKeyId === g.id} onChange={() => setLogKeyId(g.id)}>{g.name}（{g.count}）</Tag.CheckableTag>
-            ))}
-          </div>
-        )}
-        {!log ? <div className="pp-ai-empty"><LoadingOutlined /></div>
-          : !log.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="AI 还没操作过" />
-            : (
-              <div className="pp-ai-log">
-                {shownLog.map((a, i) => (
-                  <div key={i} className="pp-ai-log-row">
-                    <span className="pp-ai-log-time pp-muted">{new Date(a.time).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
-                    {a.ok ? <CheckCircleFilled className="pp-ai-good" /> : <CloseCircleFilled className="pp-ai-bad" />}
-                    <span className="pp-ai-log-key"><Tag bordered={false}>{a.key || '（未知）'}</Tag></span>
-                    <span className="pp-ai-log-phone">{phoneName(a.args?.phone)}</span>
-                    <span className="pp-ai-log-what"><b>{TOOL_NAMES[a.tool] ?? a.tool}</b> {describe(a)}{!a.ok && a.error && <span className="pp-ai-bad"> —— {a.error}</span>}</span>
-                    <Tooltip title="从哪个网络地址来的"><span className="pp-ai-log-ip pp-muted pp-mono">{a.ip}</span></Tooltip>
-                  </div>
-                ))}
-              </div>
-            )}
-      </section>
-
-      <KeyEditor
-        open={editor.open}
-        edit={editor.key}
-        phones={ws.phones.map((p) => ({ value: p.id, label: p.name }))}
-        onClose={() => setEditor({ open: false })}
-        onSaved={() => { setEditor({ open: false }); void load(false) }}
-      />
     </div>
   )
 }
+
+/** 钥匙管理：新建（起名字）、改名 / 改权限 / 改有效期、换口令、停用、删除；每把能直接跳到它的操作日志。 */
+function KeysView({ keys, revealed, onReveal, onCopy, onEdit, onNew, onReload, onRevealAdd, logCount, onOpenLog }: {
+  keys: AIKey[]; revealed: Set<string>; onReveal: (id: string) => void; onCopy: (t: string, w: string) => void
+  onEdit: (k: AIKey) => void; onNew: () => void; onReload: () => Promise<void>; onRevealAdd: (id: string) => void
+  logCount: (id: string) => number; onOpenLog: (id: string) => void
+}) {
+  const { message, modal } = App.useApp()
+  const rotateKey = (k: AIKey) => modal.confirm({
+    title: `给「${k.name}」换一个新口令？`,
+    content: '这把钥匙的旧口令马上失效，已经用它接好的 AI 要把新口令重新填一遍（在「接入说明」里选中这把钥匙重新复制即可）。备注名、权限、有效期都不变。',
+    okText: '换新口令', cancelText: '取消',
+    onOk: () => api.rotateAIKey(k.id).then(() => { onRevealAdd(k.id); message.success('新口令已生成'); return onReload() }).catch((e: Error) => message.error(e.message))
+  })
+  const toggleDisabled = (k: AIKey) => {
+    const on = !k.disabled
+    api.updateAIKey(k.id, { disabled: on }).then(() => { message.success(on ? `已停用「${k.name}」` : `已启用「${k.name}」`); return onReload() }).catch((e: Error) => message.error(e.message))
+  }
+  const deleteKey = (k: AIKey) => modal.confirm({
+    title: `删除「${k.name}」？`, content: '删掉后这把钥匙马上失效、无法恢复，用它接好的 AI 会断开。它的历史操作记录还在「操作日志」里，名字后面标「已删」。',
+    okText: '删除', okButtonProps: { danger: true }, cancelText: '取消',
+    onOk: () => api.deleteAIKey(k.id).then(() => { message.success('已删除'); return onReload() }).catch((e: Error) => message.error(e.message))
+  })
+  const phoneScopeText = (k: AIKey) => (!k.phones || k.phones.length === 0 ? '所有手机' : `${k.phones.length} 台指定`)
+
+  return (
+    <div className="pp-settings pp-ai">
+      <PageHeader title="钥匙管理" sub="钥匙是给 AI 的通行证。每把可以单独设名字、能操作哪些手机、能做哪些动作、能用多久；给不同的 AI / 不同的人发不同的钥匙，在「操作日志」里就能分开看。"
+        actions={<Button type="primary" icon={<PlusOutlined />} onClick={onNew}>添加钥匙</Button>} />
+      <section className="pp-set-card">
+        <div className="pp-set-card-head pp-ai-loghead"><KeyOutlined /><span>全部钥匙（{keys.length}）</span></div>
+        <div className="pp-ai-sub pp-muted"><b>别把钥匙发给不该给的人</b>，不想用了就停用或删掉。</div>
+        {keys.length === 0 ? (
+          <div className="pp-ai-keys-empty"><Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有钥匙，点右上角「添加钥匙」建一把" /></div>
+        ) : (
+          <div className="pp-ai-keys">
+            {keys.map((k) => {
+              const st = keyStatus(k)
+              const rev = revealed.has(k.id)
+              const off = !keyUsable(k)
+              const n = logCount(k.id)
+              return (
+                <div key={k.id} className={`pp-ai-key ${off ? 'off' : ''}`}>
+                  <div className="pp-ai-key-top">
+                    <span className="pp-ai-key-name"><KeyOutlined /> {k.name}</span>
+                    <Tag bordered={false} color={st.color}>{st.text}</Tag>
+                    <span className="pp-ai-key-perm pp-muted">
+                      {phoneScopeText(k)} · {k.actions.map((a) => ACTION_LABEL[a] ?? a).join('/')}
+                      {k.expiresAt && !k.disabled && <> · 到期 {fmtDate(k.expiresAt)}</>}
+                      {k.createdAt && <> · 建于 {fmtDate(k.createdAt)}</>}
+                      {k.lastUsed && <> · 最近用 {fmtTime(k.lastUsed)}</>}
+                    </span>
+                    <Button className="pp-ai-key-loglink" size="small" type="link" icon={<FileSearchOutlined />} onClick={() => onOpenLog(k.id)}>操作日志（{n}）</Button>
+                  </div>
+                  <div className="pp-ai-key-bot">
+                    <span className="pp-mono pp-ai-key-secret">{rev ? k.secret : mask(k.secret)}</span>
+                    <Tooltip title={rev ? '隐藏' : '显示'}><Button size="small" icon={rev ? <EyeInvisibleOutlined /> : <EyeOutlined />} onClick={() => onReveal(k.id)} /></Tooltip>
+                    <Button size="small" icon={<CopyOutlined />} onClick={() => onCopy(k.secret, '钥匙')}>复制</Button>
+                    <span className="pp-ai-key-acts">
+                      <Tooltip title="改名 / 改权限 / 改有效期"><Button size="small" icon={<EditOutlined />} onClick={() => onEdit(k)}>修改</Button></Tooltip>
+                      <Tooltip title="单独换一个新口令（旧的失效）"><Button size="small" icon={<SyncOutlined />} onClick={() => rotateKey(k)} /></Tooltip>
+                      <Tooltip title={k.disabled ? '重新启用' : '暂停这把钥匙'}><Button size="small" icon={k.disabled ? <CheckCircleFilled /> : <StopOutlined />} onClick={() => toggleDisabled(k)} /></Tooltip>
+                      <Tooltip title="删除"><Button size="small" danger icon={<DeleteOutlined />} onClick={() => deleteKey(k)} /></Tooltip>
+                    </span>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </section>
+    </div>
+  )
+}
+
+/** 操作日志：全部，或某一把钥匙（含已删除的钥匙）做过的操作；可按手机、只看失败筛选。 */
+function LogView({ keyId, keyObj, deletedName, log, loading, onReload, onCleared, onEditKey }: {
+  keyId: string; keyObj?: AIKey; deletedName?: string; log?: AIAction[]; loading: boolean
+  onReload: () => void; onCleared: () => void; onEditKey: (k: AIKey) => void
+}) {
+  const { message, modal } = App.useApp()
+  const ws = useWorkspace()
+  const [phone, setPhone] = useState('')
+  const [onlyFail, setOnlyFail] = useState(false)
+  useEffect(() => { setPhone(''); setOnlyFail(false) }, [keyId])
+
+  const phoneName = (id: unknown) => (typeof id === 'string' ? ws.phones.find((p) => p.id === id || p.name === id)?.name ?? id : '')
+  const describe = (a: AIAction) => {
+    const g = a.args ?? {}
+    const parts: string[] = []
+    if (a.tool === 'launch_app' && g.package) parts.push(String(g.package))
+    if (a.tool === 'type_text' && g.text) parts.push(`「${String(g.text)}」`)
+    if (a.tool === 'press_key' && g.key) parts.push(KEY_NAMES[String(g.key)] ?? String(g.key))
+    if ((a.tool === 'tap' || a.tool === 'long_press') && g.x !== undefined) parts.push(`(${String(g.x)}, ${String(g.y)})`)
+    if (a.tool === 'wait' && g.seconds !== undefined) parts.push(`${String(g.seconds)} 秒`)
+    return parts.join(' ')
+  }
+
+  const mine = useMemo(() => (log ?? []).filter((a) => !keyId || (a.keyId ?? '') === keyId), [log, keyId])
+  const phonesInLog = useMemo(() => {
+    const s = new Set<string>()
+    for (const a of mine) { const p = a.args?.phone; if (typeof p === 'string' && p) s.add(p) }
+    return [...s]
+  }, [mine])
+  const shown = mine.filter((a) => (!onlyFail || !a.ok) && (!phone || a.args?.phone === phone))
+  const fails = mine.filter((a) => !a.ok).length
+
+  const clearLog = () => modal.confirm({
+    title: '清空全部 AI 操作记录？', content: '清空后无法恢复（所有钥匙的记录都会清掉）。', okText: '清空', okButtonProps: { danger: true }, cancelText: '取消',
+    onOk: () => api.clearAILog().then(() => { onCleared(); message.success('已清空') }).catch((e: Error) => { message.error(e.message) })
+  })
+
+  const title = !keyId ? '操作日志 · 全部' : `操作日志 · ${keyObj?.name ?? deletedName ?? '（未知钥匙）'}`
+  const st = keyObj ? keyStatus(keyObj) : undefined
+  const sub = !keyId ? '所有钥匙做过的操作，新的在前。点左边某把钥匙只看它的。'
+    : keyObj ? `这把钥匙做过的操作，新的在前。${keyObj.lastUsed ? `最近一次用：${fmtTime(keyObj.lastUsed)}。` : ''}`
+      : '这把钥匙已经删了，下面是它以前的操作记录。'
+
+  return (
+    <div className="pp-settings pp-ai">
+      <PageHeader title={<>{title}{st && <Tag bordered={false} color={st.color} className="pp-ai-title-tag">{st.text}</Tag>}</>} sub={sub}
+        actions={keyObj && <Button icon={<EditOutlined />} onClick={() => onEditKey(keyObj)}>修改这把钥匙</Button>} />
+      <section className="pp-set-card">
+        <div className="pp-set-card-head pp-ai-loghead"><UnorderedListOutlined />
+          <span>共 {mine.length} 条{fails > 0 && <span className="pp-ai-bad">（失败 {fails}）</span>}</span>
+          <span className="pp-ai-loghead-btns">
+            <Button size="small" type="text" icon={<ReloadOutlined />} loading={loading} onClick={onReload}>刷新</Button>
+            {!keyId && <Button size="small" type="text" danger icon={<DeleteOutlined />} disabled={!log?.length} onClick={clearLog}>清空</Button>}
+          </span>
+        </div>
+        {mine.length > 0 && (
+          <div className="pp-ai-logfilter">
+            <Select size="small" style={{ minWidth: 160 }} value={phone} onChange={setPhone}
+              options={[{ value: '', label: '所有手机' }, ...phonesInLog.map((p) => ({ value: p, label: phoneName(p) }))]} />
+            <Checkbox checked={onlyFail} onChange={(e) => setOnlyFail(e.target.checked)}>只看失败的</Checkbox>
+            {(phone || onlyFail) && <span className="pp-muted">筛出 {shown.length} 条</span>}
+          </div>
+        )}
+        {!log ? <div className="pp-ai-empty"><LoadingOutlined /></div>
+          : !mine.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={keyId ? '这把钥匙还没操作过' : 'AI 还没操作过'} />
+            : !shown.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有符合筛选的记录" />
+              : (
+                <div className={`pp-ai-log ${keyId ? 'one-key' : ''}`}>
+                  {shown.map((a, i) => (
+                    <div key={i} className="pp-ai-log-row">
+                      <span className="pp-ai-log-time pp-muted">{fmtTime(a.time)}</span>
+                      {a.ok ? <CheckCircleFilled className="pp-ai-good" /> : <CloseCircleFilled className="pp-ai-bad" />}
+                      {!keyId && <span className="pp-ai-log-key"><Tag bordered={false}>{a.key || '（未知）'}</Tag></span>}
+                      <span className="pp-ai-log-phone">{phoneName(a.args?.phone)}</span>
+                      <span className="pp-ai-log-what"><b>{TOOL_NAMES[a.tool] ?? a.tool}</b> {describe(a)}{!a.ok && a.error && <span className="pp-ai-bad"> —— {a.error}</span>}</span>
+                      <Tooltip title="从哪个网络地址来的"><span className="pp-ai-log-ip pp-muted pp-mono">{a.ip}</span></Tooltip>
+                    </div>
+                  ))}
+                </div>
+              )}
+      </section>
+    </div>
+  )
+}
+
 
 /** 新建 / 修改钥匙的弹窗。 */
 function KeyEditor({ open, edit, phones, onClose, onSaved }: {
@@ -444,7 +576,7 @@ function KeyEditor({ open, edit, phones, onClose, onSaved }: {
   }
 
   return (
-    <Modal open={open} title={edit ? `修改「${edit.name}」` : '新建钥匙'} okText={edit ? '保存' : '建好'} cancelText="取消"
+    <Modal open={open} title={edit ? `修改「${edit.name}」` : '添加钥匙'} okText={edit ? '保存' : '建好'} cancelText="取消"
       confirmLoading={saving} onOk={save} onCancel={onClose} destroyOnHidden>
       <div className="pp-ai-form">
         <div className="pp-ai-field">
@@ -497,12 +629,6 @@ function KeyEditor({ open, edit, phones, onClose, onSaved }: {
         </div>
       </div>
     </Modal>
-  )
-}
-
-function Head() {
-  return (
-    <PageHeader title="API 接入" sub="让 AI（比如 Claude）直接帮你操作云手机：看屏幕、点、打字、开 App。照着下面三步接上就能用。" />
   )
 }
 

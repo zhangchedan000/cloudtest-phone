@@ -2,6 +2,7 @@ import { ConfigProvider, theme as antdThemes, type ThemeConfig } from 'antd'
 import type { ComponentProps, ReactNode } from 'react'
 import { useSyncExternalStore } from 'react'
 import { cssVariableName, DEFAULT_THEME, themeTokens, type ThemeChoice, type ThemeTokens } from './tokens'
+import { BASE_PX, useFontPx } from './fontScale'
 
 export { ACCENT_PRESETS, DEFAULT_THEME, type ThemeChoice, type ThemeMode, type ThemeTokens } from './tokens'
 
@@ -36,7 +37,9 @@ let preferenceMode: 'light' | 'dark' | 'system' = 'light'
 const listeners = new Set<() => void>()
 
 /** antd's settings, derived from the same tokens as our own styles. */
-export function antdTheme(tokens: ThemeTokens, mode: ThemeChoice['mode']): ThemeConfig {
+export function antdTheme(tokens: ThemeTokens, mode: ThemeChoice['mode'], fontPx = BASE_PX): ThemeConfig {
+  // 字号跟「设置 → 字号」走（fontScale.ts）；控件高度跟着字号略微加高，免得字大了挤
+  const scale = fontPx / BASE_PX
   return {
     algorithm: mode === 'dark' ? antdThemes.darkAlgorithm : antdThemes.defaultAlgorithm,
     token: {
@@ -51,8 +54,8 @@ export function antdTheme(tokens: ThemeTokens, mode: ThemeChoice['mode']): Theme
       colorError: tokens.danger,
       colorWarning: tokens.warningStrong,
       borderRadius: 8,
-      fontSize: 13,
-      controlHeight: 32,
+      fontSize: fontPx,
+      controlHeight: Math.round(32 + (fontPx - BASE_PX) * 2),
       borderRadiusLG: 12,
       colorBorder: tokens.controlBorder,
       colorTextPlaceholder: tokens.textFaint,
@@ -66,7 +69,7 @@ export function antdTheme(tokens: ThemeTokens, mode: ThemeChoice['mode']): Theme
       Dropdown: { paddingBlock: 7 },
       Drawer: { footerPaddingBlock: 12, footerPaddingInline: 24 },
       Tabs: { horizontalItemGutter: 28 },
-      Card: { headerFontSize: 15 }
+      Card: { headerFontSize: Math.round(15 * scale) }
     }
   }
 }
@@ -106,7 +109,8 @@ const requiredMark = (label: ReactNode, { required }: { required: boolean }) => 
 /** Gives antd components the current theme; our own styles already follow the CSS variables. */
 export function ThemeProvider({ locale, children }: { locale: ComponentProps<typeof ConfigProvider>['locale']; children: ReactNode }) {
   const choice = useTheme()
-  return <ConfigProvider locale={locale} theme={antdTheme(themeTokens(choice), choice.mode)} form={{ requiredMark }}>{children}</ConfigProvider>
+  const fontPx = useFontPx()
+  return <ConfigProvider locale={locale} theme={antdTheme(themeTokens(choice), choice.mode, fontPx)} form={{ requiredMark }}>{children}</ConfigProvider>
 }
 
 let systemWatch: MediaQueryList | undefined

@@ -624,14 +624,16 @@ func (s *Server) aiTunnel(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) aiLogFile() string { return filepath.Join(s.aiDir(), "ai-actions.log") }
 
-// GET /api/ai/log?n=100[&key=<钥匙ID>] 最近的 AI 操作（新的在前）；给了 key 就只看这把钥匙的。
+// GET /api/ai/log?n=100[&key=<钥匙ID>] 最近的 AI 操作（新的在前，最多 3000 条，含滚动出去的 .1）；给了 key 就只看这把钥匙的。
 func (s *Server) aiLog(w http.ResponseWriter, r *http.Request) {
 	n, _ := strconv.Atoi(r.URL.Query().Get("n"))
-	if n <= 0 || n > 1000 {
+	if n <= 0 || n > 3000 {
 		n = 100
 	}
 	keyFilter := strings.TrimSpace(r.URL.Query().Get("key"))
+	// 日志满了会滚到 .1：先读旧的再读新的，按钥匙看历史时不会因为刚滚过一次就少一半
 	s.mcp.logMu.Lock()
+	old, _ := os.ReadFile(s.aiLogFile() + ".1")
 	b, err := os.ReadFile(s.aiLogFile())
 	s.mcp.logMu.Unlock()
 	out := []json.RawMessage{}
@@ -639,6 +641,7 @@ func (s *Server) aiLog(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	b = append(append(old, '\n'), b...)
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
 	for i := len(lines) - 1; i >= 0 && len(out) < n; i-- {
 		l := strings.TrimSpace(lines[i])

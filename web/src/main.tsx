@@ -5,9 +5,11 @@ import { createRoot } from 'react-dom/client'
 import { App } from './App'
 import { WorkspaceProvider } from './data/store'
 import { applyTheme, currentTheme, ThemeProvider } from './theme'
+import { initFontScale } from './theme/fontScale'
 import './styles.css'
 
 applyTheme(currentTheme())
+initFontScale()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
