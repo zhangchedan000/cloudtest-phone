@@ -280,7 +280,7 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-float-resize { position: absolute; right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize; touch-action: none; background: linear-gradient(135deg, transparent 50%, var(--fb-line) 50%, var(--fb-line) 60%, transparent 60%, transparent 72%, var(--fb-line) 72%, var(--fb-line) 82%, transparent 82%); }
 
 /* 控制台（仿魔云腾客户端布局） */
-.pp-console { display: flex; gap: 0; height: calc(100vh - 110px); min-height: 520px; border: 1px solid var(--fb-line); border-radius: 12px; overflow: hidden; background: var(--fb-surface); }
+.pp-console { display: flex; gap: 0; height: calc(100vh - 200px); min-height: 520px; border: 1px solid var(--fb-line); border-radius: 12px; overflow: hidden; background: var(--fb-surface); }
 .pp-console-side { width: 270px; flex: none; display: flex; flex-direction: column; gap: 10px; padding: 12px; border-right: 1px solid var(--fb-line); }
 .pp-console-side-title { font-weight: 600; }
 .pp-console-tree { flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 2px; }
@@ -397,3 +397,43 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-stag-brand { background: var(--fb-accent-soft); color: var(--fb-accent-text); }
 .pp-check-ok { font-size: 12px; color: var(--fb-text-muted); white-space: nowrap; }
 .pp-check-ok .anticon { color: var(--fb-success); margin-right: 4px; }
+
+/* ===== 改版第 2 步：云机页 ===== */
+.pp-phones { padding-bottom: 88px; } /* 给底部批量条留位置 */
+.pp-filterbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pp-filterbar-gap { flex: 1; }
+.pp-chips { display: flex; gap: 4px; flex-wrap: wrap; margin-left: 8px; }
+.pp-fchip { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border: 1px solid var(--fb-line); border-radius: 999px; background: var(--fb-surface); color: var(--fb-text-secondary); font-size: 13px; cursor: pointer; }
+.pp-fchip b { font-weight: 600; color: var(--fb-text-muted); font-size: 12px; }
+.pp-fchip:hover { border-color: var(--fb-control-border); color: var(--fb-text); }
+.pp-fchip.on { background: var(--fb-accent-soft); border-color: var(--fb-accent-soft-border); color: var(--fb-accent-text); font-weight: 600; }
+.pp-fchip.on b { color: var(--fb-accent-text); }
+.pp-display-pop { display: flex; flex-direction: column; gap: 8px; min-width: 220px; }
+.pp-display-row { display: grid; grid-template-columns: 64px 1fr; align-items: center; gap: 8px; font-size: 13px; color: var(--fb-text-secondary); }
+
+.pp-pcard { position: relative; display: flex; flex-direction: column; gap: 8px; padding: 12px; background: var(--fb-surface); border: 1px solid var(--fb-line); border-radius: 12px; transition: border-color .15s, box-shadow .15s; }
+.pp-pcard:hover { border-color: var(--fb-control-border); box-shadow: 0 2px 12px var(--fb-shadow); }
+.pp-pcard.pp-card-selected { outline: none; border-color: var(--fb-accent); box-shadow: 0 0 0 1px var(--fb-accent); }
+.pp-pcard-check { position: absolute; top: 18px; left: 18px; z-index: 2; opacity: 0; transition: opacity .15s; }
+.pp-pcard:hover .pp-pcard-check, .pp-pcard.pp-card-selected .pp-pcard-check, .pp-phones-selecting .pp-pcard-check { opacity: 1; }
+.pp-pcard-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.pp-pcard-title .pp-card-name { font-size: 13px; }
+.pp-pcard-meta { font-size: 12px; color: var(--fb-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-pcard-gdot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
+.pp-pcard-state { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 22px; }
+.pp-pcard-state .pp-small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-pcard-actions { display: flex; gap: 6px; }
+.pp-pcard-actions > .ant-btn, .pp-pcard-actions > span:not(:last-child) { flex: 1; }
+.pp-pcard-actions > span > .ant-btn { width: 100%; }
+.pp-pcard-more { flex: none !important; width: 32px; padding: 0; letter-spacing: -1px; }
+.pp-newtile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 240px; border: 1px dashed var(--fb-control-border); border-radius: 12px; background: transparent; color: var(--fb-text-muted); font-size: 13px; cursor: pointer; }
+.pp-newtile:hover { border-color: var(--fb-accent); color: var(--fb-accent); background: var(--fb-accent-soft); }
+.pp-newtile-plus { font-size: 24px; }
+
+.pp-nowrap-table .ant-table-cell { white-space: nowrap; }
+.pp-nowrap-table .ant-table-cell .pp-ellip { max-width: 240px; }
+
+.pp-selbar { position: fixed; left: 70px; right: 0; margin: 0 auto; width: max-content; bottom: 24px; z-index: 60; display: flex; align-items: center; gap: 8px; padding: 8px 12px 8px 16px; max-width: calc(100vw - 118px); background: var(--fb-surface); border: 1px solid var(--fb-line); border-radius: 12px; box-shadow: 0 8px 32px rgba(0, 0, 0, .16); flex-wrap: wrap; }
+.pp-selbar-count { font-size: 13px; white-space: nowrap; }
+.pp-selbar-count b { color: var(--fb-accent); }
+.pp-selbar-gap { width: 8px; }
