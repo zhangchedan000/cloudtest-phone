@@ -71,7 +71,7 @@ function MainApp() {
         <div className="pp-rail-brand"><MobileOutlined /></div>
         <nav className="pp-rail-nav">
           {PAGES.map((p) => (
-            <button key={p.key} className={`pp-rail-item ${p.key === current.key ? 'on' : ''}`} onClick={() => go(p.key)}>
+            <button key={p.key} className={`pp-rail-item ${page !== 'settings' && p.key === current.key ? 'on' : ''}`} onClick={() => go(p.key)}>
               <span className="pp-rail-ico">{p.icon}</span>
               <span className="pp-rail-label">{p.label}</span>
             </button>
