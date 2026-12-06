@@ -221,7 +221,7 @@ func Build(st store.State, opt Options) Result {
 	var groups []map[string]any
 	if len(dnsNames) > 0 {
 		groups = append(groups, map[string]any{"name": DNSGroup, "type": "fallback", "proxies": append(dnsNames, "DIRECT"),
-			"url": "https://www.gstatic.com/generate_204", "interval": 300, "lazy": true})
+			"url": "https://www.gstatic.com/generate_204", "interval": 300, "lazy": false})
 	}
 	if opt.CheckPort > 0 {
 		groups = append(groups, map[string]any{"name": CheckGroup, "type": "select", "proxies": append([]string{"REJECT"}, checkable...)})

@@ -4,6 +4,7 @@ import { catalog } from '@/data/catalog'
 import { checkPhone } from '@/data/consistency'
 import { randomValue } from '@/data/random'
 import { useWorkspace } from '@/data/store'
+import { proxyOptions } from './ProxySwitcher'
 import type { FieldSetting, Phone } from '@/data/types'
 
 interface Values { name: string; count: number; hostId: string; modelId: string; androidVersion: number; proxyId: string; groupId: string; gapps: boolean; region?: string }
@@ -97,7 +98,7 @@ export function NewPhoneModal({ open, onClose, presetHostId, presetName }: { ope
                 optionRender={(opt) => { const cons = sameAsBoard(String(ws.models.find((m) => m.id === opt.value)?.gpuFamily)); return <span>{opt.label}{cons ? <Tag color="green" style={{ marginInlineStart: 6 }}>一致</Tag> : <Tag style={{ marginInlineStart: 6 }}>伪装</Tag>}</span> }}
               /></Form.Item>
               <Form.Item label="安卓版本（镜像）" name="androidVersion" extra={verOffModel ? `这款机型出厂是 Android ${model?.androidVersions?.join('/')}，选更高版本相当于「升级后」，部分数据用兜底，原生版最稳。` : undefined}><Select options={availVers.map((v) => ({ value: v, label: `Android ${v}${model?.androidVersions?.includes(v) ? '（机型原生）' : ''}` }))} /></Form.Item>
-              <Form.Item label="代理" name="proxyId" rules={[{ required: true, message: '必须分配代理：没有代理禁止开机' }]}><Select options={ws.proxies.filter(same).map((p) => ({ value: p.id, label: p.name }))} /></Form.Item>
+              <Form.Item label="代理" name="proxyId" rules={[{ required: true, message: '必须分配代理：没有代理禁止开机' }]}><Select showSearch optionFilterProp="label" options={proxyOptions(ws.proxies.filter(same))} /></Form.Item>
               <Form.Item label="分组" name="groupId"><Select allowClear options={ws.groups.filter(same).map((g) => ({ value: g.id, label: g.name }))} /></Form.Item>
               <Form.Item label="国家/地区（GPS 定位）" name="region" tooltip="选了就把这台的虚拟定位设到该地区；语言、时区本来就跟着代理走"><Select allowClear showSearch optionFilterProp="label" placeholder="跟随代理（不单独设）" options={REGIONS.map((r) => ({ value: r.v, label: r.label }))} /></Form.Item>
             </div>

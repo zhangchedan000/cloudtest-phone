@@ -10,13 +10,28 @@ import type { Phone, Proxy } from '@/data/types'
  * - ProxyListEditor：「编辑 → 信息」里管理这台挂哪些代理。
  */
 
-function proxyLabel(px: Proxy | undefined, id: string): string {
+export function proxyLabel(px: Proxy | undefined, id: string): string {
   if (!px) return id
   const c = px.check
   if (!c) return `${px.name} · 未检测`
   if (!c.ok) return `${px.name} · 不通`
   const place = [c.city, c.country].filter(Boolean).join('，')
   return place ? `${px.name} · ${place}` : px.name
+}
+
+/**
+ * 给手机选代理的下拉选项（2026-12-06，踩坑 #217）：订阅那条本身不是节点，不列；
+ * 能用的排前面（按延迟），没检测的其次，不通的放最后并标出来，免得选到坏节点、手机一开机就没网。
+ */
+export function proxyOptions(list: Proxy[], current?: string): { value: string; label: string }[] {
+  const rank = (p: Proxy) => (p.check?.ok ? 0 : !p.check ? 1 : 2)
+  return list
+    .filter((p) => p.protocol !== 'subscription')
+    .sort((a, b) => rank(a) - rank(b) || (a.check?.latencyMs ?? 0) - (b.check?.latencyMs ?? 0) || a.name.localeCompare(b.name))
+    .map((p) => {
+      const ms = p.check?.ok && p.check.latencyMs ? ` · ${p.check.latencyMs}ms` : ''
+      return { value: p.id, label: `${proxyLabel(p, p.id)}${ms}${p.id === current ? '（在用）' : ''}` }
+    })
 }
 
 /** 和这台手机在同一台服务器上的代理（每台服务器有自己的代理库）。 */
@@ -88,7 +103,7 @@ export function ProxyListEditor({ phone }: { phone: Phone }) {
       loading={busy}
       disabled={ws.mode !== 'live' || busy}
       onChange={(v) => void save(v)}
-      options={serverProxies(ws.proxies, phone).map((p) => ({ value: p.id, label: `${proxyLabel(p, p.id)}${p.id === phone.proxyId ? '（在用）' : ''}` }))}
+      options={proxyOptions(serverProxies(ws.proxies, phone), phone.proxyId)}
       placeholder="选这台可以用的代理（可以多选）"
     />
   )

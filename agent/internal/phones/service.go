@@ -160,12 +160,15 @@ type Service struct {
 	screens  screenCache // 横竖屏（rotate.go）
 	usage    tracker[docker.Usage]
 	dataJobs tracker[DataJob]
-	backupMu sync.Mutex // 「开始恢复」和「删除备份」互斥：不会删掉正在被恢复读着的备份（backup.go）
-	plocks   phoneLocks            // 每台手机的开机/关机/删除/重置互斥（phonelock.go）
-	netStat  tracker[NetStatus]    // 上网健康检查（netcheck.go）
-	batt     tracker[batteryState] // 电池漂移状态（battery.go）
-	settings settingsTracker
-	drags    dragManager // 实时拖拽会话（drag.go，每台手机最多一个在进行）
+	backupMu sync.Mutex         // 「开始恢复」和「删除备份」互斥：不会删掉正在被恢复读着的备份（backup.go）
+	plocks   phoneLocks         // 每台手机的开机/关机/删除/重置互斥（phonelock.go）
+	netStat  tracker[NetStatus] // 上网健康检查（netcheck.go）
+	// netRecheckAt 上网检查失败时重测代理的限频记录（netcheck.go）
+	netRecheckMu sync.Mutex
+	netRecheckAt map[string]time.Time
+	batt         tracker[batteryState] // 电池漂移状态（battery.go）
+	settings     settingsTracker
+	drags        dragManager // 实时拖拽会话（drag.go，每台手机最多一个在进行）
 	// netGuard 网络模块开着时检查这台设备有没有出口；返回错误就禁止开机（绝不走宿主机网络）。
 	netGuard func(id string) error
 	// netPeek 只读网络模块的现状（不触发同步），列表页每 5 秒刷新用；没接就退回 netGuard。
