@@ -6,8 +6,8 @@
      广播只收持有 INJECT_EVENTS 权限的发送方（系统签名权限，shell / root 才有，普通 App 发不进来）。 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.prism.pcime"
-    android:versionCode="1"
-    android:versionName="1.0.0">
+    android:versionCode="2"
+    android:versionName="1.0.1">
 
     <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34" />
 

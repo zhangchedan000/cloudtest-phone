@@ -19,6 +19,8 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.ExtractedText;
+import android.view.inputmethod.ExtractedTextRequest;
 import android.view.inputmethod.InputConnection;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -93,16 +95,18 @@ public class PcIme extends InputMethodService {
 
     private boolean key(InputConnection ic, String k) {
         switch (k) {
-            case "delete": sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL); return true;
-            case "forward_delete": sendDownUpKeyEvents(KeyEvent.KEYCODE_FORWARD_DEL); return true;
+            // 删除、左右移光标、行首行尾直接改输入框（同步完成），不发按键事件：按键事件是异步排队的，
+            // 和紧接着打的字会乱序（实测「左移再打 X」变成 X 打在了最后）。
+            case "delete": deleteChars(ic, -1); return true;
+            case "forward_delete": deleteChars(ic, 1); return true;
             case "enter": enter(ic); return true;
             case "tab": sendDownUpKeyEvents(KeyEvent.KEYCODE_TAB); return true;
             case "up": sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_UP); return true;
             case "down": sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_DOWN); return true;
-            case "left": sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT); return true;
-            case "right": sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_RIGHT); return true;
-            case "move_home": sendDownUpKeyEvents(KeyEvent.KEYCODE_MOVE_HOME); return true;
-            case "move_end": sendDownUpKeyEvents(KeyEvent.KEYCODE_MOVE_END); return true;
+            case "left": moveCursor(ic, -1); return true;
+            case "right": moveCursor(ic, 1); return true;
+            case "move_home": moveCursor(ic, Integer.MIN_VALUE); return true;
+            case "move_end": moveCursor(ic, Integer.MAX_VALUE); return true;
             case "page_up": sendDownUpKeyEvents(KeyEvent.KEYCODE_PAGE_UP); return true;
             case "page_down": sendDownUpKeyEvents(KeyEvent.KEYCODE_PAGE_DOWN); return true;
             case "select_all": { ic.performContextMenuAction(android.R.id.selectAll); return true; }
@@ -113,6 +117,45 @@ public class PcIme extends InputMethodService {
             case "redo": ctrl(ic, KeyEvent.KEYCODE_Y); return true;
             default: return false;
         }
+    }
+
+
+    /** 当前输入框的文字和光标（拿不到时为 null）。 */
+    private ExtractedText extracted(InputConnection ic) {
+        ExtractedText et = ic.getExtractedText(new ExtractedTextRequest(), 0);
+        return et != null && et.text != null ? et : null;
+    }
+
+    /** 删一个字（dir -1 = 退格，1 = 向后删）；有选中的先删选中。按「字」删，不会把表情、生僻字切成两半。 */
+    private void deleteChars(InputConnection ic, int dir) {
+        CharSequence sel = ic.getSelectedText(0);
+        if (sel != null && sel.length() > 0) {
+            ic.commitText("", 1);
+        } else if (dir < 0) {
+            ic.deleteSurroundingTextInCodePoints(1, 0);
+        } else {
+            ic.deleteSurroundingTextInCodePoints(0, 1);
+        }
+    }
+
+    /** 光标左右移一个字；MIN / MAX = 到开头 / 结尾。拿不到文字时退回发方向键。 */
+    private void moveCursor(InputConnection ic, int delta) {
+        ExtractedText et = extracted(ic);
+        if (et == null) {
+            int code = delta == Integer.MIN_VALUE ? KeyEvent.KEYCODE_MOVE_HOME : delta == Integer.MAX_VALUE ? KeyEvent.KEYCODE_MOVE_END
+                    : delta < 0 ? KeyEvent.KEYCODE_DPAD_LEFT : KeyEvent.KEYCODE_DPAD_RIGHT;
+            sendDownUpKeyEvents(code);
+            return;
+        }
+        String text = et.text.toString();
+        int start = Math.min(et.selectionStart, et.selectionEnd), end = Math.max(et.selectionStart, et.selectionEnd);
+        int pos;
+        if (delta == Integer.MIN_VALUE) pos = 0;
+        else if (delta == Integer.MAX_VALUE) pos = text.length();
+        else if (start != end) pos = delta < 0 ? start : end; // 有选中：左键到选中开头、右键到结尾（和电脑一样）
+        else if (delta < 0) pos = start > 0 ? text.offsetByCodePoints(start, -1) : 0;
+        else pos = start < text.length() ? text.offsetByCodePoints(start, 1) : text.length();
+        ic.setSelection(et.startOffset + pos, et.startOffset + pos);
     }
 
     /** 回车：单行框有「发送 / 搜索 / 下一项」这类动作就执行它，多行框或没有动作就换行（和常见手机键盘一样）。 */
@@ -233,7 +276,7 @@ public class PcIme extends InputMethodService {
         if (ic == null) return;
         switch (label) {
             case "⇧": shift = !shift; buildKeys(); return;
-            case "⌫": sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL); return;
+            case "⌫": deleteChars(ic, -1); return;
             case "⏎": enter(ic); return;
             case "?123": symbols = true; shift = false; buildKeys(); return;
             case "ABC": symbols = false; buildKeys(); return;
