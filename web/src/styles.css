@@ -457,11 +457,12 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-pcard:hover .pp-pcard-check, .pp-pcard.pp-card-selected .pp-pcard-check, .pp-phones-selecting .pp-pcard-check { display: inline-flex; }
 .pp-pcard:hover .pp-pcard-check + .pp-card-num, .pp-pcard.pp-card-selected .pp-pcard-check + .pp-card-num, .pp-phones-selecting .pp-pcard-check + .pp-card-num { display: none; }
 .pp-pcard .pp-card-screen .pp-phone { gap: 0; }
-/* 小卡片的画面框 = 这台手机自己的屏幕比例，画面贴满、四周不留空、不裁不拉伸
-   （2026-12-07 用户：手机原本多大就多大，缩小显示，四周不要留空）；卡片默认更窄，所以不会显得长 */
-.pp-pcard .pp-card-screen { aspect-ratio: var(--screen-ar, 9 / 20); background: #0f1218; overflow: hidden; }
-.pp-pcard .pp-card-screen .pp-phone { width: 100%; height: 100%; }
+/* 小卡片的画面区 = 固定比例的窗口（3:4.6），手机画面直接铺满整个窗口，四周不留空
+   （2026-12-07 用户：预留给手机屏幕的位置要填满；比例无所谓）。点开投屏仍是原比例完整画面 */
+.pp-pcard .pp-card-screen { position: relative; aspect-ratio: 3 / 4.6; min-height: 0; background: #0f1218; overflow: hidden; }
+.pp-pcard .pp-card-screen .pp-phone { position: absolute; inset: 0; width: 100%; height: 100%; }
 .pp-pcard .pp-card-screen .pp-phone-thumb .pp-phone-screen { width: 100%; height: 100%; max-width: none; aspect-ratio: auto; border: 0; border-radius: 0; background: #0f1218; }
+.pp-pcard .pp-card-screen .pp-live-img, .pp-pcard .pp-card-screen .pp-live canvas, .pp-pcard .pp-card-screen .pp-live video { width: 100%; height: 100%; object-fit: fill; }
 .pp-pcard .pp-card-screen .pp-phone-start-btn { width: 44px; height: 44px; }
 .pp-pcard .pp-card-screen .pp-phone-start-btn .anticon { font-size: calc(20px * var(--pp-fs, 1)); }
 .pp-pcard-foot { display: flex; flex-direction: column; gap: 6px; padding: 7px 8px 8px; border-top: 1px solid var(--fb-line); }
