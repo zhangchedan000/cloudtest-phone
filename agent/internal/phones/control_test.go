@@ -2,6 +2,7 @@ package phones
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"github.com/zhangchedan000/prism-phone/agent/internal/docker"
 	"math/rand"
@@ -201,5 +202,35 @@ func TestHumanTypeScript(t *testing.T) {
 	}
 	if strings.Count(got, "sleep") != 5 {
 		t.Fatalf("6 个字之间应有 5 次停顿：%s", got)
+	}
+}
+
+func TestIMEBroadcastCmd(t *testing.T) {
+	// 中文走 base64（避开 am broadcast 的 utf-8 问题），命令里带 b64 extra 和动作名。
+	got := imeBroadcastCmd("你好a")
+	for _, want := range []string{
+		"am broadcast -a com.android.inputmethod.service.TEXT",
+		"--es b64 ",
+		base64.StdEncoding.EncodeToString([]byte("你好a")),
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("缺 %q：%s", want, got)
+		}
+	}
+}
+
+func TestIMETypeScript(t *testing.T) {
+	// 一个字一个字广播，字之间有停顿（像真人按软键盘）。
+	got := imeTypeScript("你好ab", rand.New(rand.NewSource(1)))
+	for _, s := range []string{"你", "好", "a", "b"} {
+		if !strings.Contains(got, base64.StdEncoding.EncodeToString([]byte(s))) {
+			t.Fatalf("缺字 %q 的广播：%s", s, got)
+		}
+	}
+	if n := strings.Count(got, "am broadcast"); n != 4 {
+		t.Fatalf("4 个字应广播 4 次，实际 %d：%s", n, got)
+	}
+	if n := strings.Count(got, "sleep"); n != 3 {
+		t.Fatalf("4 个字之间应有 3 次停顿，实际 %d：%s", n, got)
 	}
 }

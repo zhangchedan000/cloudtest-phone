@@ -2,6 +2,7 @@ package phones
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"math/rand"
@@ -256,6 +257,24 @@ func isPlainASCII(text string) bool {
 // Input 在设备上执行一次操作。
 // 中文等 input text 打不了的文字：放进手机剪贴板再按「粘贴」（见 clipboard.go）。
 func (s *Service) Input(ctx context.Context, id string, req InputRequest) error {
+	// 文字优先走手机输入法（commitText，和真人按软键盘一条路，比 input text 注入更真实）——
+	// 仅当这台手机已把我们的极简输入法设成默认时才走；没设默认的手机退回下面的老路（input text / 剪贴板粘贴）。
+	if req.Kind == "text" && req.Text != "" && s.imeReady(ctx, id) {
+		if len(req.Text) > 5000 {
+			return fmt.Errorf("%w：文字太长（发送文字最多 5000 字节，长文请用「放进手机剪贴板」）", ErrInvalid)
+		}
+		if err := s.requireRunning(ctx, id, true); err != nil {
+			return err
+		}
+		cmd := imeBroadcastCmd(req.Text)
+		if req.Human && len([]rune(req.Text)) <= 500 { // 电脑键盘打字：一个字一个字按人的节奏发
+			cmd = imeTypeScript(req.Text, rand.New(rand.NewSource(time.Now().UnixNano())))
+		}
+		if out, err := s.run.Run(ctx, "docker", "exec", containerName(id), "sh", "-c", cmd); err != nil {
+			return fmt.Errorf("打字失败：%v %s", err, out)
+		}
+		return nil
+	}
 	if req.Kind == "text" && req.Text != "" && !isPlainASCII(req.Text) {
 		if len(req.Text) > 5000 {
 			return fmt.Errorf("%w：文字太长（发送文字最多 5000 字节，长文请用「放进手机剪贴板」）", ErrInvalid)
@@ -343,6 +362,84 @@ func humanTypeScript(text string, r *rand.Rand) string {
 		} else {
 			b.WriteString("input text " + shellQuote(string(ch)) + "; ")
 		}
+	}
+	return strings.TrimSuffix(b.String(), "; ")
+}
+
+// 极简输入法（host/ime，见 build-ime.sh）：把文字交给它用 commitText 提交进当前输入框，
+// 和真人按手机软键盘走同一条路（editor-facing 的 InputConnection），比 adb `input text` 注入更真实。
+const (
+	imePkg        = "com.android.inputmethod.service"
+	imeActionText = imePkg + ".TEXT"
+	imeID         = imePkg + "/.PpIme" // 输入法组件名（ime enable/set 要用这个）
+)
+
+// imeReadyEntry 「这台手机默认输入法是不是我们的」缓存项（带过期时间，省得每次打字都进手机问一遍）。
+type imeReadyEntry struct {
+	ok  bool
+	exp time.Time
+}
+
+// imeReady 这台手机当前默认输入法是不是我们的极简输入法——是才能用 commitText 提交文字，
+// 不是就退回老路（input text / 剪贴板粘贴）。结果缓存：是缓存 60 秒，不是缓存 15 秒（设完默认能较快生效）。
+func (s *Service) imeReady(ctx context.Context, id string) bool {
+	if v, ok := s.imeDefault.Load(id); ok {
+		if e := v.(imeReadyEntry); time.Now().Before(e.exp) {
+			return e.ok
+		}
+	}
+	out, err := s.run.Run(ctx, "docker", "exec", containerName(id), "settings", "get", "secure", "default_input_method")
+	ok := err == nil && strings.HasPrefix(strings.TrimSpace(out), imePkg+"/")
+	ttl := 15 * time.Second
+	if ok {
+		ttl = 60 * time.Second
+	}
+	s.imeDefault.Store(id, imeReadyEntry{ok: ok, exp: time.Now().Add(ttl)})
+	return ok
+}
+
+// ensureDefaultIME 开机后（预装把 pp-ime.apk 装上之后）把我们的极简输入法设成默认输入法，
+// 之后电脑键盘打的字就走输入法 commitText（见 Input）。幂等、尽力而为：
+//   - 没装上（预装还没跑完或装失败）就跳过，下次开机装上了再设；
+//   - 已经是默认就只刷新缓存不动系统；
+//   - ime set 会一并写 secure/default_input_method，设成功就把 imeReady 缓存标成「就绪」，省得刚开机那下打字还走老路。
+func (s *Service) ensureDefaultIME(ctx context.Context, id string) {
+	name := containerName(id)
+	// 装上了没？pm list packages 按子串匹配，我们这个包名独一份，不会误匹配系统自带的 latin 输入法。
+	if pkgs, err := s.run.Run(ctx, "docker", "exec", name, "pm", "list", "packages", imePkg); err != nil || !strings.Contains(pkgs, "package:"+imePkg) {
+		return
+	}
+	if cur, _ := s.run.Run(ctx, "docker", "exec", name, "settings", "get", "secure", "default_input_method"); strings.TrimSpace(cur) == imeID {
+		s.imeDefault.Store(id, imeReadyEntry{ok: true, exp: time.Now().Add(60 * time.Second)})
+		return
+	}
+	_, _ = s.run.Run(ctx, "docker", "exec", name, "ime", "enable", imeID)
+	if _, err := s.run.Run(ctx, "docker", "exec", name, "ime", "set", imeID); err == nil {
+		s.imeDefault.Store(id, imeReadyEntry{ok: true, exp: time.Now().Add(60 * time.Second)})
+	}
+}
+
+// imeBroadcastCmd 一条广播：把整段文字（UTF-8 转 base64，避开 am 的空格/utf-8 坑）交给输入法一次提交。
+// 中文整串一次提交，正好像选词把一个词一次上屏；英文长串（粘贴式）也一次提交。
+func imeBroadcastCmd(text string) string {
+	b64 := base64.StdEncoding.EncodeToString([]byte(text))
+	return "am broadcast -a " + imeActionText + " --es b64 " + shellQuote(b64)
+}
+
+// imeTypeScript 一个字一个字广播给输入法 commitText，节奏和 humanTypeScript 一样（70~220 毫秒，
+// 空格/标点后再多停一下），像人打字（踩坑 #62：整串一次上屏，统计打字节奏的 App 一看就不是人）。
+func imeTypeScript(text string, r *rand.Rand) string {
+	var b strings.Builder
+	runes := []rune(text)
+	for i, ch := range runes {
+		if i > 0 {
+			ms := 70 + r.Intn(150)
+			if strings.ContainsRune(" ,.;:!?", runes[i-1]) {
+				ms += 60 + r.Intn(160)
+			}
+			fmt.Fprintf(&b, "sleep 0.%03d; ", ms)
+		}
+		b.WriteString(imeBroadcastCmd(string(ch)) + "; ")
 	}
 	return strings.TrimSuffix(b.String(), "; ")
 }

@@ -362,6 +362,9 @@ func (s *Service) applySettings(ctx context.Context, id string) {
 		applied = append(applied, "预装 "+f)
 	}
 	problems = append(problems, probs...)
+	// 极简输入法（随管家预装的 pp-ime.apk）装上后设成默认输入法：电脑键盘打的字走输入法 commitText，
+	// 比 adb input text 注入更真实（control.go 的 Input 文字优先走这条）。幂等、尽力而为，放在预装之后。
+	s.ensureDefaultIME(ctx, id)
 	status := SettingsStatus{State: "applied", Applied: applied}
 	if len(problems) > 0 {
 		status.State, status.Error = "failed", strings.Join(problems, "；")

@@ -17,9 +17,20 @@ import (
 //go:embed pp-msa.apk
 var ppMsaAPK []byte
 
+// pp-ime.apk —— 极简输入法（com.android.inputmethod.service/.PpIme，源码 host/ime/）。
+// 开机预装进每台手机后，由 applySettings → ensureDefaultIME 设成默认输入法；之后电脑键盘打的字
+// 由管家发广播给它，它用输入法框架的 commitText 提交，和真人按软键盘走同一条路，比 adb input text
+// 注入更真实（control.go 的 Input 文字优先走这条）。不塞系统镜像、走预装的原因同 pp-msa（踩坑 #183）。
+//
+//go:embed pp-ime.apk
+var ppImeAPK []byte
+
 // builtinPreinstalls 内置 APK 的文件名 → 内容。写进 preinstall 目录，让 preinstall() 统一处理。
 func builtinPreinstalls() map[string][]byte {
-	return map[string][]byte{"pp-msa.apk": ppMsaAPK}
+	return map[string][]byte{
+		"pp-msa.apk": ppMsaAPK,
+		"pp-ime.apk": ppImeAPK,
+	}
 }
 
 // WriteBuiltinPreinstalls 把内置 APK 写进 preinstall 目录（内容变了才覆盖，省得每次启动都动盘、也不乱改用户放的东西）。
