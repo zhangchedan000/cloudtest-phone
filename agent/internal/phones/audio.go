@@ -36,7 +36,8 @@ command -v nsenter >/dev/null 2>&1 && NS="nsenter --mount=/proc/1/ns/mnt --"
 exec $NS app_process / Audio "$@"
 `
 
-// audioPaths 容器里的小程序和启动脚本路径；文件名带内容的哈希，升级后自动换新的。都以 pp-audio- 开头（停的时候按这个找）。
+// audioPaths 容器里的小程序和启动脚本路径；文件名带内容的哈希，升级后自动换新的。
+// 停的时候按命令行最后那个标记（playTag / micTag）找：exec 之后进程命令行里只剩 app_process 的参数，没有脚本 / dex 路径。
 func audioPaths() (dex, sh string) {
 	sum := sha256.Sum256(append(append([]byte{}, audioDex...), audioWrapper...))
 	tag := hex.EncodeToString(sum[:4])
@@ -76,6 +77,12 @@ func (s *Service) ensureAudioTool(ctx context.Context, name string) (dex, sh str
 	_, _ = s.run.Run(ctx, "docker", "exec", name, "chmod", "644", dex, sh)
 	return dex, sh, nil
 }
+
+// 进程标记：放在小程序参数最后（小程序不看它），pkill -f 按它停对应那一路，不会误停另一路。
+const (
+	playTag = "pp-audio-play"
+	micTag  = "pp-audio-mic"
+)
 
 // audioTracker 每台手机同时只录一路声音：新开的一路顶掉旧的（两个窗口看同一台时，后开的出声）。
 type audioTracker struct {
@@ -118,7 +125,7 @@ func (s *Service) AudioStream(ctx context.Context, id string, w io.Writer, start
 	defer cancel()
 	gen := s.audio.replace(id, cancel)
 	name := containerName(id)
-	stop := func() { _, _ = s.run.Run(context.Background(), "docker", "exec", name, "pkill", "-f", "pp-audio-") }
+	stop := func() { _, _ = s.run.Run(context.Background(), "docker", "exec", name, "pkill", "-f", playTag) }
 	defer func() {
 		if s.audio.finish(id, gen) {
 			stop()
@@ -129,7 +136,7 @@ func (s *Service) AudioStream(ctx context.Context, id string, w io.Writer, start
 		return err
 	}
 	stop() // 顶掉手机里还在录的旧一路（被取消的 docker exec / 小助手连接不一定连带杀掉手机里的进程）
-	cmd := s.phoneCommand(ctx, id, "sh", sh, dex, "opus", "64000")
+	cmd := s.phoneCommand(ctx, id, "sh", sh, dex, "opus", "64000", playTag)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return fmt.Errorf("启动声音失败：%w", err)

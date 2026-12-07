@@ -1,6 +1,7 @@
 package api
 
 import (
+	"io"
 	"net/http"
 	"strconv"
 
@@ -49,4 +50,24 @@ func (s *Server) audio(w http.ResponseWriter, r *http.Request) {
 	if err != nil && w.Header().Get("Content-Type") != ct {
 		fail(w, err)
 	}
+}
+
+// micPush 管理页送来一段麦克风声音（PCM s16le、48 kHz、单声道，约 0.1 秒），写进手机（见 phones/mic.go）。
+func (s *Server) micPush(w http.ResponseWriter, r *http.Request) {
+	pcm, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if err := s.svc.MicPush(r.Context(), r.PathValue("id"), pcm); err != nil {
+		fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// micStop 管理页关了麦克风。
+func (s *Server) micStop(w http.ResponseWriter, r *http.Request) {
+	s.svc.MicStop(r.PathValue("id"))
+	w.WriteHeader(http.StatusNoContent)
 }

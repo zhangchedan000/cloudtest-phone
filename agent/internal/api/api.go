@@ -140,6 +140,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/phones/{id}/screen", s.screen)
 	mux.HandleFunc("GET /api/phones/{id}/stream", s.stream)
 	mux.HandleFunc("GET /api/phones/{id}/audio", s.audio)
+	mux.HandleFunc("POST /api/phones/{id}/mic", s.micPush)
+	mux.HandleFunc("DELETE /api/phones/{id}/mic", s.micStop)
 	mux.HandleFunc("POST /api/phones/{id}/input", s.input)
 	mux.HandleFunc("POST /api/phones/{id}/proxy", s.switchProxy)
 	mux.HandleFunc("POST /api/phones/{id}/import-params", s.importParams)

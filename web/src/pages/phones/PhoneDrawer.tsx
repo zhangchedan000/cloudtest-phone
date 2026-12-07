@@ -1,5 +1,5 @@
 import {
-  AppstoreAddOutlined, AppstoreOutlined, ArrowLeftOutlined, BorderOutlined, CameraOutlined, CodeOutlined, CopyOutlined, DeleteOutlined, EditOutlined, EnvironmentOutlined, HomeOutlined, InteractionOutlined, MessageOutlined, MoreOutlined,
+  AppstoreAddOutlined, AppstoreOutlined, ArrowLeftOutlined, BorderOutlined, CameraOutlined, CodeOutlined, CopyOutlined, DeleteOutlined, EditOutlined, EnvironmentOutlined, HomeOutlined, AudioMutedOutlined, AudioOutlined, InteractionOutlined, MessageOutlined, MoreOutlined,
   MutedOutlined, PoweroffOutlined, RedoOutlined, ReloadOutlined, RotateRightOutlined, SoundFilled, SoundOutlined, UploadOutlined, VideoCameraOutlined
 } from '@ant-design/icons'
 import { App, Avatar, Button, Descriptions, Drawer, Dropdown, Empty, Input, InputNumber, List, Modal, Select, Space, Spin, Switch, Tabs, Tag, Tooltip } from 'antd'
@@ -11,6 +11,7 @@ import { ProxyCell, StatusDot } from '@/components/bits'
 import { blocksStart } from '@/data/consistency'
 import { useWorkspace } from '@/data/store'
 import { canPlayPhoneAudio, setAudioOn, useAudioOn, usePhoneAudio } from '@/data/phoneAudio'
+import { canUseMic, startMic, stopMic, useMicAutoStop, useMicState } from '@/data/phoneMic'
 import type { Phone } from '@/data/types'
 import { AdbDialog } from './AdbDialog'
 import { BackupDialog } from './BackupDialog'
@@ -58,6 +59,11 @@ export function PhoneDrawer({ phone, mode = 'view', onClose, onEdit, bare = fals
   const audioOn = useAudioOn()
   const audioTarget = phone && mode === 'view' && ws.mode === 'live' && ws.phones.find((p) => p.id === phone.id)?.status === 'running' ? phone.id : undefined
   usePhoneAudio(audioTarget)
+  // 电脑麦克风说话进手机（data/phoneMic.ts）：点了才开，关窗口 / 关机就停
+  const mic = useMicState()
+  const micOn = !!phone && mic.id === phone.id && !mic.error
+  useMicAutoStop(mode === 'view' ? audioTarget : undefined)
+  useEffect(() => { if (mic.error && (!mic.id || mic.id === phone?.id)) message.error(mic.error) }, [mic.error])
   if (!phone) return null
   const live = ws.phones.find((p) => p.id === phone.id) ?? phone
   const issues = ws.issuesOf(live)
@@ -127,6 +133,9 @@ export function PhoneDrawer({ phone, mode = 'view', onClose, onEdit, bare = fals
     { icon: audioOn ? <SoundFilled style={{ color: 'var(--fb-accent)' }} /> : <MutedOutlined />, label: audioOn ? '声音：开' : '声音：关',
       tip: !canPlayPhoneAudio ? '这个浏览器放不了手机的声音（请用客户端或新版 Chrome / Edge）' : audioOn ? '电脑在放这台手机的声音，点一下静音' : '已静音，点一下在电脑上放这台手机的声音',
       onClick: () => setAudioOn(!audioOn) },
+    { icon: micOn ? <AudioOutlined style={{ color: 'var(--fb-danger)' }} /> : <AudioMutedOutlined />, label: micOn ? '麦克风：开' : '麦克风：关',
+      tip: !canUseMic ? '这里用不了麦克风（请用客户端，或 https 地址的 Chrome / Edge）' : micOn ? (mic.starting ? '正在打开电脑麦克风…' : '你对着电脑说话，手机里的录音 / 语音 / 通话就能听到；点一下关') : '点一下：用电脑麦克风给这台手机说话（手机里录音、语音输入、通话都能用）',
+      onClick: guard(() => (micOn ? stopMic() : void startMic(live.id))) },
     { icon: <SoundOutlined />, label: '音量 +', tip: '音量 +', onClick: key('volume_up') },
     { icon: <SoundOutlined style={{ opacity: 0.55, transform: 'scale(0.8)' }} />, label: '音量 -', tip: '音量 -', onClick: key('volume_down') },
     { icon: <RotateRightOutlined />, label: '旋转', tip: '横竖屏切换（桌面是锁竖屏的，打开支持横屏的 App 再转）', onClick: rotate },

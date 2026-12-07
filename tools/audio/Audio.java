@@ -14,6 +14,15 @@
 //   头：4 字节 "PPA1"，1 字节编码（1 = Opus，2 = PCM s16le），4 字节采样率，1 字节声道数
 //   每包：4 字节长度，8 字节时间戳（微秒），数据
 // Opus 每包是一帧（20 ms 左右）；PCM 每包是一段原始采样。Opus 编不了（极少见）就自动退回 PCM。
+//
+// 麦克风模式（2026-12-07 用户要求「电脑麦克风说话进手机」）：
+//   CLASSPATH=... app_process / Audio mic
+// 从标准输入读电脑送来的声音（PCM s16le，48 kHz，单声道，原始字节流），塞进手机里「正在录音的 App」：
+//   用安卓自带的「录音注入」（AudioPolicy 动态策略，MIX_TYPE_RECORDERS + ROUTE_FLAG_LOOP_BACK，安卓测试框架和车机用的那套）：
+//   按「录音用途」（麦克风、语音识别、通话、摄像）匹配手机里的录音，改成从我们写入的声音读。
+//   要 MODIFY_AUDIO_ROUTING 权限，shell 有。不用改镜像、不用重启手机；本进程一退出，系统自动撤掉策略，录音恢复原样。
+//   这些接口是系统 API（不在公开 android.jar 里），全部用反射调。
+//   CLASSPATH=... app_process / Audio mictest [秒]：诊断用，像普通 App 一样录麦克风几秒，打印每 0.5 秒的音量。
 // 编译：tools/audio/build.sh。
 
 import android.content.AttributionSource;
@@ -21,7 +30,10 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.pm.ApplicationInfo;
 import android.media.AudioFormat;
+import android.media.AudioAttributes;
+import android.media.AudioManager;
 import android.media.AudioRecord;
+import android.media.AudioTrack;
 import android.media.MediaCodec;
 import android.media.MediaFormat;
 import android.os.Looper;
@@ -29,7 +41,10 @@ import android.os.Process;
 
 import java.io.BufferedOutputStream;
 import java.io.DataOutputStream;
+import java.io.DataInputStream;
+import java.io.EOFException;
 import java.io.FileDescriptor;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.lang.reflect.Constructor;
@@ -56,7 +71,9 @@ public final class Audio {
         try {
             becomeShell();
             prepare();
-            run(codec, bitRate);
+            if ("mic".equals(codec)) mic();
+            else if ("mictest".equals(codec)) micTest(args.length > 1 ? Integer.parseInt(args[1]) : 5);
+            else run(codec, bitRate);
         } catch (Throwable t) {
             System.err.println("error " + t);
             t.printStackTrace();
@@ -221,6 +238,92 @@ public final class Audio {
             }
             if (wrote) out.flush();
         }
+    }
+
+    // 会被换成「电脑麦克风」的录音用途（MediaRecorder.AudioSource）：
+    // DEFAULT 0、MIC 1、CAMCORDER 5、VOICE_RECOGNITION 6、VOICE_COMMUNICATION 7、UNPROCESSED 9、VOICE_PERFORMANCE 10
+    static final int[] MIC_PRESETS = {0, 1, 5, 6, 7, 9, 10};
+    static final int RULE_MATCH_ATTRIBUTE_CAPTURE_PRESET = 2; // AudioMixingRule
+    static final int ROUTE_FLAG_LOOP_BACK = 2;                // AudioMix
+
+    static void mic() throws Exception {
+        AudioFormat fmt = new AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(SAMPLE_RATE)
+                .setChannelMask(AudioFormat.CHANNEL_IN_STEREO) // 数值上和 CHANNEL_OUT_STEREO 一样，注入用的 AudioTrack 也能用
+                .build();
+        Class<?> ruleB = Class.forName("android.media.audiopolicy.AudioMixingRule$Builder");
+        Object rb = ruleB.getConstructor().newInstance();
+        Method addMixRule = ruleB.getMethod("addMixRule", int.class, Object.class);
+        Method setPreset = AudioAttributes.Builder.class.getMethod("setCapturePreset", int.class);
+        for (int p : MIC_PRESETS) {
+            AudioAttributes.Builder ab = new AudioAttributes.Builder();
+            setPreset.invoke(ab, p);
+            try {
+                addMixRule.invoke(rb, RULE_MATCH_ATTRIBUTE_CAPTURE_PRESET, ab.build());
+            } catch (Throwable t) {
+                System.err.println("录音用途 " + p + " 加不上：" + t.getCause());
+            }
+        }
+        Object rule = ruleB.getMethod("build").invoke(rb);
+        Class<?> mixC = Class.forName("android.media.audiopolicy.AudioMix");
+        Class<?> mixB = Class.forName("android.media.audiopolicy.AudioMix$Builder");
+        Object mb = mixB.getConstructor(rule.getClass()).newInstance(rule);
+        mixB.getMethod("setFormat", AudioFormat.class).invoke(mb, fmt);
+        mixB.getMethod("setRouteFlags", int.class).invoke(mb, ROUTE_FLAG_LOOP_BACK);
+        Object mix = mixB.getMethod("build").invoke(mb);
+        Class<?> polB = Class.forName("android.media.audiopolicy.AudioPolicy$Builder");
+        Object pb = polB.getConstructor(Context.class).newInstance(FakeContext.get());
+        polB.getMethod("addMix", mixC).invoke(pb, mix);
+        polB.getMethod("setLooper", Looper.class).invoke(pb, Looper.getMainLooper());
+        Object policy = polB.getMethod("build").invoke(pb);
+        AudioManager am = (AudioManager) FakeContext.get().getSystemService(Context.AUDIO_SERVICE);
+        Class<?> polC = Class.forName("android.media.audiopolicy.AudioPolicy");
+        int res = (Integer) AudioManager.class.getMethod("registerAudioPolicy", polC).invoke(am, policy);
+        if (res != 0) throw new IllegalStateException("注册录音注入策略失败：" + res);
+        AudioTrack track = (AudioTrack) polC.getMethod("createAudioTrackSource", mixC).invoke(policy, mix);
+        track.play();
+        System.err.println("麦克风注入就绪");
+
+        DataInputStream in = new DataInputStream(new FileInputStream(FileDescriptor.in));
+        byte[] mono = new byte[CHUNK / 2];
+        byte[] stereo = new byte[CHUNK];
+        try {
+            while (true) {
+                int n = in.read(mono, 0, mono.length);
+                if (n < 0) break; // 管家那头关了：退出，系统自动撤掉策略
+                if ((n & 1) == 1) { in.readFully(mono, n, 1); n++; } // 凑整一个采样
+                for (int i = 0, j = 0; i < n; i += 2, j += 4) {
+                    stereo[j] = mono[i]; stereo[j + 1] = mono[i + 1];
+                    stereo[j + 2] = mono[i]; stereo[j + 3] = mono[i + 1];
+                }
+                track.write(stereo, 0, n * 2);
+            }
+        } catch (EOFException ignored) {
+        } finally {
+            try { AudioManager.class.getMethod("unregisterAudioPolicy", polC).invoke(am, policy); } catch (Throwable ignored) { }
+        }
+    }
+
+    static void micTest(int seconds) {
+        AudioFormat fmt = new AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(SAMPLE_RATE)
+                .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                .build();
+        AudioRecord.Builder b = new AudioRecord.Builder().setAudioSource(1).setAudioFormat(fmt).setBufferSizeInBytes(CHUNK * 8);
+        if (android.os.Build.VERSION.SDK_INT >= 31) b.setContext(FakeContext.get());
+        AudioRecord r = b.build();
+        r.startRecording();
+        short[] buf = new short[SAMPLE_RATE / 2];
+        for (int k = 0; k < seconds * 2; k++) {
+            int n = r.read(buf, 0, buf.length);
+            long sum = 0;
+            for (int i = 0; i < n; i++) sum += (long) buf[i] * buf[i];
+            System.out.println("音量 " + (n > 0 ? (int) Math.sqrt(sum / (double) n) : -1) + "（读到 " + n + "）");
+        }
+        r.stop();
+        r.release();
     }
 
     // 冒充 shell 包的 Context：录音时系统据此判断「是谁在录」（照 scrcpy 的 FakeContext）。

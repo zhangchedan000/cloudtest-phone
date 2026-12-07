@@ -40,3 +40,25 @@ func TestAudioTrackerReplace(t *testing.T) {
 		t.Fatalf("别的手机各算各的：%d", g)
 	}
 }
+
+func TestMicTracker(t *testing.T) {
+	var tr micTracker
+	a := &micSession{done: make(chan struct{})}
+	b := &micSession{done: make(chan struct{})}
+	if old := tr.set("p", a); old != nil {
+		t.Fatal("第一次不该有旧的")
+	}
+	if old := tr.set("p", b); old != a {
+		t.Fatal("第二次应顶掉 a")
+	}
+	if tr.remove("p", a) {
+		t.Fatal("a 已经不是当前那一路，不该删掉 b")
+	}
+	if tr.get("p") != b {
+		t.Fatal("当前应是 b")
+	}
+	close(b.done)
+	if tr.get("p") != nil {
+		t.Fatal("b 已结束，应当查不到")
+	}
+}
