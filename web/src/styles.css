@@ -51,7 +51,7 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-stat-danger b { color: var(--fb-danger); }
 
 .pp-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
-.pp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--slot-w, 168px), 1fr)); gap: 12px; }
+.pp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--slot-w, 168px), 1fr)); gap: 12px; align-items: start; }
 .pp-grid-wide { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
 .pp-slot-slider { display: inline-flex; align-items: center; gap: 8px; }
 
@@ -131,7 +131,7 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-size-slider b { min-width: 2.6em; font-weight: 500; color: var(--fb-text); text-align: left; }
 .pp-size-sliders { display: inline-flex; align-items: center; gap: 12px; flex-wrap: nowrap; margin-left: auto; }
 /* 卡片上的手机画面铺满卡片宽度、固定手机屏比例（9:20），卡片大小怎么调都不留空边（2026-12-07 用户要求） */
-.pp-card-screen .pp-phone-thumb .pp-phone-screen { width: 100%; aspect-ratio: 9 / 20; }
+.pp-card-screen .pp-phone-thumb .pp-phone-screen { width: 100%; aspect-ratio: var(--screen-ar, 9 / 20); }
 .pp-card-meta { display: flex; flex-direction: column; gap: 4px; font-size: calc(13px * var(--pp-fs, 1)); color: var(--fb-text-secondary); }
 .pp-card-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: space-between; }
 /* 放不下就换行（运行中有 待机/休眠/关机/锁定/编辑 5 个按钮，窄卡片一行塞不下）：
@@ -478,7 +478,7 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-pcard-actions > .ant-btn, .pp-pcard-actions > span:not(:last-child) { flex: 1; min-width: 0; }
 .pp-pcard-actions > span > .ant-btn { width: 100%; }
 .pp-pcard-more { flex: none !important; width: 28px; padding: 0 !important; letter-spacing: -1px; }
-.pp-newtile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 240px; border: 1px dashed var(--fb-control-border); border-radius: 10px; background: transparent; color: var(--fb-text-muted); font-size: calc(13px * var(--pp-fs, 1)); cursor: pointer; }
+.pp-newtile { align-self: stretch; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 240px; border: 1px dashed var(--fb-control-border); border-radius: 10px; background: transparent; color: var(--fb-text-muted); font-size: calc(13px * var(--pp-fs, 1)); cursor: pointer; }
 .pp-newtile:hover { border-color: var(--fb-accent); color: var(--fb-accent); background: var(--fb-accent-soft); }
 .pp-newtile-plus { font-size: calc(24px * var(--pp-fs, 1)); }
 

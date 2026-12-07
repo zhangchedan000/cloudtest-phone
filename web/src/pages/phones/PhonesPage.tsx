@@ -7,6 +7,7 @@ import { DataTable, type DataColumn } from '@/components/DataTable'
 import { PhoneScreen } from '@/components/PhoneScreen'
 import { IssueBadge, PageHeader, ProxyCell, StatusPip, StatusTag } from '@/components/bits'
 import { blocksStart, type Issue } from '@/data/consistency'
+import { screenOf } from '@/data/groupControl'
 import { useWorkspace } from '@/data/store'
 import type { Host, Phone } from '@/data/types'
 import { AddServerModal } from '../other/AddServerModal'
@@ -195,6 +196,7 @@ export function PhonesPage() {
     const noNet = p.status === 'running' && p.net && !p.net.ok
     const group = ws.groupOf(p)
     const model = String(ws.modelOf(p)?.values.marketName ?? '未选机型')
+    const scr = screenOf(ws.modelOf(p)?.values) // 画面框按这台手机自己的分辨率比例（2026-12-07 用户要求：手机多大就做多大）
     return (
       <div key={p.id} className={`pp-card pp-pcard ${selected.includes(p.id) ? 'pp-card-selected' : ''}`}>
         <div className="pp-pcard-head">
@@ -206,7 +208,7 @@ export function PhonesPage() {
           
         </div>
         <Tooltip title={p.status === 'running' ? '点击打开' : p.status === 'suspended' ? '点击恢复' : p.status === 'hibernated' ? '点击开机（约45秒）' : p.status === 'stopped' || p.status === 'error' ? '点击开机' : ''}>
-          <div className="pp-card-screen" onClick={() => clickScreen(p)} role="button" tabIndex={0}>
+          <div className="pp-card-screen" style={{ ['--screen-ar' as string]: `${scr.w} / ${scr.h}` }} onClick={() => clickScreen(p)} role="button" tabIndex={0}>
             <PhoneScreen id={p.id} status={p.status} name={p.name} seed={p.name.length + p.id.charCodeAt(5)} startHint startBlocked={blocksStart(issues)} />
           </div>
         </Tooltip>
