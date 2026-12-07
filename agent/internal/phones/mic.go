@@ -155,11 +155,24 @@ func (s *Service) MicPush(ctx context.Context, id string, pcm []byte) error {
 	if len(pcm)%2 == 1 {
 		pcm = pcm[:len(pcm)-1]
 	}
-	if _, err := m.in.Write(pcm); err != nil {
+	// 小程序一直在读，正常写入是瞬间的；万一手机那头卡住，最多等 MicWriteTimeout 就把这一路关掉，别让请求一直挂着。
+	done := make(chan error, 1)
+	go func() { _, err := m.in.Write(pcm); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			return ErrMicStopped
+		}
+		return nil
+	case <-time.After(MicWriteTimeout):
+		s.mic.remove(id, m)
+		m.close()
 		return ErrMicStopped
 	}
-	return nil
 }
+
+// MicWriteTimeout 写一段麦克风声音最多等多久。
+const MicWriteTimeout = 2 * time.Second
 
 // MicStop 停掉这台手机的麦克风（管理页点了关）。
 func (s *Service) MicStop(id string) {

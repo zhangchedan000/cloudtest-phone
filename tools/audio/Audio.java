@@ -23,6 +23,8 @@
 //   要 MODIFY_AUDIO_ROUTING 权限，shell 有。不用改镜像、不用重启手机；本进程一退出，系统自动撤掉策略，录音恢复原样。
 //   这些接口是系统 API（不在公开 android.jar 里），全部用反射调。
 //   CLASSPATH=... app_process / Audio mictest [秒]：诊断用，像普通 App 一样录麦克风几秒，打印每 0.5 秒的音量。
+//   CLASSPATH=... app_process / Audio probe：诊断用，像普通 App 一样查：有哪些声音设备、放音 / 录音实际走哪个设备、
+//   「正在录音 / 正在放音」列表里看得到什么（2026-12-07 用户要求核对「App 看到的是不是手机自己的扬声器和麦克风」）。
 // 编译：tools/audio/build.sh。
 
 import android.content.AttributionSource;
@@ -72,6 +74,7 @@ public final class Audio {
             becomeShell();
             prepare();
             if ("mic".equals(codec)) mic();
+            else if ("probe".equals(codec)) probe();
             else if ("mictest".equals(codec)) micTest(args.length > 1 ? Integer.parseInt(args[1]) : 5);
             else run(codec, bitRate);
         } catch (Throwable t) {
@@ -285,24 +288,104 @@ public final class Audio {
         track.play();
         System.err.println("麦克风注入就绪");
 
+        // 两个线程：读的一直读标准输入（电脑送来的声音），写的往系统里写（阻塞写，音质好）。
+        // 手机里没有 App 在录音时，系统那头不取数据，写线程会卡在 write 上——所以读写分开：读线程照样读，
+        // 最多攒 0.32 秒，再多就丢最旧的；标准输入一结束（管家关了这一路）就直接退出进程，系统自动撤掉策略。
+        final java.util.concurrent.ArrayBlockingQueue<byte[]> q = new java.util.concurrent.ArrayBlockingQueue<>(16);
+        Thread writer = new Thread(() -> {
+            try {
+                while (true) {
+                    byte[] b = q.take();
+                    track.write(b, 0, b.length);
+                }
+            } catch (InterruptedException ignored) {
+            }
+        });
+        writer.setDaemon(true);
+        writer.start();
         DataInputStream in = new DataInputStream(new FileInputStream(FileDescriptor.in));
-        byte[] mono = new byte[CHUNK / 2];
-        byte[] stereo = new byte[CHUNK];
+        byte[] mono = new byte[CHUNK / 2]; // 20 ms
         try {
             while (true) {
                 int n = in.read(mono, 0, mono.length);
-                if (n < 0) break; // 管家那头关了：退出，系统自动撤掉策略
+                if (n < 0) break;
                 if ((n & 1) == 1) { in.readFully(mono, n, 1); n++; } // 凑整一个采样
+                byte[] stereo = new byte[n * 2];
                 for (int i = 0, j = 0; i < n; i += 2, j += 4) {
                     stereo[j] = mono[i]; stereo[j + 1] = mono[i + 1];
                     stereo[j + 2] = mono[i]; stereo[j + 3] = mono[i + 1];
                 }
-                track.write(stereo, 0, n * 2);
+                while (!q.offer(stereo)) q.poll(); // 满了丢最旧的
             }
         } catch (EOFException ignored) {
         } finally {
             try { AudioManager.class.getMethod("unregisterAudioPolicy", polC).invoke(am, policy); } catch (Throwable ignored) { }
+            System.exit(0); // 写线程可能还卡在 write 上，直接退
         }
+    }
+
+    static String devName(android.media.AudioDeviceInfo d) {
+        if (d == null) return "（查不到）";
+        String t;
+        switch (d.getType()) {
+            case 1: t = "内置听筒"; break;
+            case 2: t = "内置扬声器"; break;
+            case 15: t = "内置麦克风"; break;
+            case 18: t = "通话线路"; break;
+            case 25: t = "虚拟声卡(远程混音)"; break;
+            case 3: t = "有线耳机"; break;
+            case 8: t = "蓝牙"; break;
+            case 11: case 12: case 22: t = "USB"; break;
+            default: t = "其他";
+        }
+        return t + "[类型" + d.getType() + " 名称=" + d.getProductName() + " 地址=" + d.getAddress() + "]";
+    }
+
+    static void probe() throws Exception {
+        AudioManager am = (AudioManager) FakeContext.get().getSystemService(Context.AUDIO_SERVICE);
+        for (android.media.AudioDeviceInfo d : am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) System.out.println("设备列表-输出：" + devName(d));
+        for (android.media.AudioDeviceInfo d : am.getDevices(AudioManager.GET_DEVICES_INPUTS)) System.out.println("设备列表-输入：" + devName(d));
+        // 像音乐 App 一样放 2 秒静音，看实际走哪个设备
+        AudioFormat outFmt = new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(SAMPLE_RATE)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build();
+        final AudioTrack t = new AudioTrack.Builder()
+                .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+                .setAudioFormat(outFmt).setTransferMode(AudioTrack.MODE_STREAM).setBufferSizeInBytes(CHUNK * 4).build();
+        t.play();
+        Thread w = new Thread(() -> { // 按实时速度写 2 秒静音；不阻塞写，写不进也不卡
+            byte[] z = new byte[CHUNK];
+            for (int i = 0; i < 100; i++) {
+                t.write(z, 0, z.length, AudioTrack.WRITE_NON_BLOCKING);
+                try { Thread.sleep(20); } catch (InterruptedException e) { return; }
+            }
+        });
+        w.setDaemon(true);
+        w.start();
+        // 像录音 App 一样录麦克风
+        AudioFormat inFmt = new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(SAMPLE_RATE)
+                .setChannelMask(AudioFormat.CHANNEL_IN_MONO).build();
+        AudioRecord.Builder rb = new AudioRecord.Builder().setAudioSource(1).setAudioFormat(inFmt).setBufferSizeInBytes(CHUNK * 8);
+        if (android.os.Build.VERSION.SDK_INT >= 31) rb.setContext(FakeContext.get());
+        AudioRecord r = rb.build();
+        r.startRecording();
+        short[] buf = new short[SAMPLE_RATE / 2];
+        int n = 0;
+        for (int i = 0; i < 2; i++) n = r.read(buf, 0, buf.length);
+        long sum = 0;
+        for (int i = 0; i < n; i++) sum += (long) buf[i] * buf[i];
+        System.out.println("放音实际走：" + devName(t.getRoutedDevice()));
+        System.out.println("录音实际走：" + devName(r.getRoutedDevice()) + "，录到的音量 " + (n > 0 ? (int) Math.sqrt(sum / (double) n) : -1));
+        for (android.media.AudioRecordingConfiguration c : am.getActiveRecordingConfigurations())
+            System.out.println("正在录音列表：用途=" + c.getClientAudioSource() + " 设备=" + devName(c.getAudioDevice()) + " 被静音=" + c.isClientSilenced());
+        for (android.media.AudioPlaybackConfiguration c : am.getActivePlaybackConfigurations())
+            System.out.println("正在放音列表：用途=" + c.getAudioAttributes().getUsage() + " 设备=" + (android.os.Build.VERSION.SDK_INT >= 34 ? devName(c.getAudioDeviceInfo()) : "-"));
+        r.stop();
+        r.release();
+        w.join(3000);
+        t.stop();
+        t.release();
+        System.out.flush();
+        System.exit(0); // 别让残留的系统线程拖着不退
     }
 
     static void micTest(int seconds) {
