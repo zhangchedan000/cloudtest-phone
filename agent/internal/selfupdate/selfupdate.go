@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -48,8 +49,20 @@ const (
 // 入口不可用（网络模块没开 / mihomo 没起来）再退回直连。main 里设置。
 var OutProxy string
 
-// httpGet 取一个文件（小文件用；带超时）。
+// noCache 给地址加个时间戳参数，绕过 GitHub raw 的 5 分钟缓存（max-age=300）：
+// 刚发布完的 5 分钟内板子查到的还是旧版本号，页面就说「已是最新」（2026-12-07 用户碰到）；
+// 升级包和校验文件也一起绕，免得新旧混着下、校验对不上。
+func noCache(u string) string {
+	sep := "?"
+	if strings.Contains(u, "?") {
+		sep = "&"
+	}
+	return u + sep + "t=" + strconv.FormatInt(time.Now().UnixNano(), 36)
+}
+
+// httpGet 取一个文件（小文件用；带超时）。不走缓存。
 func httpGet(ctx context.Context, u string) ([]byte, error) {
+	u = noCache(u)
 	if OutProxy != "" {
 		if pu, err := url.Parse(OutProxy); err == nil {
 			c := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(pu)}}
@@ -134,7 +147,15 @@ func Start(ctx context.Context, current, healthURL string) (newVer string, err e
 	// 1. 下载 .gz 和 .sha256
 	dlCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	gz, err := httpGet(dlCtx, Base()+"/"+gzPath)
+	// 升级包大，网络时好时坏时可能下一半断掉：最多试 3 次
+	var gz []byte
+	for try := 1; ; try++ {
+		gz, err = httpGet(dlCtx, Base()+"/"+gzPath)
+		if err == nil || try >= 3 || dlCtx.Err() != nil {
+			break
+		}
+		time.Sleep(2 * time.Second)
+	}
 	if err != nil {
 		return "", err
 	}

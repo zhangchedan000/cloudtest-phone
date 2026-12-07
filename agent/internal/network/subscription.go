@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	neturl "net/url"
 	"strings"
 	"time"
 
@@ -215,6 +216,9 @@ func short(s string) string {
 	return s
 }
 
+// OutProxy 管家自己上网的本地代理（pp-out 入口，例如 http://127.0.0.1:7897）；空 = 只直连。main 里设置。
+var OutProxy string
+
 // FetchSubscription 下载订阅。带 clash 的 User-Agent，很多机场会因此返回 Clash YAML（节点信息更全）。
 func FetchSubscription(ctx context.Context, url string) (string, error) {
 	if !strings.HasPrefix(url, "https://") && !strings.HasPrefix(url, "http://") {
@@ -226,6 +230,13 @@ func FetchSubscription(ctx context.Context, url string) (string, error) {
 	}
 	req.Header.Set("User-Agent", "clash.meta")
 	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil && OutProxy != "" && ctx.Err() == nil {
+		// 直连不通（板子在国内、订阅地址在国外被墙等）：走管家自己上网的入口 pp-out 再试一次（2026-12-07）。
+		// 先直连是因为不少机场不让从自家节点拉订阅。
+		if pu, perr := neturl.Parse(OutProxy); perr == nil {
+			resp, err = (&http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(pu)}}).Do(req.Clone(ctx))
+		}
+	}
 	if err != nil {
 		return "", fmt.Errorf("下载订阅失败：%v", err)
 	}

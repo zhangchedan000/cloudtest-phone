@@ -47,7 +47,9 @@ const CheckGroup = "pp-check"
 // DNSGroup 手机 DNS（DoH）出门走的分组：手机在用的节点挨个试，都不通才直连（踩坑 #217）。
 const DNSGroup = "pp-dns"
 
-// OutGroup 管家自己上网走的分组（踩坑 #217）：先直连，直连不通（比如板子在国内连 GitHub）就用能用的节点。
+// OutGroup 管家自己上网走的分组（踩坑 #217）：先用能用的节点，节点都不通才直连。
+// 2026-12-07 改成节点在前：板子在国内直连 GitHub 时通时断，直连排第一时 mihomo 刚重载、健康检查还没出结果那一阵
+// 会先选直连，在线升级就时好时坏；节点在前，板子在哪都一样稳（升级包几 MB，占不了节点多少流量）。
 const OutGroup = "pp-out"
 
 // outMax pp-out 里最多放几个节点（按延迟挑最快的；每个都要定时健康检查，别把上百个机场节点全塞进去）。
@@ -238,7 +240,7 @@ func Build(st store.State, opt Options) Result {
 			"url": "https://www.gstatic.com/generate_204", "interval": 300, "lazy": false})
 	}
 	if opt.OutPort > 0 {
-		groups = append(groups, map[string]any{"name": OutGroup, "type": "fallback", "proxies": append([]string{"DIRECT"}, outNodes(st, used, dnsNames)...),
+		groups = append(groups, map[string]any{"name": OutGroup, "type": "fallback", "proxies": append(outNodes(st, used, dnsNames), "DIRECT"),
 			"url": "https://www.gstatic.com/generate_204", "interval": 300, "lazy": false})
 	}
 	if opt.CheckPort > 0 {

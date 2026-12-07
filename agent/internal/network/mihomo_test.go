@@ -105,11 +105,11 @@ func TestDNSGoesThroughProxies(t *testing.T) {
 	}
 }
 
-// 管家自己上网的入口：pp-out 先直连，再手机在用的节点、再补代理库的（不含订阅那条），只监听本机（踩坑 #217）。
+// 管家自己上网的入口：pp-out 先手机在用的节点、再补代理库的（不含订阅那条），最后直连，只监听本机（踩坑 #217）。
 func TestOutGroup(t *testing.T) {
 	y := Build(state(), Options{TProxyPort: 7893, DNSListen: "10.88.0.1:1053", CheckPort: 7899, OutPort: 7897}).YAML
 	for _, want := range []string{
-		`"name":"pp-out"`, `"proxies":["DIRECT","px-p1","px-p2"]`,
+		`"name":"pp-out"`, `"proxies":["px-p1","px-p2","DIRECT"]`,
 		`{name: pp-out-in, type: mixed, listen: 127.0.0.1, port: 7897, proxy: pp-out}`,
 		`{name: pp-check-in, type: mixed, listen: 127.0.0.1, port: 7899, proxy: pp-check}`,
 	} {
