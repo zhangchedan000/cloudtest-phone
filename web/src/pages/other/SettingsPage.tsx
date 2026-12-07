@@ -46,7 +46,16 @@ export function SettingsPage() {
   const [upgrading, setUpgrading] = useState(false)
   const pollTimer = useRef<number | undefined>(undefined)
   useEffect(() => () => window.clearInterval(pollTimer.current), []) // 离开页面就停止轮询
-  useEffect(() => { void api.updateStatus().then((r) => { if (!r) { setVer('预览模式'); return } setVer(r.current); setLatest(r) }).catch((e: Error) => { setVer('读不到'); setLatest({ canUpdate: false, note: `查不到版本：${e.message}` }) }) }, [])
+  const [checking, setChecking] = useState(false)
+  const checkUpdate = () => {
+    setChecking(true)
+    void api.updateStatus().then((r) => { if (!r) { setVer('预览模式'); return } setVer(r.current); setLatest(r) })
+      .catch((e: Error) => { setVer('读不到'); setLatest({ canUpdate: false, note: `查不到版本：${e.message}` }) })
+      .finally(() => setChecking(false))
+  }
+  useEffect(checkUpdate, [])
+  // 连不上更新服务器 / 查不到版本时不能说「已是最新」（2026-12-07 板子一时连不上 GitHub，页面却显示已是最新）
+  const checkFailed = !!latest && !latest.canUpdate && !!latest.note && /^(连不上|查不到)/.test(latest.note)
   const upgrade = () => {
     setUpgrading(true)
     void api.startUpdate().then((r) => {
@@ -144,7 +153,8 @@ export function SettingsPage() {
             ? <span className="pp-muted"><LoadingOutlined /> 升级中…</span>
             : latest?.canUpdate
               ? <Button type="primary" icon={<CloudDownloadOutlined />} onClick={upgrade}>立即升级</Button>
-              : latest && !latest.note?.startsWith('查不到') ? <span className="pp-set-ok"><CheckCircleFilled /> 已是最新</span> : <span className="pp-muted">—</span>} />
+              : checkFailed ? <Space><span className="pp-danger-text">没查到</span><Button size="small" icon={<ReloadOutlined />} loading={checking} onClick={checkUpdate}>重新检查</Button></Space>
+                : latest ? <span className="pp-set-ok"><CheckCircleFilled /> 已是最新</span> : <span className="pp-muted">—</span>} />
       </section>
     </div>
   )
