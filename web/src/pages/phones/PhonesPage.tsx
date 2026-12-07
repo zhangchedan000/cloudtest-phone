@@ -335,8 +335,11 @@ export function PhonesPage() {
           <Input allowClear prefix={<SearchOutlined />} placeholder="名称 / 机型" value={query} onChange={(e) => setQuery(e.target.value)} style={{ width: 170 }} />
           {/* 两个大小滑块直接放在工具栏上，带百分比（2026-12-07 用户照参考图要的）：
               窗口大小 = 卡片（手机画面跟着卡片等比变）；单台投屏大小 = 点「打开」弹出的浮窗，开着的也跟着变 */}
+          {/* 两个滑块包在一起：放不下时整组一起换行（靠右），不会一个在上一个在下 */}
+          <div className="pp-size-sliders">
           {view === 'cards' && <div className="pp-size-slider"><span>窗口大小</span><Slider min={170} max={360} value={slotW} onChange={setSlotW} tooltip={{ open: false }} aria-label="窗口大小" /><b>{Math.round((slotW / 360) * 100)}%</b></div>}
           <div className="pp-size-slider"><span>单台投屏大小</span><Slider min={FLOAT_PCT_MIN} max={FLOAT_PCT_MAX} value={floatSize} onChange={changeFloatSize} tooltip={{ open: false }} aria-label="单台投屏大小" /><b>{floatSize}%</b></div>
+          </div>
           {view === 'list' && <Popover trigger="click" placement="bottomRight" title="显示哪些列" content={columnPicker}><Button icon={<SettingOutlined />}>列</Button></Popover>}
         </>}
       </div>
