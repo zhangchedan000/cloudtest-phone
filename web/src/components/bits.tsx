@@ -23,6 +23,16 @@ export function StatusDot({ status }: { status: PhoneStatus }) {
   return s.hint ? <Tooltip title={s.hint}>{el}</Tooltip> : el
 }
 
+/** 只有一个彩色圆点（画面卡片顶上用，省地方给名字）；鼠标放上去显示状态文字和 extra。 */
+export function StatusPip({ status, extra }: { status: PhoneStatus; extra?: string }) {
+  const s = STATUS[status]
+  return (
+    <Tooltip title={[s.hint ?? s.text, extra].filter(Boolean).join(' · ')}>
+      <i className={`pp-pip pp-pip-${s.tone}`} style={{ background: TONE_COLOR[s.tone] }} aria-label={s.text} />
+    </Tooltip>
+  )
+}
+
 /** 状态标签（卡片、页头这类显眼位置用）：圆点 + 浅底。全站状态只用这一种样式。 */
 export function StatusTag({ status, text, tone }: { status?: PhoneStatus; text?: string; tone?: Tone }) {
   const s = status ? STATUS[status] : undefined

@@ -5,7 +5,7 @@ import { batchUpload, type BatchResult } from '@/data/api'
 import { usePersisted } from '@/data/persist'
 import { DataTable, type DataColumn } from '@/components/DataTable'
 import { PhoneScreen } from '@/components/PhoneScreen'
-import { IssueBadge, PageHeader, ProxyCell, StatusTag } from '@/components/bits'
+import { IssueBadge, PageHeader, ProxyCell, StatusPip, StatusTag } from '@/components/bits'
 import { blocksStart, type Issue } from '@/data/consistency'
 import { useWorkspace } from '@/data/store'
 import type { Host, Phone } from '@/data/types'
@@ -37,7 +37,7 @@ export function PhonesPage() {
   const [query, setQuery] = usePersisted('pp.phones.query', '')
   const [selected, setSelected] = useState<string[]>([])
   const [managingGroups, setManagingGroups] = useState(false)
-  const [slotW, setSlotW] = usePersisted('pp.phones.slotW', 210)
+  const [slotW, setSlotW] = usePersisted('pp.phones.slotW2', 168)
   // 单台投屏大小：客户端（exe）里点「打开」是独立系统窗口，由客户端按屏幕高度百分比定大小；浏览器里是网页内浮窗
   const clientWin = (window as unknown as { pp?: { getPhoneSize?: () => Promise<number>; setPhoneSize?: (pct: number) => void } }).pp
   const [floatSize, setFloatSize] = useState(floatPct)
@@ -187,36 +187,38 @@ export function PhonesPage() {
     }
   }
 
-  // 画面视图里的一张手机卡片：画面、名字 + 状态、一行说明、两个按钮 + ···
+  // 画面视图里的一张手机卡片（2026-12-07 用户嫌不好看后重排：去掉粗黑手机框，画面贴满卡片；
+  // 顶上一行 编号 + 名字 + 状态，底下一行 机型 / 安卓版本 + 按钮，卡片默认更小、一行放更多台）
   const renderPhoneCard = (p: Phone, num: number) => {
     const issues = ws.issuesOf(p)
     const act = mainActions(p)
     const noNet = p.status === 'running' && p.net && !p.net.ok
     const group = ws.groupOf(p)
+    const model = String(ws.modelOf(p)?.values.marketName ?? '未选机型')
     return (
       <div key={p.id} className={`pp-card pp-pcard ${selected.includes(p.id) ? 'pp-card-selected' : ''}`}>
-        <Checkbox className="pp-pcard-check" checked={selected.includes(p.id)} onChange={(e) => toggle(p.id, e.target.checked)} />
+        <div className="pp-pcard-head">
+          <Checkbox className="pp-pcard-check" checked={selected.includes(p.id)} onChange={(e) => toggle(p.id, e.target.checked)} />
+          <span className="pp-card-num">#{num}</span>
+          <StatusPip status={p.status} extra={p.usage ? usageText(p.usage) : undefined} />
+          <b className="pp-card-name" title={p.name}>{p.name}</b>
+          {p.netFrozen ? <NetFrozenTag /> : noNet ? <Tooltip title={p.net?.error}><span className="pp-stag pp-stag-bad"><i />断网</span></Tooltip> : <IssueDot issues={issues} />}
+          
+        </div>
         <Tooltip title={p.status === 'running' ? '点击打开' : p.status === 'suspended' ? '点击恢复' : p.status === 'hibernated' ? '点击开机（约45秒）' : p.status === 'stopped' || p.status === 'error' ? '点击开机' : ''}>
           <div className="pp-card-screen" onClick={() => clickScreen(p)} role="button" tabIndex={0}>
             <PhoneScreen id={p.id} status={p.status} name={p.name} seed={p.name.length + p.id.charCodeAt(5)} startHint startBlocked={blocksStart(issues)} />
           </div>
         </Tooltip>
-        <div className="pp-pcard-title">
-          <span className="pp-card-num">#{num}</span>
-          <b className="pp-card-name" title={p.name}>{p.name}</b>
-          <StatusTag status={p.status} />
-        </div>
-        <div className="pp-pcard-meta" title={`${String(ws.modelOf(p)?.values.marketName ?? '未选机型')} · Android ${p.androidVersion} · ${group?.name ?? '未分组'}`}>
-          {group?.color && <i className="pp-pcard-gdot" style={{ background: group.color }} />}
-          {String(ws.modelOf(p)?.values.marketName ?? '未选机型')} · A{p.androidVersion} · {group?.name ?? '未分组'}
-        </div>
-        <div className="pp-pcard-state">
-          {p.netFrozen ? <NetFrozenTag /> : noNet ? <Tooltip title={p.net?.error}><span className="pp-stag pp-stag-bad"><i />上不了网</span></Tooltip> : <IssueBadge issues={issues} />}
-          {p.usage && <span className="pp-muted pp-small">{usageText(p.usage)}</span>}
-        </div>
-        <div className="pp-pcard-actions">
-          {act.el}
-          <Dropdown menu={moreMenu(p, act.shown)} trigger={['click']}><Button size="small" className="pp-pcard-more" aria-label="更多操作">···</Button></Dropdown>
+        <div className="pp-pcard-foot">
+          <div className="pp-pcard-meta" title={`${model} · Android ${p.androidVersion} · ${group?.name ?? '未分组'}`}>
+            {group?.color && <i className="pp-pcard-gdot" style={{ background: group.color }} />}
+            {model} · A{p.androidVersion}{group ? ` · ${group.name}` : ''}
+          </div>
+          <div className="pp-pcard-actions">
+            {act.el}
+            <Dropdown menu={moreMenu(p, act.shown)} trigger={['click']}><Button size="small" className="pp-pcard-more" aria-label="更多操作">···</Button></Dropdown>
+          </div>
         </div>
       </div>
     )
@@ -337,7 +339,7 @@ export function PhonesPage() {
               窗口大小 = 卡片（手机画面跟着卡片等比变）；单台投屏大小 = 点「打开」弹出的浮窗，开着的也跟着变 */}
           {/* 两个滑块包在一起：放不下时整组一起换行（靠右），不会一个在上一个在下 */}
           <div className="pp-size-sliders">
-          {view === 'cards' && <div className="pp-size-slider"><span>窗口大小</span><Slider min={170} max={360} value={slotW} onChange={setSlotW} tooltip={{ open: false }} aria-label="窗口大小" /><b>{Math.round((slotW / 360) * 100)}%</b></div>}
+          {view === 'cards' && <div className="pp-size-slider"><span>窗口大小</span><Slider min={130} max={360} value={slotW} onChange={setSlotW} tooltip={{ open: false }} aria-label="窗口大小" /><b>{Math.round((slotW / 360) * 100)}%</b></div>}
           <div className="pp-size-slider"><span>单台投屏大小</span><Slider min={FLOAT_PCT_MIN} max={FLOAT_PCT_MAX} value={floatSize} onChange={changeFloatSize} tooltip={{ open: false }} aria-label="单台投屏大小" /><b>{floatSize}%</b></div>
           </div>
           {view === 'list' && <Popover trigger="click" placement="bottomRight" title="显示哪些列" content={columnPicker}><Button icon={<SettingOutlined />}>列</Button></Popover>}
@@ -441,6 +443,18 @@ export function PhonesPage() {
 function usageText(u: NonNullable<Phone['usage']>): string {
   const gb = (mb: number) => (mb / 1024).toFixed(mb >= 10240 ? 0 : 1)
   return `CPU ${Math.round(u.cpuPercent)}% · 内存 ${gb(u.memMB)} / ${gb(u.memLimitMB)} GB`
+}
+
+/** 卡片顶上的小提醒：没问题不显示；有错误 / 提醒显示一个带数字的小圆点，鼠标放上去看具体内容。 */
+function IssueDot({ issues }: { issues: Issue[] }) {
+  const shown = issues.filter((i) => i.level !== 'info')
+  if (!shown.length) return null
+  const bad = shown.some((i) => i.level === 'error')
+  return (
+    <Tooltip title={shown.map((i) => i.message).join('\n')}>
+      <span className={`pp-idot ${bad ? 'pp-idot-bad' : ''}`}>{shown.length}</span>
+    </Tooltip>
+  )
 }
 
 /** 「断网待机」标签：代理节点不通被管家自动待机了（phones/netfreeze.go）。 */

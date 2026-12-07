@@ -51,7 +51,7 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-stat-danger b { color: var(--fb-danger); }
 
 .pp-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
-.pp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--slot-w, 210px), 1fr)); gap: 14px; }
+.pp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--slot-w, 168px), 1fr)); gap: 12px; }
 .pp-grid-wide { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
 .pp-slot-slider { display: inline-flex; align-items: center; gap: 8px; }
 
@@ -444,28 +444,41 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-display-pop { display: flex; flex-direction: column; gap: 8px; min-width: 220px; }
 .pp-display-row { display: grid; grid-template-columns: 64px 1fr; align-items: center; gap: 8px; font-size: calc(13px * var(--pp-fs, 1)); color: var(--fb-text-secondary); }
 
-.pp-pcard { position: relative; display: flex; flex-direction: column; gap: 8px; padding: 12px; background: var(--fb-surface); border: 1px solid var(--fb-line); border-radius: 12px; transition: border-color .15s, box-shadow .15s; }
-.pp-pcard:hover { border-color: var(--fb-control-border); box-shadow: 0 2px 12px var(--fb-shadow); }
+/* 画面视图卡片（2026-12-07 用户嫌不好看后重排）：卡片本身就是手机外壳，画面贴满、无粗黑框；
+   顶上 编号 + 名字 + 状态，底下 机型 + 按钮；卡片默认更窄，一行放更多台 */
+.pp-pcard { position: relative; display: flex; flex-direction: column; overflow: hidden; background: var(--fb-surface); border: 1px solid var(--fb-line); border-radius: 10px; transition: border-color .15s, box-shadow .15s, transform .15s; }
+.pp-pcard:hover { border-color: var(--fb-control-border); box-shadow: 0 4px 16px var(--fb-shadow); }
 .pp-pcard.pp-card-selected { outline: none; border-color: var(--fb-accent); box-shadow: 0 0 0 1px var(--fb-accent); }
-.pp-pcard-check { position: absolute; top: 18px; left: 18px; z-index: 2; opacity: 0; transition: opacity .15s; }
-.pp-pcard:hover .pp-pcard-check, .pp-pcard.pp-card-selected .pp-pcard-check, .pp-phones-selecting .pp-pcard-check { opacity: 1; }
-.pp-pcard-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.pp-pcard-title .pp-card-name { font-size: calc(13px * var(--pp-fs, 1)); }
-.pp-pcard-meta { font-size: calc(12px * var(--pp-fs, 1)); color: var(--fb-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pp-pcard-gdot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
-.pp-pcard-state { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 22px; }
-.pp-pcard-state .pp-small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-pcard-head { display: flex; align-items: center; gap: 5px; min-width: 0; height: 32px; padding: 0 8px; border-bottom: 1px solid var(--fb-line); }
+.pp-pcard-head .pp-card-name { font-size: calc(12.5px * var(--pp-fs, 1)); font-weight: 600; }
+.pp-pcard-head .pp-stag { height: 18px; padding: 0 6px; gap: 4px; font-size: calc(11px * var(--pp-fs, 1)); }
+.pp-pcard-head .pp-stag i { width: 5px; height: 5px; }
+.pp-pcard-check { display: none; margin-right: 2px; }
+.pp-pcard:hover .pp-pcard-check, .pp-pcard.pp-card-selected .pp-pcard-check, .pp-phones-selecting .pp-pcard-check { display: inline-flex; }
+.pp-pcard:hover .pp-pcard-check + .pp-card-num, .pp-pcard.pp-card-selected .pp-pcard-check + .pp-card-num, .pp-phones-selecting .pp-pcard-check + .pp-card-num { display: none; }
+.pp-pcard .pp-card-screen .pp-phone { gap: 0; }
+.pp-pcard .pp-card-screen .pp-phone-thumb .pp-phone-screen { border: 0; border-radius: 0; background: #0f1218; }
+.pp-pcard-foot { display: flex; flex-direction: column; gap: 6px; padding: 7px 8px 8px; border-top: 1px solid var(--fb-line); }
+.pp-pcard-meta { font-size: calc(11.5px * var(--pp-fs, 1)); color: var(--fb-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.4; }
+.pp-pcard-gdot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 5px; vertical-align: middle; }
+.pp-pip { flex: none; display: inline-block; width: 7px; height: 7px; border-radius: 50%; }
+.pp-pip-ok { box-shadow: 0 0 0 3px var(--fb-success-soft); }
+.pp-pip-warn { animation: pp-pip-blink 1.2s ease-in-out infinite; }
+@keyframes pp-pip-blink { 50% { opacity: .35; } }
+.pp-idot { flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px; background: var(--fb-warning-soft); color: var(--fb-warning-strong); font-size: calc(10.5px * var(--pp-fs, 1)); font-weight: 700; line-height: 1; cursor: default; }
+.pp-idot-bad { background: var(--fb-danger-soft); color: var(--fb-danger); }
 /* 卡片 / 列表上的代理：点一下换代理 */
 .pp-proxy-link { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 1px 6px; margin: 0 -6px; border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .pp-proxy-link > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pp-proxy-link-ico { flex: none; font-size: calc(11px * var(--pp-fs, 1)); color: var(--fb-text-muted); opacity: 0; transition: opacity .15s; }
 .pp-proxy-link:hover { background: var(--fb-accent-soft); }
 .pp-proxy-link:hover .pp-proxy-link-ico, .pp-proxy-link:focus-visible .pp-proxy-link-ico { opacity: 1; color: var(--fb-accent); }
-.pp-pcard-actions { display: flex; gap: 6px; }
-.pp-pcard-actions > .ant-btn, .pp-pcard-actions > span:not(:last-child) { flex: 1; }
+.pp-pcard-actions { display: flex; gap: 4px; }
+.pp-pcard-actions .ant-btn { height: 24px; padding-inline: 4px; font-size: calc(12px * var(--pp-fs, 1)); border-radius: 6px; }
+.pp-pcard-actions > .ant-btn, .pp-pcard-actions > span:not(:last-child) { flex: 1; min-width: 0; }
 .pp-pcard-actions > span > .ant-btn { width: 100%; }
-.pp-pcard-more { flex: none !important; width: 32px; padding: 0; letter-spacing: -1px; }
-.pp-newtile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 240px; border: 1px dashed var(--fb-control-border); border-radius: 12px; background: transparent; color: var(--fb-text-muted); font-size: calc(13px * var(--pp-fs, 1)); cursor: pointer; }
+.pp-pcard-more { flex: none !important; width: 28px; padding: 0 !important; letter-spacing: -1px; }
+.pp-newtile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 240px; border: 1px dashed var(--fb-control-border); border-radius: 10px; background: transparent; color: var(--fb-text-muted); font-size: calc(13px * var(--pp-fs, 1)); cursor: pointer; }
 .pp-newtile:hover { border-color: var(--fb-accent); color: var(--fb-accent); background: var(--fb-accent-soft); }
 .pp-newtile-plus { font-size: calc(24px * var(--pp-fs, 1)); }
 
