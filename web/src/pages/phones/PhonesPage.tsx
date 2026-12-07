@@ -38,7 +38,7 @@ export function PhonesPage() {
   const [query, setQuery] = usePersisted('pp.phones.query', '')
   const [selected, setSelected] = useState<string[]>([])
   const [managingGroups, setManagingGroups] = useState(false)
-  const [slotW, setSlotW] = usePersisted('pp.phones.slotW3', 150)
+  const [slotW, setSlotW] = usePersisted('pp.phones.slotW4', 132)
   // 单台投屏大小：客户端（exe）里点「打开」是独立系统窗口，由客户端按屏幕高度百分比定大小；浏览器里是网页内浮窗
   const clientWin = (window as unknown as { pp?: { getPhoneSize?: () => Promise<number>; setPhoneSize?: (pct: number) => void } }).pp
   const [floatSize, setFloatSize] = useState(floatPct)
