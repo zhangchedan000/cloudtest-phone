@@ -75,19 +75,29 @@ public final class Audio {
 
     public static void main(String[] args) {
         String codec = args.length > 0 ? args[0] : "opus";
-        int bitRate = args.length > 1 ? Integer.parseInt(args[1]) : 64000;
         try {
             becomeShell();
             prepare();
             if ("mic".equals(codec)) mic();
             else if ("probe".equals(codec)) probe();
-            else if ("mictest".equals(codec)) micTest(args.length > 1 ? Integer.parseInt(args[1]) : 5);
-            else if ("tone".equals(codec)) tone(args.length > 1 ? Integer.parseInt(args[1]) : 5);
-            else run(codec, bitRate);
+            else if ("mictest".equals(codec)) micTest(intArg(args, 1, 5));
+            else if ("tone".equals(codec)) tone(intArg(args, 1, 5));
+            else run(codec, intArg(args, 1, 64000));
         } catch (Throwable t) {
             System.err.println("error " + t);
             t.printStackTrace();
             System.exit(1);
+        }
+    }
+
+    // 读第 i 个参数当整数；没给或不是数字就用默认值（以前直接解析，probe 后面多跟一个字会悄悄退出）。
+    static int intArg(String[] args, int i, int def) {
+        if (args.length <= i) return def;
+        try {
+            return Integer.parseInt(args[i].trim());
+        } catch (NumberFormatException e) {
+            System.err.println("参数「" + args[i] + "」不是数字，按默认 " + def + " 处理");
+            return def;
         }
     }
 
