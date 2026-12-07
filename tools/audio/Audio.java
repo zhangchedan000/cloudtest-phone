@@ -82,6 +82,7 @@ public final class Audio {
             if ("mic".equals(codec)) mic();
             else if ("probe".equals(codec)) probe();
             else if ("mictest".equals(codec)) micTest(args.length > 1 ? Integer.parseInt(args[1]) : 5);
+            else if ("tone".equals(codec)) tone(args.length > 1 ? Integer.parseInt(args[1]) : 5);
             else run(codec, bitRate);
         } catch (Throwable t) {
             System.err.println("error " + t);
@@ -281,8 +282,12 @@ public final class Audio {
             java.io.OutputStream o = hal.getOutputStream();
             java.io.InputStream in = new FileInputStream(FileDescriptor.in);
             byte[] b = new byte[CHUNK / 2];
+            long total = 0;
             try {
-                for (int n; (n = in.read(b)) >= 0; ) if (n > 0) o.write(b, 0, n);
+                for (int n; (n = in.read(b)) >= 0; ) if (n > 0) { o.write(b, 0, n); total += n; }
+                System.err.println("麦克风输入结束，共 " + total + " 字节");
+            } catch (Throwable t) {
+                System.err.println("麦克风通道出错（已送 " + total + " 字节）：" + t);
             } finally {
                 System.exit(0);
             }
@@ -425,6 +430,25 @@ public final class Audio {
         System.exit(0); // 别让残留的系统线程拖着不退
     }
 
+    // 测试用：像音乐 App 一样放 N 秒 440Hz 提示音（验证扬声器那一路真的有声音出去）
+    static void tone(int seconds) throws Exception {
+        AudioFormat fmt = new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(SAMPLE_RATE)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build();
+        AudioTrack t = new AudioTrack.Builder()
+                .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+                .setAudioFormat(fmt).setTransferMode(AudioTrack.MODE_STREAM).setBufferSizeInBytes(CHUNK * 4).build();
+        t.play();
+        short[] buf = new short[SAMPLE_RATE / 50 * 2];
+        long k = 0;
+        for (int c = 0; c < seconds * 50; c++) {
+            for (int i = 0; i < buf.length; i += 2, k++) buf[i] = buf[i + 1] = (short) (8000 * Math.sin(2 * Math.PI * 440 * k / SAMPLE_RATE));
+            t.write(buf, 0, buf.length); // 阻塞写，自然按实时速度
+        }
+        System.out.println("放音走：" + devName(t.getRoutedDevice()));
+        t.stop();
+        t.release();
+        System.exit(0);
+    }
     static void micTest(int seconds) {
         AudioFormat fmt = new AudioFormat.Builder()
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
