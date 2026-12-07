@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 云手机键盘（2026-12-07 用户要求）：手机自己的输入法。
+     ① 屏幕上是一个简单的英文 / 数字键盘，手指点就能打字；
+     ② 管理页里用电脑键盘打的字，由管家发广播给它，它再像普通输入法一样把字交给 App（commitText / 软键盘按键），
+        和在手机键盘上打字走同一条路，不再用 input text 模拟按键、中文也不再走粘贴。
+     广播只收持有 INJECT_EVENTS 权限的发送方（系统签名权限，shell / root 才有，普通 App 发不进来）。 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.prism.pcime"
+    android:versionCode="1"
+    android:versionName="1.0.0">
+
+    <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34" />
+
+    <application
+        android:label="云手机键盘"
+        android:allowBackup="false"
+        android:hasCode="true">
+        <service
+            android:name="com.prism.pcime.PcIme"
+            android:label="云手机键盘"
+            android:permission="android.permission.BIND_INPUT_METHOD"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data android:name="android.view.im" android:resource="@xml/method" />
+        </service>
+    </application>
+</manifest>
