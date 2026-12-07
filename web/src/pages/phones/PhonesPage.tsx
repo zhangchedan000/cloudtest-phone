@@ -1,6 +1,6 @@
-import { AppstoreAddOutlined, AppstoreOutlined, CaretRightOutlined, ControlOutlined, DeleteOutlined, EditOutlined, LockOutlined, MobileOutlined, PauseOutlined, PlusOutlined, PoweroffOutlined, ReloadOutlined, SearchOutlined, SettingOutlined, SwapOutlined, TeamOutlined, UnlockOutlined, UnorderedListOutlined, UpOutlined, UploadOutlined } from '@ant-design/icons'
+import { AppstoreAddOutlined, AppstoreOutlined, CaretRightOutlined, ControlOutlined, DeleteOutlined, EditOutlined, LockOutlined, PauseOutlined, PlusOutlined, PoweroffOutlined, ReloadOutlined, SearchOutlined, SettingOutlined, SwapOutlined, TeamOutlined, UnlockOutlined, UnorderedListOutlined, UpOutlined, UploadOutlined } from '@ant-design/icons'
 import { Alert, App, Button, Checkbox, Dropdown, Empty, Input, Modal, Popover, Segmented, Select, Slider, Space, Table, Tag, Tooltip } from 'antd'
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { batchUpload, type BatchResult } from '@/data/api'
 import { usePersisted } from '@/data/persist'
 import { DataTable, type DataColumn } from '@/components/DataTable'
@@ -12,7 +12,7 @@ import type { Host, Phone } from '@/data/types'
 import { AddServerModal } from '../other/AddServerModal'
 import { GroupsModal } from './GroupsModal'
 import { NewPhoneModal } from './NewPhoneModal'
-import { FloatWindow } from './FloatWindow'
+import { FloatWindow, FLOAT_PCT_MAX, FLOAT_PCT_MIN, floatPct, setFloatPct } from './FloatWindow'
 import { PhoneDrawer } from './PhoneDrawer'
 import { proxyOptions } from './ProxySwitcher'
 import { ConsolePage } from './ConsolePage'
@@ -38,6 +38,11 @@ export function PhonesPage() {
   const [selected, setSelected] = useState<string[]>([])
   const [managingGroups, setManagingGroups] = useState(false)
   const [slotW, setSlotW] = usePersisted('pp.phones.slotW', 210)
+  // 单台投屏大小：客户端（exe）里点「打开」是独立系统窗口，由客户端按屏幕高度百分比定大小；浏览器里是网页内浮窗
+  const clientWin = (window as unknown as { pp?: { getPhoneSize?: () => Promise<number>; setPhoneSize?: (pct: number) => void } }).pp
+  const [floatSize, setFloatSize] = useState(floatPct)
+  useEffect(() => { void clientWin?.getPhoneSize?.().then((v) => { if (Number.isFinite(v)) setFloatSize(Math.max(FLOAT_PCT_MIN, Math.min(FLOAT_PCT_MAX, Math.round(v)))) }).catch(() => {}) }, [clientWin])
+  const changeFloatSize = (v: number) => { setFloatSize(v); if (clientWin?.setPhoneSize) clientWin.setPhoneSize(v); else setFloatPct(v) }
   // 投屏大小 = 手机画面占卡片宽度的百分比（55~100）；画面始终竖屏 1:2，放大就整体按竖版变大
   const [open, setOpen] = useState<Phone>()
   const [openMode, setOpenMode] = useState<'view' | 'edit'>('view')
@@ -328,8 +333,10 @@ export function PhonesPage() {
           {ws.hosts.length > 1 && <Select style={{ width: 150 }} value={hostId} onChange={setHostId} options={[{ value: 'all', label: '全部机器' }, ...ws.hosts.map((h) => ({ value: h.id, label: `${h.online ? '' : '（离线）'}${h.name}` }))]} />}
           <Select style={{ width: 140 }} value={groupId} onChange={setGroupId} options={[{ value: 'all', label: '全部分组' }, ...ws.groups.map((g) => ({ value: `${g.serverId ?? 'local'}|${g.id}`, label: ws.servers.length ? `${g.name}（${ws.serverName(g.serverId)}）` : g.name }))]} />
           <Input allowClear prefix={<SearchOutlined />} placeholder="名称 / 机型" value={query} onChange={(e) => setQuery(e.target.value)} style={{ width: 170 }} />
-          {/* 卡片大小滑块直接放在工具栏上（2026-12-07 用户找不到藏在齿轮里的滑块）；手机画面跟着卡片等比变 */}
-          {view === 'cards' && <Tooltip title="拖动调整手机画面大小"><div className="pp-size-slider"><MobileOutlined /><Slider min={170} max={360} value={slotW} onChange={setSlotW} tooltip={{ open: false }} aria-label="手机画面大小" /></div></Tooltip>}
+          {/* 两个大小滑块直接放在工具栏上，带百分比（2026-12-07 用户照参考图要的）：
+              窗口大小 = 卡片（手机画面跟着卡片等比变）；单台投屏大小 = 点「打开」弹出的浮窗，开着的也跟着变 */}
+          {view === 'cards' && <div className="pp-size-slider"><span>窗口大小</span><Slider min={170} max={360} value={slotW} onChange={setSlotW} tooltip={{ open: false }} aria-label="窗口大小" /><b>{Math.round((slotW / 360) * 100)}%</b></div>}
+          <div className="pp-size-slider"><span>单台投屏大小</span><Slider min={FLOAT_PCT_MIN} max={FLOAT_PCT_MAX} value={floatSize} onChange={changeFloatSize} tooltip={{ open: false }} aria-label="单台投屏大小" /><b>{floatSize}%</b></div>
           {view === 'list' && <Popover trigger="click" placement="bottomRight" title="显示哪些列" content={columnPicker}><Button icon={<SettingOutlined />}>列</Button></Popover>}
         </>}
       </div>

@@ -25,5 +25,8 @@ contextBridge.exposeInMainWorld('pp', {
   },
   openReleasePage: () => ipcRenderer.send('pp-open-release-page'),
   // 把某台手机开成「无边框独立系统窗口」（照魔云腾：能拖出客户端、拖到别的显示器）。已开着就带到最前。
-  openPhone: (id, title) => ipcRenderer.send('pp-open-phone', { id, title })
+  openPhone: (id, title) => ipcRenderer.send('pp-open-phone', { id, title }),
+  // 管理页「单台投屏大小」滑块：手机窗口高度占屏幕可用高度的百分比（读 / 设，开着的手机窗口一起变）
+  getPhoneSize: () => ipcRenderer.invoke('pp-get-phone-size'),
+  setPhoneSize: (pct) => ipcRenderer.send('pp-set-phone-size', pct)
 })

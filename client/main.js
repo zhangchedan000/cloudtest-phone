@@ -12,7 +12,7 @@
 //
 // 服务器管理：第一次打开让用户「添加服务器」（把板子加进来，可加多块），连上就用；地址存在本地。
 
-const { app, BrowserWindow, Menu, Tray, nativeImage, dialog, shell, ipcMain, net, session } = require('electron')
+const { app, BrowserWindow, Menu, Tray, nativeImage, dialog, shell, ipcMain, net, session, screen } = require('electron')
 const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
@@ -264,6 +264,38 @@ function openPhoneWindow(id, title) {
   phoneWindows.set(id, w)
 }
 ipcMain.on('pp-open-phone', (_e, { id, title } = {}) => { if (id) openPhoneWindow(String(id), title) })
+
+// 管理页工具栏「单台投屏大小」滑块（2026-12-07）：按屏幕可用高度的百分比定手机窗口高度，宽度按手机窗口现在的长宽比算；
+// 开着的手机窗口一起变（左上角不动，超出屏幕往回挪），并记进 phoneBounds，下次打开照这个。
+const PHONE_RATIO = 388 / 860
+function phoneRatio(pb) { return pb && pb.width > 0 && pb.height > 0 ? pb.width / pb.height : PHONE_RATIO }
+ipcMain.handle('pp-get-phone-size', () => {
+  const pb = loadConfig().phoneBounds || {}
+  const wa = screen.getPrimaryDisplay().workAreaSize
+  return Math.round(((pb.height || 860) / wa.height) * 100)
+})
+ipcMain.on('pp-set-phone-size', (_e, pct) => {
+  const p = Math.max(30, Math.min(100, Number(pct) || 0))
+  const c = loadConfig()
+  const ratio = phoneRatio(c.phoneBounds)
+  const fit = (area, x, y) => {
+    const height = Math.max(360, Math.round(area.height * p / 100))
+    const width = Math.max(240, Math.round(height * ratio))
+    const nx = typeof x === 'number' ? Math.min(Math.max(x, area.x), area.x + area.width - width) : undefined
+    const ny = typeof y === 'number' ? Math.min(Math.max(y, area.y), area.y + area.height - height) : undefined
+    return { x: nx, y: ny, width, height }
+  }
+  const prim = fit(screen.getPrimaryDisplay().workArea, c.phoneBounds?.x, c.phoneBounds?.y)
+  c.phoneBounds = { ...(c.phoneBounds || {}), width: prim.width, height: prim.height }
+  saveConfig(c)
+  for (const w of phoneWindows.values()) {
+    if (!w || w.isDestroyed()) continue
+    const b = w.getBounds()
+    const area = screen.getDisplayMatching(b).workArea
+    const n = fit(area, b.x, b.y)
+    try { w.setBounds({ x: n.x ?? b.x, y: n.y ?? b.y, width: n.width, height: n.height }) } catch { /* 忽略 */ }
+  }
+})
 
 // 开机自启动（Windows / macOS）：按设置开关
 function applyAutoStart() {

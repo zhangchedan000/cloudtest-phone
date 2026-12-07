@@ -1,5 +1,5 @@
 import { CloseOutlined } from '@ant-design/icons'
-import { useRef, useState, type PointerEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 
 /**
  * 网页内的「浮窗」：手机投屏开在同一个页面里，可拖动、可缩放，点一下就置顶（zIndex 全由前端管，
@@ -17,9 +17,23 @@ const RATIO = 0.46, EXTRA_W = 44, EXTRA_H = 74
 const widthForHeight = (h: number) => Math.round((h - EXTRA_H) * RATIO + EXTRA_W)
 
 const H_KEY = 'pp-float-h' // 记住用户喜欢的窗口高度（宽度按比例自动算，换台手机也是竖手机形状）
+const H_EVENT = 'pp-float-h' // 工具栏「单台投屏大小」滑块改了：开着的浮窗一起变
 function savedHeight(): number {
   try { const v = Number(localStorage.getItem(H_KEY)); if (v >= 360 && v <= 2000) return v } catch { /* 无痕模式等 */ }
   return clamp(window.innerHeight - 90, 440, 860)
+}
+
+/** 单台投屏（浮窗）高度占窗口高度的百分比，给工具栏滑块用。 */
+export const FLOAT_PCT_MIN = 40
+export const FLOAT_PCT_MAX = 100
+export function floatPct(): number {
+  return clamp(Math.round((savedHeight() / (window.innerHeight - 8)) * 100), FLOAT_PCT_MIN, FLOAT_PCT_MAX)
+}
+/** 按百分比设单台投屏大小：记住，并让开着的浮窗马上跟着变。 */
+export function setFloatPct(pct: number): void {
+  const h = clamp(Math.round(((window.innerHeight - 8) * pct) / 100), 360, 2000)
+  try { localStorage.setItem(H_KEY, String(h)) } catch { /* 忽略 */ }
+  window.dispatchEvent(new CustomEvent(H_EVENT, { detail: h }))
 }
 
 export function FloatWindow({ title, index, z, onFocus, onClose, children }: {
@@ -39,6 +53,16 @@ export function FloatWindow({ title, index, z, onFocus, onClose, children }: {
       w, h,
     }
   })
+  // 工具栏滑块改大小：开着的浮窗一起变（左上角不动，超出屏幕就往回挪）
+  useEffect(() => {
+    const on = (e: Event) => {
+      const h = clamp((e as CustomEvent<number>).detail, 360, window.innerHeight - 8)
+      const w = widthForHeight(h)
+      setBox((b) => ({ x: clamp(b.x, 8, Math.max(8, window.innerWidth - w - 8)), y: clamp(b.y, 0, Math.max(0, window.innerHeight - h)), w, h }))
+    }
+    window.addEventListener(H_EVENT, on)
+    return () => window.removeEventListener(H_EVENT, on)
+  }, [])
   const drag = useRef<{ mode: 'move' | 'resize'; sx: number; sy: number; box: typeof box } | null>(null)
   const begin = (mode: 'move' | 'resize') => (e: PointerEvent) => {
     e.preventDefault()

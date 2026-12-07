@@ -126,8 +126,9 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-card-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pp-card-screen { cursor: pointer; width: 100%; }
 .pp-card-screen .pp-phone { width: 100%; }
-.pp-size-slider { display: inline-flex; align-items: center; gap: 6px; width: 150px; padding: 0 4px; color: var(--fb-text-muted); }
-.pp-size-slider .ant-slider { flex: 1; margin: 0 4px; }
+.pp-size-slider { display: inline-flex; align-items: center; gap: 8px; padding: 0 4px; color: var(--fb-text-muted); font-size: calc(13px * var(--pp-fs, 1)); white-space: nowrap; }
+.pp-size-slider .ant-slider { width: 96px; margin: 0 4px; }
+.pp-size-slider b { min-width: 3em; font-weight: 500; color: var(--fb-text); text-align: right; }
 /* 卡片上的手机画面铺满卡片宽度、固定手机屏比例（9:20），卡片大小怎么调都不留空边（2026-12-07 用户要求） */
 .pp-card-screen .pp-phone-thumb .pp-phone-screen { width: 100%; aspect-ratio: 9 / 20; }
 .pp-card-meta { display: flex; flex-direction: column; gap: 4px; font-size: calc(13px * var(--pp-fs, 1)); color: var(--fb-text-secondary); }
