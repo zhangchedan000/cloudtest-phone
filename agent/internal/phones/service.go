@@ -167,12 +167,13 @@ type Service struct {
 	netRecheckMu sync.Mutex
 	netRecheckAt map[string]time.Time
 	// nf 断网自动待机（netfreeze.go）
-	nf       netFreezer
-	audio    audioTracker          // 声音转发（audio.go，每台手机同时一路）
-	mic      micTracker            // 电脑麦克风进手机（mic.go，每台手机同时一路）
-	batt     tracker[batteryState] // 电池漂移状态（battery.go）
-	settings settingsTracker
-	drags    dragManager // 实时拖拽会话（drag.go，每台手机最多一个在进行）
+	nf         netFreezer
+	audio      audioTracker          // 声音转发（audio.go，每台手机同时一路）
+	mic        micTracker            // 电脑麦克风进手机（mic.go，每台手机同时一路）
+	batt       tracker[batteryState] // 电池漂移状态（battery.go）
+	settings   settingsTracker
+	imeDefault sync.Map    // 每台手机「默认输入法是不是我们的极简输入法」的带 TTL 缓存（control.go）
+	drags      dragManager // 实时拖拽会话（drag.go，每台手机最多一个在进行）
 	// netGuard 网络模块开着时检查这台设备有没有出口；返回错误就禁止开机（绝不走宿主机网络）。
 	netGuard func(id string) error
 	// netPeek 只读网络模块的现状（不触发同步），列表页每 5 秒刷新用；没接就退回 netGuard。

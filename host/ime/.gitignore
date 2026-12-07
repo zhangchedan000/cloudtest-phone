@@ -1,0 +1,8 @@
+# 编译中间产物（build-ime.sh 每次重建）
+build/
+# 传输 / 签名临时产物
+*.b64
+*.b64w
+*.idsig
+# 编出来的 apk 是产物：仓库里真正用的是 agent/internal/phones/pp-ime.apk（go:embed，build-ime.sh 自动同步过去）
+ppime.apk
