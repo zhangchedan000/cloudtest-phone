@@ -39,7 +39,6 @@ export function PhonesPage() {
   const [managingGroups, setManagingGroups] = useState(false)
   const [slotW, setSlotW] = usePersisted('pp.phones.slotW', 210)
   // 投屏大小 = 手机画面占卡片宽度的百分比（55~100）；画面始终竖屏 1:2，放大就整体按竖版变大
-  const [screenPct, setScreenPct] = usePersisted('pp.phones.screenPct', 82)
   const [open, setOpen] = useState<Phone>()
   const [openMode, setOpenMode] = useState<'view' | 'edit'>('view')
   const [floatIds, setFloatIds] = useState<string[]>([]) // 开着的浮窗（按叠放顺序，末尾=最上面）
@@ -206,7 +205,6 @@ export function PhonesPage() {
           {group?.color && <i className="pp-pcard-gdot" style={{ background: group.color }} />}
           {String(ws.modelOf(p)?.values.marketName ?? '未选机型')} · A{p.androidVersion} · {group?.name ?? '未分组'}
         </div>
-        <ProxyLink phone={p} onPick={pickProxyFor} className="pp-pcard-proxy" />
         <div className="pp-pcard-state">
           {p.netFrozen ? <NetFrozenTag /> : noNet ? <Tooltip title={p.net?.error}><span className="pp-stag pp-stag-bad"><i />上不了网</span></Tooltip> : <IssueBadge issues={issues} />}
           {p.usage && <span className="pp-muted pp-small">{usageText(p.usage)}</span>}
@@ -246,7 +244,7 @@ export function PhonesPage() {
             <span className="pp-muted pp-small">{total} 台 · 运行 {ws.phones.filter((p) => p.hostId === h.id && p.status === 'running').length}</span>
           </div>
         )}
-        <div className="pp-grid" style={{ ['--slot-w' as string]: `${slotW}px`, ['--screen-pct' as string]: `${screenPct}%` }}>
+        <div className="pp-grid" style={{ ['--slot-w' as string]: `${slotW}px`}}>
           {mine.map((p, i) => renderPhoneCard(p, i + 1))}
           {h.online && renderNewTile(h, total + 1)}
         </div>
@@ -283,7 +281,6 @@ export function PhonesPage() {
   const displaySettings = (
     <div className="pp-display-pop">
       <div className="pp-display-row"><span>卡片大小</span><Slider min={170} max={360} value={slotW} onChange={setSlotW} tooltip={{ open: false }} /></div>
-      <div className="pp-display-row"><span>画面大小</span><Slider min={55} max={100} value={screenPct} onChange={setScreenPct} tooltip={{ open: false }} /></div>
     </div>
   )
   const columnPicker = (
@@ -449,7 +446,7 @@ function NetFrozenTag() {
   )
 }
 
-/** 卡片 / 列表上的代理：点一下直接换代理（2026-12-07 用户要求：别再进编辑翻到最后才能换）。 */
+/** 列表上的代理：点一下直接换代理（卡片上不显示，2026-12-07 用户要求去掉）（2026-12-07 用户要求：别再进编辑翻到最后才能换）。 */
 function ProxyLink({ phone, onPick, className }: { phone: Phone; onPick: (p: Phone) => void; className?: string }) {
   const ws = useWorkspace()
   return (
