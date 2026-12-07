@@ -38,7 +38,7 @@ export function PhonesPage() {
   const [query, setQuery] = usePersisted('pp.phones.query', '')
   const [selected, setSelected] = useState<string[]>([])
   const [managingGroups, setManagingGroups] = useState(false)
-  const [slotW, setSlotW] = usePersisted('pp.phones.slotW2', 168)
+  const [slotW, setSlotW] = usePersisted('pp.phones.slotW3', 150)
   // 单台投屏大小：客户端（exe）里点「打开」是独立系统窗口，由客户端按屏幕高度百分比定大小；浏览器里是网页内浮窗
   const clientWin = (window as unknown as { pp?: { getPhoneSize?: () => Promise<number>; setPhoneSize?: (pct: number) => void } }).pp
   const [floatSize, setFloatSize] = useState(floatPct)
@@ -341,7 +341,7 @@ export function PhonesPage() {
               窗口大小 = 卡片（手机画面跟着卡片等比变）；单台投屏大小 = 点「打开」弹出的浮窗，开着的也跟着变 */}
           {/* 两个滑块包在一起：放不下时整组一起换行（靠右），不会一个在上一个在下 */}
           <div className="pp-size-sliders">
-          {view === 'cards' && <div className="pp-size-slider"><span>窗口大小</span><Slider min={130} max={360} value={slotW} onChange={setSlotW} tooltip={{ open: false }} aria-label="窗口大小" /><b>{Math.round((slotW / 360) * 100)}%</b></div>}
+          {view === 'cards' && <div className="pp-size-slider"><span>窗口大小</span><Slider min={120} max={360} value={slotW} onChange={setSlotW} tooltip={{ open: false }} aria-label="窗口大小" /><b>{Math.round((slotW / 360) * 100)}%</b></div>}
           <div className="pp-size-slider"><span>单台投屏大小</span><Slider min={FLOAT_PCT_MIN} max={FLOAT_PCT_MAX} value={floatSize} onChange={changeFloatSize} tooltip={{ open: false }} aria-label="单台投屏大小" /><b>{floatSize}%</b></div>
           </div>
           {view === 'list' && <Popover trigger="click" placement="bottomRight" title="显示哪些列" content={columnPicker}><Button icon={<SettingOutlined />}>列</Button></Popover>}
