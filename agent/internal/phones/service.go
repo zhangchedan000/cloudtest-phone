@@ -168,6 +168,7 @@ type Service struct {
 	netRecheckAt map[string]time.Time
 	// nf 断网自动待机（netfreeze.go）
 	nf       netFreezer
+	audio    audioTracker          // 声音转发（audio.go，每台手机同时一路）
 	batt     tracker[batteryState] // 电池漂移状态（battery.go）
 	settings settingsTracker
 	drags    dragManager // 实时拖拽会话（drag.go，每台手机最多一个在进行）

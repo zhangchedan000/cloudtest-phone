@@ -139,6 +139,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/phones/{id}/renew", s.action(func(_ *http.Request, id string) error { return s.svc.Renew(id) }))
 	mux.HandleFunc("GET /api/phones/{id}/screen", s.screen)
 	mux.HandleFunc("GET /api/phones/{id}/stream", s.stream)
+	mux.HandleFunc("GET /api/phones/{id}/audio", s.audio)
 	mux.HandleFunc("POST /api/phones/{id}/input", s.input)
 	mux.HandleFunc("POST /api/phones/{id}/proxy", s.switchProxy)
 	mux.HandleFunc("POST /api/phones/{id}/import-params", s.importParams)

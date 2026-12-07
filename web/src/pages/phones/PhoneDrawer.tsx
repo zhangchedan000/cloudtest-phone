@@ -1,6 +1,6 @@
 import {
   AppstoreAddOutlined, AppstoreOutlined, ArrowLeftOutlined, BorderOutlined, CameraOutlined, CodeOutlined, CopyOutlined, DeleteOutlined, EditOutlined, EnvironmentOutlined, HomeOutlined, InteractionOutlined, MessageOutlined, MoreOutlined,
-  PoweroffOutlined, RedoOutlined, ReloadOutlined, RotateRightOutlined, SoundOutlined, UploadOutlined, VideoCameraOutlined
+  MutedOutlined, PoweroffOutlined, RedoOutlined, ReloadOutlined, RotateRightOutlined, SoundFilled, SoundOutlined, UploadOutlined, VideoCameraOutlined
 } from '@ant-design/icons'
 import { App, Avatar, Button, Descriptions, Drawer, Dropdown, Empty, Input, InputNumber, List, Modal, Select, Space, Spin, Switch, Tabs, Tag, Tooltip } from 'antd'
 import { api, getClipboard, openRawScreenshot, serverUrl, setClipboard, upload, type InputRequest } from '@/data/api'
@@ -10,6 +10,7 @@ import { KeyboardInput } from '@/components/KeyboardInput'
 import { ProxyCell, StatusDot } from '@/components/bits'
 import { blocksStart } from '@/data/consistency'
 import { useWorkspace } from '@/data/store'
+import { canPlayPhoneAudio, setAudioOn, useAudioOn, usePhoneAudio } from '@/data/phoneAudio'
 import type { Phone } from '@/data/types'
 import { AdbDialog } from './AdbDialog'
 import { BackupDialog } from './BackupDialog'
@@ -53,6 +54,10 @@ export function PhoneDrawer({ phone, mode = 'view', onClose, onEdit, bare = fals
     }
     lastJob.current = sig
   }, [job, message])
+  // 手机的声音在电脑上放：投屏窗口（view）开着、手机在跑、接着管家时拉声音（data/phoneAudio.ts）
+  const audioOn = useAudioOn()
+  const audioTarget = phone && mode === 'view' && ws.mode === 'live' && ws.phones.find((p) => p.id === phone.id)?.status === 'running' ? phone.id : undefined
+  usePhoneAudio(audioTarget)
   if (!phone) return null
   const live = ws.phones.find((p) => p.id === phone.id) ?? phone
   const issues = ws.issuesOf(live)
@@ -119,6 +124,9 @@ export function PhoneDrawer({ phone, mode = 'view', onClose, onEdit, bare = fals
   // 其余功能收进底栏右边的「工具」弹出，不占手机画面
   const guard = (fn: () => void) => () => (liveMode ? fn() : message.info('预览模式：接上管家程序后可用'))
   const tools = [
+    { icon: audioOn ? <SoundFilled style={{ color: 'var(--fb-accent)' }} /> : <MutedOutlined />, label: audioOn ? '声音：开' : '声音：关',
+      tip: !canPlayPhoneAudio ? '这个浏览器放不了手机的声音（请用客户端或新版 Chrome / Edge）' : audioOn ? '电脑在放这台手机的声音，点一下静音' : '已静音，点一下在电脑上放这台手机的声音',
+      onClick: () => setAudioOn(!audioOn) },
     { icon: <SoundOutlined />, label: '音量 +', tip: '音量 +', onClick: key('volume_up') },
     { icon: <SoundOutlined style={{ opacity: 0.55, transform: 'scale(0.8)' }} />, label: '音量 -', tip: '音量 -', onClick: key('volume_down') },
     { icon: <RotateRightOutlined />, label: '旋转', tip: '横竖屏切换（桌面是锁竖屏的，打开支持横屏的 App 再转）', onClick: rotate },

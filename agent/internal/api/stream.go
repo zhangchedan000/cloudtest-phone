@@ -36,3 +36,17 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 	}
 }
+
+// audio GET /api/phones/{id}/audio：手机正在播放的声音（Opus 包流，格式见 tools/audio/Audio.java），页面打开投屏窗口时拉。
+func (s *Server) audio(w http.ResponseWriter, r *http.Request) {
+	f, _ := w.(http.Flusher)
+	const ct = "application/x-pp-audio"
+	err := s.svc.AudioStream(r.Context(), r.PathValue("id"), flushWriter{w, f}, func() {
+		w.Header().Set("Content-Type", ct)
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+	})
+	if err != nil && w.Header().Get("Content-Type") != ct {
+		fail(w, err)
+	}
+}
