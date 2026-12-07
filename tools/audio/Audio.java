@@ -25,6 +25,10 @@
 //   CLASSPATH=... app_process / Audio mictest [秒]：诊断用，像普通 App 一样录麦克风几秒，打印每 0.5 秒的音量。
 //   CLASSPATH=... app_process / Audio probe：诊断用，像普通 App 一样查：有哪些声音设备、放音 / 录音实际走哪个设备、
 //   「正在录音 / 正在放音」列表里看得到什么（2026-12-07 用户要求核对「App 看到的是不是手机自己的扬声器和麦克风」）。
+//
+// 新版声卡驱动（host/audio/audio_hw.c，2026-12-07）：镜像里带了它的手机，扬声器 / 麦克风本身就接到两个本机通道
+// （抽象 unix socket @pp-audio-out / @pp-audio-in），放音、录音都不用再绕「远程混音」，App 看到的始终是内置扬声器 / 内置麦克风。
+// 小程序先连这两个通道，连不上（旧镜像）再退回上面的老办法。管家和管理页不用管是哪种。
 // 编译：tools/audio/build.sh。
 
 import android.content.AttributionSource;
@@ -32,6 +36,8 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.pm.ApplicationInfo;
 import android.media.AudioFormat;
+import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
 import android.media.AudioAttributes;
 import android.media.AudioManager;
 import android.media.AudioRecord;
@@ -186,8 +192,21 @@ public final class Audio {
         }
     }
 
+    // 连新版声卡驱动的通道；连不上（旧镜像、驱动没起来）返回 null。
+    static LocalSocket halConnect(String name) {
+        try {
+            LocalSocket s = new LocalSocket();
+            s.connect(new LocalSocketAddress(name, LocalSocketAddress.Namespace.ABSTRACT));
+            return s;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
     static void run(String codecName, int bitRate) throws IOException {
-        AudioRecord rec = openRecord();
+        LocalSocket hal = halConnect("pp-audio-out");
+        final DataInputStream halIn = hal != null ? new DataInputStream(hal.getInputStream()) : null;
+        AudioRecord rec = hal == null ? openRecord() : null;
         MediaCodec enc = "pcm".equals(codecName) ? null : openOpus(bitRate);
         DataOutputStream out = new DataOutputStream(new BufferedOutputStream(new FileOutputStream(FileDescriptor.out), 1 << 14));
         out.writeBytes("PPA1");
@@ -195,15 +214,21 @@ public final class Audio {
         out.writeInt(SAMPLE_RATE);
         out.writeByte(CHANNELS);
         out.flush();
-        rec.startRecording();
-        System.err.println("开始录：" + (enc != null ? "opus " + bitRate : "pcm"));
+        if (rec != null) rec.startRecording();
+        System.err.println("开始录：" + (enc != null ? "opus " + bitRate : "pcm") + (hal != null ? "（声卡驱动通道）" : "（远程混音）"));
 
         byte[] pcm = new byte[CHUNK];
         long frames = 0; // 已读的采样帧数（算时间戳）
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         byte[] pkt = new byte[0];
         while (true) {
-            int n = rec.read(pcm, 0, pcm.length);
+            int n;
+            if (halIn != null) { // 驱动送来的就是 48k 立体声 PCM16；凑满 20 ms 再编码（没在放声音时这里会等着）
+                halIn.readFully(pcm, 0, pcm.length);
+                n = pcm.length;
+            } else {
+                n = rec.read(pcm, 0, pcm.length);
+            }
             if (n < 0) throw new IOException("录音读失败：" + n);
             if (n == 0) continue;
             long pts = frames * 1_000_000L / SAMPLE_RATE;
@@ -250,6 +275,18 @@ public final class Audio {
     static final int ROUTE_FLAG_LOOP_BACK = 2;                // AudioMix
 
     static void mic() throws Exception {
+        LocalSocket hal = halConnect("pp-audio-in");
+        if (hal != null) { // 新版声卡驱动：电脑的声音直接写给「内置麦克风」
+            System.err.println("麦克风注入就绪（声卡驱动通道）");
+            java.io.OutputStream o = hal.getOutputStream();
+            java.io.InputStream in = new FileInputStream(FileDescriptor.in);
+            byte[] b = new byte[CHUNK / 2];
+            try {
+                for (int n; (n = in.read(b)) >= 0; ) if (n > 0) o.write(b, 0, n);
+            } finally {
+                System.exit(0);
+            }
+        }
         AudioFormat fmt = new AudioFormat.Builder()
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                 .setSampleRate(SAMPLE_RATE)
