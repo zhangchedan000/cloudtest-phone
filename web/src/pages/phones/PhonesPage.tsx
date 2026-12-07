@@ -1,4 +1,4 @@
-import { AppstoreAddOutlined, AppstoreOutlined, CaretRightOutlined, ControlOutlined, DeleteOutlined, EditOutlined, LockOutlined, PauseOutlined, PlusOutlined, PoweroffOutlined, ReloadOutlined, SearchOutlined, SettingOutlined, SwapOutlined, TeamOutlined, UnlockOutlined, UnorderedListOutlined, UpOutlined, UploadOutlined } from '@ant-design/icons'
+import { AppstoreAddOutlined, AppstoreOutlined, CaretRightOutlined, ControlOutlined, DeleteOutlined, EditOutlined, LockOutlined, MobileOutlined, PauseOutlined, PlusOutlined, PoweroffOutlined, ReloadOutlined, SearchOutlined, SettingOutlined, SwapOutlined, TeamOutlined, UnlockOutlined, UnorderedListOutlined, UpOutlined, UploadOutlined } from '@ant-design/icons'
 import { Alert, App, Button, Checkbox, Dropdown, Empty, Input, Modal, Popover, Segmented, Select, Slider, Space, Table, Tag, Tooltip } from 'antd'
 import { useMemo, useRef, useState } from 'react'
 import { batchUpload, type BatchResult } from '@/data/api'
@@ -278,11 +278,6 @@ export function PhonesPage() {
   const columns = allColumns.filter((c) => !hiddenCols.includes(String(c.key)))
   const tableWidth = columns.reduce((n, c) => n + Number(c.width ?? 120), 0)
 
-  const displaySettings = (
-    <div className="pp-display-pop">
-      <div className="pp-display-row"><span>卡片大小</span><Slider min={170} max={360} value={slotW} onChange={setSlotW} tooltip={{ open: false }} /></div>
-    </div>
-  )
   const columnPicker = (
     <div className="pp-display-pop">
       {OPTIONAL.map((c) => (
@@ -333,7 +328,8 @@ export function PhonesPage() {
           {ws.hosts.length > 1 && <Select style={{ width: 150 }} value={hostId} onChange={setHostId} options={[{ value: 'all', label: '全部机器' }, ...ws.hosts.map((h) => ({ value: h.id, label: `${h.online ? '' : '（离线）'}${h.name}` }))]} />}
           <Select style={{ width: 140 }} value={groupId} onChange={setGroupId} options={[{ value: 'all', label: '全部分组' }, ...ws.groups.map((g) => ({ value: `${g.serverId ?? 'local'}|${g.id}`, label: ws.servers.length ? `${g.name}（${ws.serverName(g.serverId)}）` : g.name }))]} />
           <Input allowClear prefix={<SearchOutlined />} placeholder="名称 / 机型" value={query} onChange={(e) => setQuery(e.target.value)} style={{ width: 170 }} />
-          {view === 'cards' && <Popover trigger="click" placement="bottomRight" title="显示设置" content={displaySettings}><Tooltip title="显示设置"><Button icon={<SettingOutlined />} aria-label="显示设置" /></Tooltip></Popover>}
+          {/* 卡片大小滑块直接放在工具栏上（2026-12-07 用户找不到藏在齿轮里的滑块）；手机画面跟着卡片等比变 */}
+          {view === 'cards' && <Tooltip title="拖动调整手机画面大小"><div className="pp-size-slider"><MobileOutlined /><Slider min={170} max={360} value={slotW} onChange={setSlotW} tooltip={{ open: false }} aria-label="手机画面大小" /></div></Tooltip>}
           {view === 'list' && <Popover trigger="click" placement="bottomRight" title="显示哪些列" content={columnPicker}><Button icon={<SettingOutlined />}>列</Button></Popover>}
         </>}
       </div>
