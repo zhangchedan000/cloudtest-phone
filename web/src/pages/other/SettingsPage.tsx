@@ -154,7 +154,7 @@ export function SettingsPage() {
             : latest?.canUpdate
               ? <Button type="primary" icon={<CloudDownloadOutlined />} onClick={upgrade}>立即升级</Button>
               : checkFailed ? <Space><span className="pp-danger-text">没查到</span><Button size="small" icon={<ReloadOutlined />} loading={checking} onClick={checkUpdate}>重新检查</Button></Space>
-                : latest ? <span className="pp-set-ok"><CheckCircleFilled /> 已是最新</span> : <span className="pp-muted">—</span>} />
+                : latest ? <Space><span className="pp-set-ok"><CheckCircleFilled /> 已是最新</span><Button size="small" icon={<ReloadOutlined />} loading={checking} onClick={checkUpdate}>重新检查</Button></Space> : <span className="pp-muted">—</span>} />
       </section>
     </div>
   )
