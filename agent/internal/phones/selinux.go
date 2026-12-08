@@ -173,6 +173,20 @@ func (s *Service) relabelDataOnce(ctx context.Context, id string) {
 	log.Printf("手机 %s：/data 按 SELinux 规则重打了标签（第一次开 SELinux）", id)
 }
 
+// relabelSystemProductApp 开了真 SELinux 的手机：个别镜像（14-gms-wifi-tel-resign-apps）里
+// /system/product/app 目录的 SELinux 标签是 unlabeled——踩坑 #229：#191/#192 废弃的 add-oaid 镜像方案
+// 最后一步 docker COPY 了个 PpMsa 进去没打标，顺带把父目录也弄成了 unlabeled。桌面（platform_app 域）策略不允许
+// search 一个 unlabeled 目录 → 读不到它下面所有 App 的 APK → 抽屉里闹钟/日历/相机/图库/短信/搜索/输入法等
+// 显示成「默认机器人图标 + 包名」（App 本身能装能跑，纯显示问题）。开机 restorecon 这一个目录补回 system_file
+// （标签已对就是空操作，一个目录很快）；放在可写层 inode 的 xattr 上，重启在、重建没，所以每次开机都补一下。
+func (s *Service) relabelSystemProductApp(ctx context.Context, id string) {
+	sock := s.cmdSock(containerName(id))
+	if sock == "" {
+		return
+	}
+	_, _ = s.run.Run(ctx, s.cfg.InitHelper, "pp-cmdc", sock, "--", "restorecon", "/system/product/app")
+}
+
 // selinuxBind 开机时：这台手机要开 SELinux 就准备好命令套接字目录，返回要加的挂载（不开返回空）。
 func (s *Service) selinuxBind(ctx context.Context, id, image string, entrypoint []string) string {
 	if s.cfg.SELinux == "" || entrypoint == nil || s.imageLabel(ctx, image, "prism.selinux") == "" {

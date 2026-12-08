@@ -313,6 +313,7 @@ func (s *Service) applyFakes(ctx context.Context, id string) {
 	_, _ = s.run.Run(ctx, "docker", "exec", name, "rmdir", fakeMount)
 	s.relabelPhone(ctx, id, applied) // 开了真 SELinux 的手机：刚挂上的伪造文件补标签（踩坑 #135）
 	s.relabelDataOnce(ctx, id)
+	s.relabelSystemProductApp(ctx, id) // /system/product/app 目录标签被 add-oaid 残留弄成 unlabeled，补回去（踩坑 #229）
 	s.fakes.set(id, FakeStatus{State: "applied", Applied: applied, Skipped: skipped})
 }
 
