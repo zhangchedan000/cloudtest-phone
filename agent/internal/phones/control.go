@@ -310,10 +310,15 @@ func (s *Service) Input(ctx context.Context, id string, req InputRequest) error 
 		return err
 	}
 	// 点击走手机里的虚拟触摸屏（像真手指，见 internal/touch）；没有触摸屏（老镜像、没开传感器）再用 input 命令。
-	// 滑动不走虚拟触摸屏：谷歌桌面会把我们注入的滑动误判成原地长按、弹出壁纸/小组件菜单（踩坑 #181），
-	// 所以滑动统一用安卓 input swipe（injectInputEvent，桌面翻页/开抽屉都正常）。
 	if req.Kind == "tap" && s.cfg.Sensors {
 		if err := s.touchInput(ctx, id, req); err == nil {
+			return nil
+		}
+	}
+	// 滑动走注入小程序：像真手指（FINGER、压力/面积抖动、人手曲线、来源设备号顶成 fts_ts），和点击对齐，
+	// 又因为是框架注入、不碰 #181 谷歌桌面误判长按的坑（swipeinject.go）。跑不起来（老镜像/个别版本）退回下面的 input swipe。
+	if req.Kind == "swipe" && s.cfg.Sensors {
+		if err := s.swipeInject(ctx, id, req); err == nil {
 			return nil
 		}
 	}
