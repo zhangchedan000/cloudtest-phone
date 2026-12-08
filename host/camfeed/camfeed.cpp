@@ -10,7 +10,10 @@
 //     - GetPixelElectrons()         返回当前像素的「电子数」数组，然后内部 x++
 //     - GetPixelElectronsColumn()   旋转/录像列优先路径，返回后内部 y++
 //   这个预编译 .so 用 PLT 调自己这几个符号（BIND_NOW 但没 -Bsymbolic，经 readelf
-//   核实可被抢占），所以用 LD_PRELOAD 把本 .so 顶在前面，这三个符号就被我们接管。
+//   核实可被抢占）。注入方式不是 LD_PRELOAD——摄像头 provider 是 AT_SECURE 进程
+//   （.rc 带 capabilities + user system），bionic 对它忽略 LD_PRELOAD。改用：本 .so 编译时
+//   带 -z global（DF_1_GLOBAL），再用 patchelf 把它加成 provider 启动必载的 libgooglecamerahal.so
+//   的 DT_NEEDED；开机随之加载、DF_1_GLOBAL 让符号进「全局组」，就抢占了后 dlopen 的 impl 的三函数。
 //   我们完全自己产出像素电子数，不碰原 EmulatedScene 对象内部（只拿 this 当分表键）。
 //
 //   下游换算（见 AOSP EmulatedSensor.cpp，已核实）：
@@ -30,7 +33,7 @@
 // 冲突。只用 libc + pthread + liblog，-nostdlib++ 直接编（和 host/nfc 一个套路）。
 //
 // 编译：host/build-camfeed-hal.sh（系统 clang + NDK sysroot，arm64）。
-// 入镜像：host/build-camfeed-image.sh（放 /vendor/lib64 + 改 provider .rc 加 setenv LD_PRELOAD + SELinux 打标签）。
+// 入镜像：host/build-camfeed-image.sh（放 /vendor/lib64 + patchelf 把它加成 libgooglecamerahal.so 的 NEEDED + SELinux 打标签）。
 
 #include <stdint.h>
 #include <stdlib.h>

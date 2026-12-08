@@ -57,6 +57,7 @@ clang++ \
   -L "$SYS/usr/lib/aarch64-linux-android" \
   -fuse-ld=lld \
   -Wl,--gc-sections -Wl,-s \
+  -Wl,-z,global \
   "$SRC/camfeed.cpp" \
   -llog \
   -o "$LIB"
