@@ -65,6 +65,26 @@ func (s *Server) uploadFile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": remote})
 }
 
+// getCameraFrame 查这台手机当前有没有设自定义摄像头画面。
+func (s *Server) getCameraFrame(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"custom": s.svc.HasCameraFrame(r.PathValue("id"))})
+}
+
+// setCameraFrame 上传一张图片当这台手机的摄像头画面（相机预览/拍照显示它）。手机要在跑。
+func (s *Server) setCameraFrame(w http.ResponseWriter, r *http.Request) {
+	part, err := firstFile(w, r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	defer part.Close()
+	if err := s.svc.SetCameraFrame(r.Context(), r.PathValue("id"), part); err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "custom": true})
+}
+
 // batchIDs 从 ?ids=a,b,c 取手机 ID。
 func batchIDs(r *http.Request) []string {
 	var ids []string

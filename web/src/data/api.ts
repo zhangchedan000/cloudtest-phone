@@ -186,6 +186,9 @@ export const api = {
   clearLocation: (id: string) => call<{ ok: boolean }>('DELETE', `/phones/${id}/location`),
   sendSMS: (id: string, sender: string, body: string) => call<{ ok: boolean }>('POST', `/phones/${id}/sms`, { sender, body }),
   shake: (id: string) => call<{ ok: boolean }>('POST', `/phones/${id}/shake`),
+  /** 摄像头画面：查当前有没有设自定义图 / 清掉回默认场景。上传用 upload('/phones/{id}/camera-frame', file)。 */
+  cameraFrame: (id: string) => call<{ custom: boolean }>('GET', `/phones/${id}/camera-frame`),
+  clearCameraFrame: (id: string) => call<{ ok: boolean }>('DELETE', `/phones/${id}/camera-frame`),
   /** 在线升级：查当前版本 / GitHub 最新版本 / 能不能升。 */
   updateStatus: (sid?: string) => call<{ current: string; latest?: string; canUpdate: boolean; note?: string; upgrading: boolean }>('GET', '/update', undefined, sid),
   /** 开始在线升级（下载→SHA 校验→后台换新重启→失败回滚）。 */

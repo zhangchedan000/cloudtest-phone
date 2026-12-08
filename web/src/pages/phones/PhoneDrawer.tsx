@@ -1,6 +1,6 @@
 import {
   AppstoreAddOutlined, AppstoreOutlined, ArrowLeftOutlined, BorderOutlined, CameraOutlined, CodeOutlined, CopyOutlined, DeleteOutlined, EditOutlined, EnvironmentOutlined, HomeOutlined, AudioMutedOutlined, AudioOutlined, InteractionOutlined, MessageOutlined, MoreOutlined,
-  MutedOutlined, PoweroffOutlined, RedoOutlined, ReloadOutlined, RotateRightOutlined, SoundFilled, SoundOutlined, UploadOutlined, VideoCameraOutlined
+  MutedOutlined, PictureOutlined, PoweroffOutlined, RedoOutlined, ReloadOutlined, RotateRightOutlined, SoundFilled, SoundOutlined, UploadOutlined, VideoCameraOutlined
 } from '@ant-design/icons'
 import { App, Avatar, Button, Descriptions, Drawer, Dropdown, Empty, Input, InputNumber, List, Modal, Select, Space, Spin, Switch, Tabs, Tag, Tooltip } from 'antd'
 import { api, getClipboard, openRawScreenshot, serverUrl, setClipboard, upload, type InputRequest } from '@/data/api'
@@ -35,6 +35,7 @@ export function PhoneDrawer({ phone, mode = 'view', onClose, onEdit, bare = fals
   const [appsOpen, setAppsOpen] = useState(false)
   const [locOpen, setLocOpen] = useState(false)
   const [smsOpen, setSmsOpen] = useState(false)
+  const [camOpen, setCamOpen] = useState(false)
   const [adbOpen, setAdbOpen] = useState(false)
   const [groupModal, setGroupModal] = useState(false)
   const [proxyModal, setProxyModal] = useState(false)
@@ -146,6 +147,7 @@ export function PhoneDrawer({ phone, mode = 'view', onClose, onEdit, bare = fals
     { icon: <EnvironmentOutlined />, label: '定位', tip: '虚拟定位（给手机设一个假的 GPS 位置）', onClick: guard(() => setLocOpen(true)) },
     { icon: <MessageOutlined />, label: '收短信', tip: '收短信（填一条内容，手机就收到一条，进短信 App）', onClick: guard(() => setSmsOpen(true)) },
     { icon: <InteractionOutlined />, label: '摇一摇', tip: '摇一摇（让手机抖一下，触发 App 的摇一摇）', onClick: guard(() => void api.shake(live.id).then(() => message.success('摇了一下')).catch((e: Error) => message.error(e.message))) },
+    { icon: <PictureOutlined />, label: '摄像头画面', tip: '给这台手机的相机喂一张图（相机预览、拍照都会显示它）：扫码、人脸核验、展示商品都用它。不设就是默认画面。', onClick: guard(() => setCamOpen(true)) },
     { icon: <AppstoreAddOutlined />, label: '装 APK', tip: '安装 APK（也可以直接把 APK 拖进窗口）', onClick: guard(() => apkInput.current?.click()) },
     { icon: <CopyOutlined />, label: '剪贴板', tip: '剪贴板（电脑 ↔ 手机互相复制，支持中文）', onClick: guard(() => setClipOpen(true)) },
     { icon: <CodeOutlined />, label: 'ADB', tip: 'ADB 连接命令（复制到自己电脑上用）', onClick: guard(() => setAdbOpen(true)) }
@@ -249,6 +251,7 @@ export function PhoneDrawer({ phone, mode = 'view', onClose, onEdit, bare = fals
           <AppsDialog open={appsOpen} phoneId={live.id} onClose={() => setAppsOpen(false)} />
           <LocationDialog open={locOpen} phoneId={live.id} onClose={() => setLocOpen(false)} />
           <SmsDialog open={smsOpen} phoneId={live.id} onClose={() => setSmsOpen(false)} />
+          <CameraFrameDialog open={camOpen} phoneId={live.id} running={running} onClose={() => setCamOpen(false)} />
           <Modal open={proxyModal} onCancel={() => setProxyModal(false)} footer={null} destroyOnHidden width={360} title="切换代理">
             <ProxySwitcher phone={live} />
             <p className="pp-muted pp-small" style={{ marginTop: 10 }}>换了之后，开着的手机时区会马上跟着换。</p>
@@ -493,6 +496,45 @@ function LocationDialog({ open, phoneId, onClose }: { open: boolean; phoneId: st
 }
 
 /** 收短信：填一条短信内容，手机就「收到」一条（2026-11-27 用户要求，对齐魔云腾）。 */
+function CameraFrameDialog({ open, phoneId, running, onClose }: { open: boolean; phoneId: string; running: boolean; onClose: () => void }) {
+  const { message } = App.useApp()
+  const fileRef = useRef<HTMLInputElement>(null)
+  const [custom, setCustom] = useState(false)
+  const [busy, setBusy] = useState('')
+  useEffect(() => {
+    if (!open) return
+    setBusy('')
+    api.cameraFrame(phoneId).then((r) => setCustom(r.custom)).catch(() => setCustom(false))
+  }, [open, phoneId])
+  const pick = async (file: File | undefined) => {
+    if (!file) return
+    if (!running) { message.warning('手机没开机：相机画面要在运行时才能设，先开机'); return }
+    try {
+      setBusy(`${file.name} 0%`)
+      await upload(`/phones/${phoneId}/camera-frame`, file, (p) => setBusy(`${file.name} ${p}%${p === 100 ? '，处理中…' : ''}`))
+      setCustom(true)
+      message.success('相机画面已设好，打开相机就能看到（已经开着的相机 App 退出重进一下）')
+    } catch (e) { message.error((e as Error).message) } finally { setBusy('') }
+  }
+  const clear = async () => {
+    try { await api.clearCameraFrame(phoneId); setCustom(false); message.success('已恢复默认相机画面') }
+    catch (e) { message.error((e as Error).message) }
+  }
+  return (
+    <Modal open={open} onCancel={onClose} footer={null} destroyOnHidden width={440} title="摄像头画面">
+      <p className="pp-muted pp-small">给这台手机的相机喂一张图：相机预览、拍照、扫码看到的都是它（相当于一张「虚拟摄像头」画面）。常用来扫码、人脸核验、展示商品。不设就是默认画面。</p>
+      <p className="pp-small" style={{ margin: '8px 0' }}>当前：{custom ? <b style={{ color: 'var(--fb-accent)' }}>已设自定义画面</b> : '默认画面'}</p>
+      <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => { void pick(e.target.files?.[0]); e.target.value = '' }} />
+      <Space style={{ marginTop: 8 }}>
+        <Button type="primary" icon={<UploadOutlined />} loading={!!busy} disabled={!running} onClick={() => fileRef.current?.click()}>{busy || '选图上传'}</Button>
+        {custom && <Button icon={<DeleteOutlined />} onClick={clear}>恢复默认</Button>}
+      </Space>
+      {!running && <p className="pp-muted pp-small" style={{ marginTop: 10 }}>手机没开机，先开机再设。</p>}
+      <p className="pp-muted pp-small" style={{ marginTop: 10 }}>支持 jpg/png/gif。图会自动缩放、摆正铺进相机画面（保持比例、周围补黑，扫码不变形）。换图随时再点「选图上传」即可。</p>
+    </Modal>
+  )
+}
+
 function SmsDialog({ open, phoneId, onClose }: { open: boolean; phoneId: string; onClose: () => void }) {
   const { message } = App.useApp()
   const [sender, setSender] = useState('10086')
