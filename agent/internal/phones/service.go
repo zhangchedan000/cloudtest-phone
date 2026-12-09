@@ -1525,21 +1525,13 @@ func (s *Service) removeTraces(ctx context.Context, name string) {
 		}
 		time.Sleep(time.Second)
 	}
-	// 启动器（/pp-init）开机后用不着了。喂数据进程现在从 memfd 跑、不再占着它（踩坑 #87），但容器里这个 bind
-	// mount 要过一阵（有时几分钟）才卸得掉，卸掉之前 rm 一直报「忙」。所以单独盯久一点（最多 10 分钟，每 3 秒
-	// 试一次），用退出码表示删没删掉（删掉 exit 0 就停）——否则偶尔残留一个 0 字节空文件（踩坑 #87 的尾巴）。
-	// 这是在后台 goroutine 里跑的，盯久不影响开机；rm 很便宜、删过也没事。
-	cmd := "umount -l " + initMount + " 2>/dev/null; rm -f " + initMount + " 2>/dev/null; [ -e " + initMount + " ] && exit 1 || exit 0"
-	deadline = time.Now().Add(10 * time.Minute)
-	for {
-		if _, err := s.run.Run(ctx, "docker", "exec", name, "sh", "-c", cmd); err == nil {
-			return
-		}
-		if time.Now().After(deadline) || ctx.Err() != nil {
-			return
-		}
-		time.Sleep(3 * time.Second)
-	}
+	// 启动器（/pp-init）开机后用不着了。喂数据进程现在从 memfd 跑、不再占着它（踩坑 #87），但这个 bind
+	// mount 是惰性卸载：umount -l 立刻返回，底下那棵 /data 子树要过一阵（有时几分钟）才真正落定；落定那一刻
+	// 内核会把挂载点（这里是个 0 字节空文件）重建一次、然后永久留着（踩坑 #238）。所以先立刻卸一次、删一次，
+	// 再交给后台「盯梢」goroutine：在落定窗口内每隔几秒看一眼，一出现就删，窗口盖过最坏落定时间。
+	_, _ = s.run.Run(ctx, "docker", "exec", name, "umount", "-l", initMount)
+	_, _ = s.run.Run(ctx, "docker", "exec", name, "rm", "-f", initMount)
+	go reapStagingLeftover(s.run, name, initMount, "rm", "-f")
 }
 
 // cpuVariant 开发机 / 板子 CPU 对应的核心类型（见 disguiseProps）。

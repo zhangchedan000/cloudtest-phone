@@ -316,39 +316,51 @@ func (s *Service) applyFakes(ctx context.Context, id string) {
 	s.fakes.set(id, FakeStatus{State: "applied", Applied: applied, Skipped: skipped})
 }
 
-// unmountAndRemove 卸掉临时挂载点，再把空目录彻底删掉，不在容器里留痕迹。
-// 实测时序（踩坑 #238，在板子上逐秒观测得出）：
-//   - umount -l 惰性卸载后，rmdir 很快就能把空目录删掉（这一步没问题）；
-//   - 但 /data 是 shared 挂载，惰性卸载要向对等挂载传播、几秒后才落定，落定那一下内核会把这个
-//     挂载点空目录「重新建出来」一次，之后它就是个普通空目录，没人再动它；
-//   - 老代码 rmdir 一成功就 return，正好赶在那次重建之前，于是容器里留下一个空的 /data/.ppf。
-// 而 /data 是 0771——App 列不了目录、但能按名字 stat 到它 → 这个空目录成了固定路径破绽。
-// 所以这里每轮都 rmdir 删一次（在就删掉，不在 rmdir 自己报错、无所谓），再探一下它在不在：
-// 要求连续 ~10s 探不到才算彻底删干净（盖过惰性卸载落定后的那次重建，重建一冒头就会被下一轮 rmdir 收掉）。
-// 要是一直删不掉（比如还没落定、rmdir 撞 EBUSY），探测一直看得到，就接着删，直到 ~60s 上限；
-// 真删不干净才打日志，留给下次开机 resume 收尾（resume 里对空目录也会 rmdir，那时落定早结束，一次就删掉）。
 var (
-	fakeCleanupPoll   = 400 * time.Millisecond // 每轮 rmdir + 探测的间隔
-	fakeCleanupSettle = 25                     // 连续这么多轮探不到才算干净（×poll ≈ 10s）
-	fakeCleanupMaxTry = 150                    // 总轮数上限（×poll ≈ 60s）
+	fakeReapPoll   = 5 * time.Second  // 后台盯梢：每隔多久看一眼临时挂载点在不在
+	fakeReapWindow = 10 * time.Minute // 后台盯梢总时长（盖过惰性卸载最坏落定时间）
 )
 
+// unmountAndRemove 卸掉临时挂载点，再把留下的空目录删干净，不在容器里留 App 能 stat 到的痕迹。
+// 实测时序（踩坑 #238，在板子上逐秒观测得出）：umount -l 惰性卸载后 rmdir 很快能删掉空目录；但 /data
+// 是 shared 挂载，惰性卸载要向对等挂载传播、过 1~几分钟才落定，落定那一下内核会把这个挂载点空目录
+// 「重建一次」，之后它就是个普通空目录、没人再动——而 /data 0771，App 列不了目录却能按名字 stat 到它，
+// 于是成了固定路径破绽。盯梢的难点：重建可能在 applyFakes 结束后好几分钟才发生，且时机飘忽，用「连续
+// 探不到就收工」会在重建之前误判收工。所以：先立刻卸+删一次（常见情况就干净了），再甩个后台盯梢
+// reapStagingLeftover，在足够长的窗口里只要它冒头就删，稳稳收掉落定后那一次重建。
 func unmountAndRemove(ctx context.Context, run Runner, name, dir string) {
 	_, _ = run.Run(ctx, "docker", "exec", name, "umount", "-l", dir)
-	goneStreak := 0
-	for i := 0; i < fakeCleanupMaxTry; i++ {
-		_, _ = run.Run(ctx, "docker", "exec", name, "rmdir", dir) // 在就删掉；不在 rmdir 报错，忽略
-		if _, err := run.Run(ctx, "docker", "exec", name, "sh", "-c", "[ -e "+dir+" ]"); err != nil {
-			goneStreak++
-			if goneStreak >= fakeCleanupSettle {
-				return
-			}
-		} else {
-			goneStreak = 0 // 还在（落定未完 / 又被重建），继续删
-		}
-		time.Sleep(fakeCleanupPoll)
+	_, _ = run.Run(ctx, "docker", "exec", name, "rmdir", dir) // 立刻删一次（已卸载且空就删掉；没卸完 rmdir 自己报错，交给盯梢）
+	go reapStagingLeftover(run, name, dir, "rmdir")
+}
+
+// reapStagingLeftover 后台盯着临时挂载点 dir：在 fakeReapWindow 内每隔 fakeReapPoll 看它在不在，
+// 一冒头就用 removeArgs 删掉（目录传 "rmdir"、文件传 "rm","-f"；rmdir/rm 只删空的/文件，挂载还在时会
+// 自己报错、不会误删）。专收惰性卸载落定后那一次重建（踩坑 #238）。用自己的 Background ctx、别被开机流程
+// 取消；只读/删这一个路径，很轻。窗口到了还在就打日志，留给下次开机 resume 收尾。
+func reapStagingLeftover(run Runner, name, dir string, removeArgs ...string) {
+	if fakeReapWindow <= 0 { // 窗口 ≤0（只在单测里）：不盯梢、不发任何命令，直接收工
+		return
 	}
-	log.Printf("清理临时挂载点 %s：没能彻底删干净（惰性卸载反复重建？），留给下次开机 resume 收尾", dir)
+	ctx := context.Background()
+	remove := func() { _, _ = run.Run(ctx, "docker", append(append([]string{"exec", name}, removeArgs...), dir)...) }
+	exists := func() bool {
+		_, err := run.Run(ctx, "docker", "exec", name, "sh", "-c", "[ -e "+dir+" ]")
+		return err == nil
+	}
+	deadline := time.Now().Add(fakeReapWindow)
+	for time.Now().Before(deadline) {
+		if exists() {
+			remove()
+		}
+		time.Sleep(fakeReapPoll)
+	}
+	if exists() {
+		remove()
+		if exists() {
+			log.Printf("清理临时挂载点 %s：盯了 %v 还没删干净，留给下次开机 resume 收尾", dir, fakeReapWindow)
+		}
+	}
 }
 
 // fakeTargets 读伪造目录里每个文件对应容器里的哪个路径（生成时的映射，开机后要用）。

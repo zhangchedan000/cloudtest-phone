@@ -104,11 +104,11 @@ func (r *fakeRunner) Run(_ context.Context, name string, args ...string) (string
 	return "", nil
 }
 
-// 测试里把清理临时挂载点的轮询间隔清零，别让单测真等 10s（踩坑 #238）。
+// 测试里把「后台盯梢临时挂载点」的窗口清零，别让单测真等几分钟（踩坑 #238）：
+// 窗口为 0 时盯梢 goroutine 只做一次收尾探测（假执行器报「不在」）就退出。
 func init() {
-	fakeCleanupPoll = 0
-	fakeCleanupSettle = 2
-	fakeCleanupMaxTry = 5
+	fakeReapWindow = 0
+	fakeReapPoll = 0
 }
 
 func addProxy(t *testing.T, st *store.Store, id string, ok bool) {
