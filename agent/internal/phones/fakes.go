@@ -317,17 +317,20 @@ func (s *Service) applyFakes(ctx context.Context, id string) {
 }
 
 // unmountAndRemove 卸掉临时挂载点，再把空目录删干净，不在容器里留痕迹。
-// umount -l 是惰性卸载：马上返回，但内核还在后台把挂载收尾，紧接着 rmdir 会撞上 EBUSY 删不掉。
-// 留下的空目录不是「App 看不到」——/data 是 0771，App 列不了目录、但能按名字 stat 到它，就成了
-// 固定路径破绽（踩坑 #237 实测 /data/.ppf）。所以惰性卸载后重试 rmdir，直到目录真被删掉（≈5s 封顶）。
+// umount -l 是惰性卸载：马上返回，但内核要等挂载点上最后一个引用释放才真正卸完，这中间 rmdir 撞 EBUSY。
+// 实测这个中转目录的惰性卸载要「十几秒」才落定（踩坑 #238：以前只重试 5s 就放弃，落定后没人再删，
+// 留个空目录；而 /data 是 0771，App 列不了目录、但能按名字 stat 到它 → 成了固定路径破绽）。
+// 留下的空目录删不掉就是破绽，所以重试 rmdir 到成功为止、给足 ~30s 盖过惰性卸载的落定时间；
+// 真删不掉（落定超时 / 目录非空）就打日志，留给下次开机的 resume 收尾（resume 里对空目录也会 rmdir）。
 func unmountAndRemove(ctx context.Context, run Runner, name, dir string) {
 	_, _ = run.Run(ctx, "docker", "exec", name, "umount", "-l", dir)
-	for i := 0; i < 25; i++ {
+	for i := 0; i < 60; i++ {
 		if _, err := run.Run(ctx, "docker", "exec", name, "rmdir", dir); err == nil {
 			return
 		}
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(500 * time.Millisecond)
 	}
+	log.Printf("清理临时挂载点 %s：30s 内没删掉（惰性卸载可能还没落定），留给下次开机 resume 收尾", dir)
 }
 
 // fakeTargets 读伪造目录里每个文件对应容器里的哪个路径（生成时的映射，开机后要用）。
