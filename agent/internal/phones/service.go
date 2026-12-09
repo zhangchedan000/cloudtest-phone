@@ -1066,12 +1066,12 @@ func (s *Service) startLocked(ctx context.Context, id string) error {
 	if s.cfg.Lxcfs {
 		binds = append(binds, lxcfsProc+":"+lxcfsMount+":ro")
 	}
+	// 伪造文件不再用开机只读 bind 挂到 /data/.ppf（那种挂载会被 zygote 复制进每个 App 的挂载命名空间、
+	// 系统视角删不掉 App 视角里的那份，踩坑 #238）。这里只负责生成；开机后由 applyFakes 用 docker cp
+	// 拷成普通文件、bind 到各目标、再 rm 掉中转目录。
 	hasFakes, err := s.prepareFakes(*p, st)
 	if err != nil {
 		return fmt.Errorf("生成伪造文件：%w", err)
-	}
-	if hasFakes {
-		binds = append(binds, s.fakeDir(p.ID)+":"+fakeMount+":ro")
 	}
 	// 每次开机重建容器（/data 在外面，不受影响），保证最新参数生效。
 	name := containerName(p.ID)

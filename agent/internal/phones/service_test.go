@@ -338,9 +338,9 @@ func TestStartMountsFakeFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := fd.created["pp-"+p.ID]
-	// binds：/data、3 条多开 binder、伪造目录。用 Contains 判断（不写死顺序/数量）。
-	if !strings.Contains(strings.Join(spec.Binds, " "), ":"+fakeMount+":ro") {
-		t.Fatalf("伪造目录没挂进容器：%v", spec.Binds)
+	// 伪造文件不再用开机 bind 挂到 /data/.ppf（会漏进 App 命名空间，踩坑 #238）：binds 里不该再有这条。
+	if strings.Contains(strings.Join(spec.Binds, " "), ":"+fakeMount) {
+		t.Fatalf("不该再用开机 bind 挂伪造目录：%v", spec.Binds)
 	}
 	cpuinfo, err := os.ReadFile(filepath.Join(svc.fakeDir(p.ID), "cpuinfo"))
 	if err != nil {
@@ -359,7 +359,7 @@ func TestStartMountsFakeFiles(t *testing.T) {
 	}
 	r := svc.run.(*fakeRunner)
 	joined := strings.Join(r.calls, "\n")
-	for _, want := range []string{"mount -o bind " + fakeMount + "/cpuinfo /proc/cpuinfo", "mount -o bind " + fakeMount + "/proc_version /proc/version", "umount -l " + fakeMount, "rmdir " + fakeMount} {
+	for _, want := range []string{"docker cp " + svc.fakeDir(p.ID) + "/. pp-" + p.ID + ":" + fakeMount, "mount -o bind " + fakeMount + "/cpuinfo /proc/cpuinfo", "mount -o bind " + fakeMount + "/proc_version /proc/version", "rm -rf " + fakeMount} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("缺少命令 %q：\n%s", want, joined)
 		}

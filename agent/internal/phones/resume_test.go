@@ -98,8 +98,8 @@ func TestResumeFakesContinuesWithoutDoubleMount(t *testing.T) {
 	if !strings.Contains(joined, "mount -o bind "+fakeMount+"/proc_version /proc/version") {
 		t.Errorf("没挂的应接着挂：\n%s", joined)
 	}
-	if !strings.Contains(joined, "umount -l "+fakeMount) {
-		t.Errorf("挂完要卸掉临时挂载点：\n%s", joined)
+	if !strings.Contains(joined, "rm -rf "+fakeMount) {
+		t.Errorf("挂完要把普通文件中转目录删干净：\n%s", joined)
 	}
 	if st := svc.fakes.get(id); st == nil || st.State != "applied" {
 		t.Fatalf("状态应为 applied：%+v", st)

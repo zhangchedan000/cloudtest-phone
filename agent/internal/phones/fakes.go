@@ -24,12 +24,16 @@ import (
 // 「内核层伪装」（不改内核）：开机完成后，把伪造的 /proc、/sys 文件 bind-mount 到容器里。
 //
 // 为什么等开机完成再挂：安卓 init 开机时会自己重新挂一遍 /proc，开机前挂的会被盖住。
-// 伪造文件先放在容器里的临时挂载点 fakeMount，挂完就卸掉并把目录删干净（见 unmountAndRemove）。
+// 伪造文件先放进容器里的临时中转目录 fakeMount，挂完就把中转目录删干净。
 //
-// 临时挂载点放在 /data 下（而不是根目录）：根目录 App 能列，/.ppfake 开机后删不掉就成了破绽，
-// 2026-11 搬进 /data。注意 /data 是 0771——App 列不了目录，但能按名字 stat 到 /data/.ppf，
-// 所以收尾时一定要把空目录删掉（踩坑 #237：曾以为「App 看不到」留着没删，被真 App 探针逮到）。
-// mountinfo 里这些 bind mount 由内核模块 pp_mnt 过滤掉。
+// 中转目录为什么用「docker cp 普通文件」而不是开机只读 bind 挂载（踩坑 #238）：
+// 安卓 zygote 开机后 unshare 出自己的挂载命名空间，fork 出的每个 App 都带一份它的挂载拷贝。开机时就存在
+// 的那条 /data/.ppf bind 挂载会被复制进每个 App 的命名空间；之后管家在系统视角 umount+rmdir，删的只是
+// 系统这边，App 命名空间里那份挂载还钉着挂载点 dentry——真 App 一 `access("/data/.ppf")` 就看到它存在。
+// 内核模块 pp_mnt 只能把这些 bind 从 mountinfo 里滤掉，挡不住「按确切名字 stat」。
+// 所以不再用 bind：开机后用 docker cp 把伪造文件拷成 /data/.ppf 下的普通文件，bind 到各目标后直接
+// `rm -rf /data/.ppf`——普通目录的 inode 删掉后在所有命名空间（含每个 App 的）里一起消失，不留痕迹。
+// 放在 /data 下：/data 是 0771，App 列不了目录、但能按名字 stat 到 /data/.ppf，所以必须删干净。
 
 const fakeMount = "/data/.ppf"
 
@@ -271,6 +275,19 @@ func (s *Service) applyFakes(ctx context.Context, id string) {
 		}
 		time.Sleep(s.pollEvery())
 	}
+	// 把伪造文件以「普通文件」拷进容器的中转目录 /data/.ppf（踩坑 #238）：以前这里是开机时的只读 bind
+	// 挂载，zygote 会把它复制进每个 App 自己的挂载命名空间，之后在系统视角 umount+删也删不掉 App 视角里
+	// 的那一份——真 App 一 stat /data/.ppf 就露馅（内核模块 pp_mnt 只能从 mountinfo 里滤掉、挡不住按名
+	// stat）。改成普通文件：挂到目标后直接 rm，普通目录的 inode 在所有命名空间里一起消失，不留痕迹。
+	_, _ = s.run.Run(ctx, "docker", "exec", name, "rm", "-rf", fakeMount)
+	if _, err := s.run.Run(ctx, "docker", "exec", name, "mkdir", "-p", fakeMount); err != nil {
+		s.fakes.set(id, FakeStatus{State: "failed", Error: "建伪造中转目录失败：" + err.Error()})
+		return
+	}
+	if out, err := s.run.Run(ctx, "docker", "cp", dir+"/.", name+":"+fakeMount); err != nil {
+		s.fakes.set(id, FakeStatus{State: "failed", Error: "拷伪造文件进容器失败：" + out})
+		return
+	}
 	targets := map[string]string{}
 	for _, f := range s.fakeTargets(id) {
 		targets[f.Name] = f.Target
@@ -309,7 +326,9 @@ func (s *Service) applyFakes(ctx context.Context, id string) {
 		}
 		applied = append(applied, target)
 	}
-	unmountAndRemove(ctx, s.run, name, fakeMount) // 卸掉临时挂载点并把空目录删干净（踩坑 #237）
+	// 普通目录直接删干净：源文件已 bind 到各目标、inode 被挂载钉住，删名字不影响目标；目录没了，
+	// 所有挂载命名空间（含每个 App 自己的）里一起看不到 /data/.ppf，不留按名可 stat 的痕迹（踩坑 #238）。
+	_, _ = s.run.Run(ctx, "docker", "exec", name, "rm", "-rf", fakeMount)
 	s.relabelPhone(ctx, id, applied) // 开了真 SELinux 的手机：刚挂上的伪造文件补标签（踩坑 #135）
 	s.relabelDataOnce(ctx, id)
 	s.relabelSystemProductApp(ctx, id) // /system/product/app 目录标签被 add-oaid 残留弄成 unlabeled，补回去（踩坑 #229）

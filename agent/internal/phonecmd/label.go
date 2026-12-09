@@ -246,10 +246,12 @@ func LabelTree(mp, dir, ctx string) (int, error) {
 	if !strings.HasPrefix(dir+"/", mp+"/") {
 		return 0, fmt.Errorf("%s 不在 %s 下", dir, mp)
 	}
-	if err := syscall.Mount("", mp, "", syscall.MS_REMOUNT|syscall.MS_BIND, ""); err != nil {
-		return 0, fmt.Errorf("改可写失败：%w", err)
+	// mp 是只读 bind 挂载点（旧的伪造文件中转方式）时，临时改可写、打完改回只读；
+	// mp 是普通可写目录（新的「docker cp 普通文件中转」方式，不再是挂载点，踩坑 #238）时 remount 会
+	// EINVAL，这目录本来就可写，直接往下打标签即可。remount 失败就当普通可写目录处理，不再当致命错误。
+	if err := syscall.Mount("", mp, "", syscall.MS_REMOUNT|syscall.MS_BIND, ""); err == nil {
+		defer func() { _ = syscall.Mount("", mp, "", syscall.MS_REMOUNT|syscall.MS_BIND|syscall.MS_RDONLY, "") }()
 	}
-	defer func() { _ = syscall.Mount("", mp, "", syscall.MS_REMOUNT|syscall.MS_BIND|syscall.MS_RDONLY, "") }()
 	n := 0
 	var first error
 	err := filepath.Walk(dir, func(p string, _ os.FileInfo, err error) error {
