@@ -24,10 +24,11 @@ import (
 // 「内核层伪装」（不改内核）：开机完成后，把伪造的 /proc、/sys 文件 bind-mount 到容器里。
 //
 // 为什么等开机完成再挂：安卓 init 开机时会自己重新挂一遍 /proc，开机前挂的会被盖住。
-// 伪造文件先放在容器里的临时挂载点 fakeMount，挂完就卸掉并删目录。
+// 伪造文件先放在容器里的临时挂载点 fakeMount，挂完就卸掉并把目录删干净（见 unmountAndRemove）。
 //
-// 临时挂载点放在 /data 下（/data 权限 0771，App 列不了；根目录 App 能列）：即使卸载后 rmdir 没删掉、
-// 留个空目录，App 也看不到（以前放在根目录 /.ppfake，开机后删不掉、成了破绽；2026-11 体检后搬进 /data）。
+// 临时挂载点放在 /data 下（而不是根目录）：根目录 App 能列，/.ppfake 开机后删不掉就成了破绽，
+// 2026-11 搬进 /data。注意 /data 是 0771——App 列不了目录，但能按名字 stat 到 /data/.ppf，
+// 所以收尾时一定要把空目录删掉（踩坑 #237：曾以为「App 看不到」留着没删，被真 App 探针逮到）。
 // mountinfo 里这些 bind mount 由内核模块 pp_mnt 过滤掉。
 
 const fakeMount = "/data/.ppf"
@@ -308,13 +309,25 @@ func (s *Service) applyFakes(ctx context.Context, id string) {
 		}
 		applied = append(applied, target)
 	}
-	// 卸掉临时挂载点并删除目录，安卓根目录里不留痕迹。
-	_, _ = s.run.Run(ctx, "docker", "exec", name, "umount", "-l", fakeMount)
-	_, _ = s.run.Run(ctx, "docker", "exec", name, "rmdir", fakeMount)
+	unmountAndRemove(ctx, s.run, name, fakeMount) // 卸掉临时挂载点并把空目录删干净（踩坑 #237）
 	s.relabelPhone(ctx, id, applied) // 开了真 SELinux 的手机：刚挂上的伪造文件补标签（踩坑 #135）
 	s.relabelDataOnce(ctx, id)
 	s.relabelSystemProductApp(ctx, id) // /system/product/app 目录标签被 add-oaid 残留弄成 unlabeled，补回去（踩坑 #229）
 	s.fakes.set(id, FakeStatus{State: "applied", Applied: applied, Skipped: skipped})
+}
+
+// unmountAndRemove 卸掉临时挂载点，再把空目录删干净，不在容器里留痕迹。
+// umount -l 是惰性卸载：马上返回，但内核还在后台把挂载收尾，紧接着 rmdir 会撞上 EBUSY 删不掉。
+// 留下的空目录不是「App 看不到」——/data 是 0771，App 列不了目录、但能按名字 stat 到它，就成了
+// 固定路径破绽（踩坑 #237 实测 /data/.ppf）。所以惰性卸载后重试 rmdir，直到目录真被删掉（≈5s 封顶）。
+func unmountAndRemove(ctx context.Context, run Runner, name, dir string) {
+	_, _ = run.Run(ctx, "docker", "exec", name, "umount", "-l", dir)
+	for i := 0; i < 25; i++ {
+		if _, err := run.Run(ctx, "docker", "exec", name, "rmdir", dir); err == nil {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 }
 
 // fakeTargets 读伪造目录里每个文件对应容器里的哪个路径（生成时的映射，开机后要用）。

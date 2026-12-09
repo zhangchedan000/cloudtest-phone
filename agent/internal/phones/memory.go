@@ -19,7 +19,7 @@ import (
 
 const (
 	lxcfsProc     = "/var/lib/lxcfs/proc"
-	lxcfsMount    = "/data/.ppl" // 放 /data 下：App 列不了 /data，卸载后即使 rmdir 没删掉也看不到（2026-11 体检，同 fakeMount）
+	lxcfsMount    = "/data/.ppl" // lxcfs meminfo 的临时挂载点：挂完卸掉删目录（见 unmountAndRemove：/data 0771，App 能按名字 stat 到，空目录必须删，踩坑 #237）
 	hostReserveMB = 3072         // 给宿主机自己（系统、mihomo、管家、Docker）留的
 )
 
@@ -142,7 +142,6 @@ func (s *Service) applyLxcfs(ctx context.Context, name string) error {
 			return fmt.Errorf("内存信息挂载失败：%v %s", err, out)
 		}
 	}
-	_, _ = s.run.Run(ctx, "docker", "exec", name, "umount", "-l", lxcfsMount)
-	_, _ = s.run.Run(ctx, "docker", "exec", name, "rmdir", lxcfsMount)
+	unmountAndRemove(ctx, s.run, name, lxcfsMount) // 卸掉临时挂载点并把空目录删干净（踩坑 #237）
 	return nil
 }
