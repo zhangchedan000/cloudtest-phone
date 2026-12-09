@@ -17,7 +17,8 @@ import (
 // 显卡驱动还是板子的，App 问显卡名 / 版本 / 扩展列表时由转接库 pp_glshim（host/image/glshim）照真机回答；
 // 硬件名（ro.hardware=qcom 等）对应的显示 / 显存模块用镜像里现成的那份挂过去。都是开机前 docker 挂进去的：
 // 开机后再挂来不及（zygote 开机就把显卡驱动预加载了，App 都从它继承）。
-// 改不了的：Vulkan 显卡名、OpenCL、/dev/mali0、显卡核心数、渲染结果——深度检测会露馅，面板提示。
+// Vulkan 显卡名 / 厂商也由转接库 pp_vkshim 照真机回答了（阶段2，拦 vkGetPhysicalDeviceProperties(2)）。
+// 还改不了的：Vulkan driverVersion / 扩展列表、OpenCL、/dev/mali0、显卡核心数、渲染结果——深度检测会露馅，面板提示。
 
 // GPUInfo 真机的显卡字符串（导入机型包时录的）。
 type GPUInfo struct {

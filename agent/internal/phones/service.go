@@ -962,7 +962,7 @@ func (s *Service) Check(p store.Phone, st store.State) []Issue {
 		issues = append(issues, Issue{"error", "model-missing", "机型不存在。"})
 	} else if s.cfg.GPUFamily != "software" && m.GPUFamily != s.cfg.GPUFamily {
 		if m.Disguised() && m.GPU != nil && m.GPU.Renderer != "" {
-			issues = append(issues, Issue{"warning", "gpu-disguised", fmt.Sprintf("伪装档：显卡名对外报 %s（实际是 %s）。Vulkan、OpenCL、渲染结果、跑分还是板子的，深度检测会露馅。", m.GPU.Renderer, s.cfg.GPUFamily)})
+			issues = append(issues, Issue{"warning", "gpu-disguised", fmt.Sprintf("伪装档：显卡名对外报 %s（实际是 %s）。GL 和 Vulkan 的显卡名 / 厂商都已照真机报（阶段2），但 Vulkan driverVersion、扩展列表、OpenCL、渲染结果、跑分底层还是板子的 Mali，深度检测仍会露馅。", m.GPU.Renderer, s.cfg.GPUFamily)})
 		} else {
 			issues = append(issues, Issue{"error", "gpu-mismatch", fmt.Sprintf("机型显卡 %s 和机器显卡 %s 对不上。", m.GPUFamily, s.cfg.GPUFamily)})
 		}

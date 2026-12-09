@@ -17,7 +17,7 @@ const str = (v: unknown) => (v === undefined || v === null ? '' : String(v))
 /**
  * 机型库（2026-11-24 改成表格，照魔云腾客户端的机型列表做）：
  * 内置机型（程序里带的，profiles/models）+ 本地导入的（真机采集包 / 魔云腾机型包，存在 <数据目录>/models）。
- * 档位：一致档 = 真机显卡就是板子的 Mali-G610，深度检测也对得上；伪装档 = 显卡不同，只改了名字。
+ * 档位：一致档 = 真机显卡就是板子的 Mali-G610，深度检测也对得上；伪装档 = 显卡不同，GL/Vulkan 显卡名已照真机报（阶段2），但渲染/跑分/OpenCL 等深层还是板子的。
  */
 export function ModelsPage() {
   const ws = useWorkspace()
@@ -117,7 +117,7 @@ export function ModelsPage() {
             title: '档位', key: 'tier', width: 100, sortValue: (m) => tierOf(m),
             render: (_, m) => tierOf(m) === 'consistent'
               ? <Tooltip title="真机显卡就是板子的，显卡测试、跑分都对得上"><Tag color="green">一致档</Tag></Tooltip>
-              : <Tooltip title={`真机显卡是 ${m.gpu?.renderer ?? m.gpuFamily}，板子不是：App 问到的显卡名 / 版本 / 扩展列表照真机回答，Vulkan、OpenCL、渲染结果、跑分还是板子的，深度检测会露馅`}><Tag color="orange">伪装档</Tag></Tooltip>
+              : <Tooltip title={`真机显卡是 ${m.gpu?.renderer ?? m.gpuFamily}，板子不是：App 问到的 GL 和 Vulkan 显卡名 / 厂商 / 版本都照真机回答（阶段2），但 Vulkan driverVersion、扩展列表、OpenCL、渲染结果、跑分底层还是板子的 Mali，深度检测仍会露馅`}><Tag color="orange">伪装档</Tag></Tooltip>
           },
           {
             title: 'CPU', key: 'cpu', width: 120, sortValue: (m) => (m.cpuMismatch ? 2 : m.cpuTree ? 1 : 0),
