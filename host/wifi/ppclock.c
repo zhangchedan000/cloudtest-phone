@@ -1,11 +1,11 @@
-// libppclock.so：只给 wpa_supplicant 用的时钟垫片（踩坑 #57）。
+// libwifi_timefix.so（源文件名仍叫 ppclock.c）：只给 wpa_supplicant 用的时钟垫片（踩坑 #57）。
 // 手机活在时间命名空间里（开机时长归零，#49），CLOCK_BOOTTIME 比宿主机小一个偏移；
 // 但内核给扫描结果打的时间戳（NL80211_BSS_LAST_SEEN_BOOTTIME）是宿主机的真实 BOOTTIME，
 // wpa_supplicant 一比较就把所有热点当成「几个月前的旧结果」跳过（skip - scan result not recent enough），
 // WiFi 永远连不上。这里拦下 clock_gettime：BOOTTIME 类时钟把命名空间偏移加回去，
 // 让 wpa_supplicant 和内核看到同一个时钟。不依赖 libc（直接系统调用），
 // 通过 init rc 的 setenv LD_PRELOAD 只加给 wpa_supplicant，其他进程不受影响。
-// 编译（ARM64 宿主机）：gcc -shared -fPIC -nostdlib -O2 -Wl,-z,max-page-size=16384 -Wl,--hash-style=both -Wl,-soname,libppclock.so -o libppclock.so ppclock.c
+// 编译（ARM64 宿主机）：gcc -shared -fPIC -nostdlib -O2 -Wl,-z,max-page-size=16384 -Wl,--hash-style=both -Wl,-soname,libwifi_timefix.so -o libwifi_timefix.so ppclock.c
 typedef long time_t_;
 struct ts_ { time_t_ sec; long nsec; };
 

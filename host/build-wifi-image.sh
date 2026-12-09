@@ -112,7 +112,7 @@ if [ "$emu_ril" = 1 ] && [ -f "$V/bin/hw/libgoldfish-rild" ]; then
   [ -f "$V/lib64/hw/android.hardware.radio-library.compat.so" ] && cp -a "$V/lib64/hw/android.hardware.radio-library.compat.so" "$B/vendor/lib64/hw/"
   cp -a "$V/etc/init/rild_goldfish.rc" "$B/vendor/etc/init/"
   # 电话服务的 VINTF 声明：从模拟器的 vendor manifest.xml 里摘出 radio 相关的 <hal>
-  python3 - "$V/etc/vintf/manifest.xml" "$B/vendor/etc/vintf/manifest/android.hardware.radio.prism.xml" <<'PY'
+  python3 - "$V/etc/vintf/manifest.xml" "$B/vendor/etc/vintf/manifest/android.hardware.radio.ril.xml" <<'PY'
 import re, sys
 src = open(sys.argv[1]).read()
 hals = [h for h in re.findall(r'<hal\b.*?</hal>', src, re.S) if 'android.hardware.radio' in h]
@@ -171,10 +171,10 @@ fi
 log "模拟器字样的文件名换成像真机的（踩坑 #75）"
 python3 "$here/image/rename-emu.py" "$B/vendor"
 
-log "编译时钟垫片 libppclock.so"
-gcc -shared -fPIC -nostdlib -O2 -Wl,-z,max-page-size=16384 -Wl,--hash-style=both -Wl,-soname,libppclock.so \
-  -o "$B/vendor/lib64/libppclock.so" "$here/wifi/ppclock.c"
-chmod 644 "$B/vendor/lib64/libppclock.so"
+log "编译时钟垫片 libwifi_timefix.so"
+gcc -shared -fPIC -nostdlib -O2 -Wl,-z,max-page-size=16384 -Wl,--hash-style=both -Wl,-soname,libwifi_timefix.so \
+  -o "$B/vendor/lib64/libwifi_timefix.so" "$here/wifi/ppclock.c"
+chmod 644 "$B/vendor/lib64/libwifi_timefix.so"
 
 # 去掉 Redroid 名字（踩坑 #63）：显卡驱动按机型库里的芯片名各放一份，管家开机用 androidboot.hardware=<芯片名>
 HWS=$(python3 -c 'import json,glob,sys; print(" ".join(sorted({json.load(open(f)).get("values",{}).get("socModel","").lower() for f in glob.glob(sys.argv[1]+"/*.json")} - {""})))' "$here/../profiles/models")
