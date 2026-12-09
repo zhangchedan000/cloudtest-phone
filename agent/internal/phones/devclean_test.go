@@ -30,6 +30,30 @@ func TestFakeGPUNodeOnlyAdreno(t *testing.T) {
 	}
 }
 
+func TestHideRkCodecNodes(t *testing.T) {
+	r := &fakeRunner{}
+	s := &Service{run: r}
+	s.hideRkCodecNodes(context.Background(), "abc")
+	j := strings.Join(r.calls, "\n")
+	// 不删节点（#169 红线），而是挪进隐藏目录 + 顶层留软链
+	for _, want := range []string{
+		"mkdir -p /dev/.v",       // 建隐藏目录
+		"chmod 0710 /dev/.v",     // DAC 锁：有 system 组能搜、App 搜不进
+		"chown root:1000 /dev/.v", // 属组 system(1000)
+		"mv /dev/$n /dev/.v/$n",  // 挪真节点进去（保留主次号/标签/已开 fd）
+		"ln -s /dev/.v/$n /dev/$n", // 顶层留软链，硬编 HAL 照常 open
+		"mpp_service rga",        // 两个节点都处理
+	} {
+		if !strings.Contains(j, want) {
+			t.Fatalf("藏 mpp_service/rga 的脚本缺「%s」：\n%s", want, j)
+		}
+	}
+	// 绝不能出现 rm 删这俩节点（删了硬件 H.264 每路都编不出来，#169）
+	if strings.Contains(j, "rm ") && strings.Contains(j, "mpp_service") && strings.Contains(j, "rm /dev/mpp_service") {
+		t.Fatalf("不能删 mpp_service：\n%s", j)
+	}
+}
+
 func TestHostDevList(t *testing.T) {
 	ls := "__properties__ binder binderfs dri fuse input kmsg loop-control loop0 loop12 loop6p2 sda sda1 sg0 kvm vhost-net vsock vmci zfs tty tty0 tty1 tty63 ttyS0 ttyS1 ttyS3 ttyS4 ttyS31 ttyAMA0 ttyC0 vcs vcsa1 uinput uhid null zero rtc0 rfkill hidraw0 mem full port vhci goldfish_pipe mali0 mpp_service rga"
 	got := " " + strings.Join(hostDevList(ls), " ") + " "
