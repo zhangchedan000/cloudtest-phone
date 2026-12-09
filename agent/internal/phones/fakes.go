@@ -314,6 +314,11 @@ func (s *Service) applyFakes(ctx context.Context, id string) {
 		}
 	}
 	var applied, skipped []string
+	// 按容器内「真实路径」去重：/proc/device-tree 是指向 /sys/firmware/devicetree/base 的符号链接，
+	// 所以 dt_*_proc 和 dt_*_sys 两个目标解析到同一个真实文件。对同一真实文件挂第二次时，因为 /data 是
+	// shared 挂载，这次挂载会被反向传播回 /data/.ppf 下的那个源文件，把源文件变成挂载点——rm 删不掉它，
+	// /data/.ppf 就删不干净、留下 App 能按名 stat 的破绽（踩坑 #238）。只挂第一次、同真实路径的后续跳过。
+	boundReal := map[string]bool{}
 	for _, e := range entries {
 		target, ok := targets[e.Name()]
 		if !ok {
@@ -327,9 +332,18 @@ func (s *Service) applyFakes(ctx context.Context, id string) {
 			skipped = append(skipped, target+"（容器里没有这个文件）")
 			continue
 		}
+		realOut, _ := s.run.Run(ctx, "docker", "exec", name, "readlink", "-f", target)
+		real := strings.TrimSpace(realOut)
+		if real != "" && boundReal[real] {
+			applied = append(applied, target) // 同一真实文件已伪造，跳过重复挂载（否则源文件被反向传播钉成挂载点）
+			continue
+		}
 		if out, err := s.run.Run(ctx, "docker", "exec", name, "mount", "-o", "bind", fakeMount+"/"+e.Name(), target); err != nil {
 			skipped = append(skipped, fmt.Sprintf("%s（挂载失败：%s）", target, out))
 			continue
+		}
+		if real != "" {
+			boundReal[real] = true
 		}
 		applied = append(applied, target)
 	}
