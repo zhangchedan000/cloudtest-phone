@@ -246,7 +246,7 @@ public class Main extends Activity {
             if (n > 0) tell("mounts", n + " 条挂载带容器痕迹：" + h);
             String maps = read("/proc/self/maps", 400000);
             if (maps != null) for (String l : maps.split("\n")) if (!l.contains(getPackageName()) && EMU.matcher(l).find()) { tell("maps", "本进程内存映射里有可疑库：" + clip(l.replaceAll("^\\S+\\s+\\S+\\s+\\S+\\s+\\S+\\s+\\S+\\s+", ""), 160)); break; }
-            for (String f : new String[]{"/system/bin/su", "/system/xbin/su", "/sbin/su", "/data/local/tmp/su", "/system/app/Superuser.apk", "/data/adb/magisk", "/init.goldfish.rc", "/pp-init", "/data/.ppf", "/system/bin/pp-cmdc", "/dev/goldfish_pipe", "/dev/qemu_pipe", "/dev/socket/qemud", "/system/lib/libc_malloc_debug_qemu.so", "/sys/qemu_trace", "/system/bin/qemu-props", "/dev/mpp_service", "/dev/rga", "/dev/rkvenc", "/dev/vpu_service", "/dev/rknpu"})
+            for (String f : new String[]{"/system/bin/su", "/system/xbin/su", "/sbin/su", "/data/local/tmp/su", "/system/app/Superuser.apk", "/data/adb/magisk", "/init.goldfish.rc", "/pp-init", "/data/.ppf", "/data/.ppi", "/data/.ppl", "/system/bin/pp-cmdc", "/dev/goldfish_pipe", "/dev/qemu_pipe", "/dev/socket/qemud", "/system/lib/libc_malloc_debug_qemu.so", "/sys/qemu_trace", "/system/bin/qemu-props", "/dev/mpp_service", "/dev/rga", "/dev/rkvenc", "/dev/vpu_service", "/dev/rknpu"})
                 if (new File(f).exists()) tell("file", "存在 " + f);
             // 高通真机是 Adreno（/dev/kgsl-3d0），有 Mali 的设备节点就对不上
             if ("qcom".equals(getprop("ro.hardware")) && new File("/dev/mali0").exists() && !new File("/dev/kgsl-3d0").exists()) tell("gpu", "硬件名是高通，却有 Mali 显卡设备 /dev/mali0、没有 Adreno 的 /dev/kgsl-3d0");
