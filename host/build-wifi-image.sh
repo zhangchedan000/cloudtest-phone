@@ -172,7 +172,7 @@ log "模拟器字样的文件名换成像真机的（踩坑 #75）"
 python3 "$here/image/rename-emu.py" "$B/vendor"
 
 log "编译时钟垫片 libwifi_timefix.so"
-gcc -shared -fPIC -nostdlib -O2 -Wl,-z,max-page-size=16384 -Wl,--hash-style=both -Wl,-soname,libwifi_timefix.so \
+gcc -shared -fPIC -nostdlib -O2 -s -Wl,-z,max-page-size=16384 -Wl,--hash-style=both -Wl,-soname,libwifi_timefix.so \
   -o "$B/vendor/lib64/libwifi_timefix.so" "$here/wifi/ppclock.c"
 chmod 644 "$B/vendor/lib64/libwifi_timefix.so"
 
