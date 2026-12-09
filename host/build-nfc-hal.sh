@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 编译「假 NFC 芯片」(NFC HAL stub, 踩坑 #219) 到 arm64，产物
 #   host/nfc/out/android.hardware.nfc-service.default
-# 配合 host/nfc/nfc-service-prism.rc + android.hardware.nfc-service.default.xml 折进 A15/A16 镜像。
+# 配合 host/nfc/android.hardware.nfc-service.default.rc + android.hardware.nfc-service.default.xml 折进 A15/A16 镜像。
 #
 # 为什么这么编（重要）：
 #   - 这是安卓 bionic 的 arm64 原生程序，必须用 Android NDK 的 sysroot（头文件 + libbinder_ndk 等桩 .so）。

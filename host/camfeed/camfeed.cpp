@@ -46,7 +46,7 @@
 
 #ifdef PP_HAVE_LOG
 #include <android/log.h>
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "pp_camfeed", __VA_ARGS__)
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "cam_scene_ext", __VA_ARGS__)
 #else
 #define LOGI(...) ((void)0)
 #endif

@@ -41,7 +41,7 @@ docker image inspect "$base" >/dev/null 2>&1 || die "基础镜像不在：$base"
 
 here=$(cd "$(dirname "$0")" && pwd)
 hal="$here/nfc/out/android.hardware.nfc-service.default"
-rc="$here/nfc/nfc-service-prism.rc"
+rc="$here/nfc/android.hardware.nfc-service.default.rc"
 vintf="$here/nfc/android.hardware.nfc-service.default.xml"
 for f in "$hal" "$rc" "$vintf"; do [ -s "$f" ] || die "缺文件：$f（HAL 二进制跑 host/build-nfc-hal.sh 生成）"; done
 readelf -h "$hal" | grep -q 'AArch64' || die "$hal 不是 arm64 ELF"
@@ -57,7 +57,7 @@ trap 'rm -rf "$W"' EXIT
 ctx="$W/ctx"
 mkdir -p "$ctx/vendor/bin/hw" "$ctx/vendor/etc/init" "$ctx/vendor/etc/vintf/manifest" "$ctx/vendor/etc/selinux"
 install -m 0755 "$hal" "$ctx/vendor/bin/hw/android.hardware.nfc-service.default"
-install -m 0644 "$rc" "$ctx/vendor/etc/init/nfc-service-prism.rc"
+install -m 0644 "$rc" "$ctx/vendor/etc/init/android.hardware.nfc-service.default.rc"
 install -m 0644 "$vintf" "$ctx/vendor/etc/vintf/manifest/android.hardware.nfc-service.default.xml"
 
 # 从基础镜像取 vendor_file_contexts，补一条「我们这个 AIDL HAL 二进制 → hal_nfc_default_exec」
@@ -101,11 +101,11 @@ docker run --rm --privileged --platform linux/arm64 -v "$W:/w" -v "$DR:$DR" -v "
 up=$(docker image inspect -f '{{.GraphDriver.Data.UpperDir}}' "$out")
 getx() { python3 -c "import os,sys; print(os.getxattr(sys.argv[1],'security.selinux').rstrip(b'\x00').decode())" "$1" 2>/dev/null || echo "<无>"; }
 hlbl=$(getx "$up/vendor/bin/hw/android.hardware.nfc-service.default")
-rlbl=$(getx "$up/vendor/etc/init/nfc-service-prism.rc")
+rlbl=$(getx "$up/vendor/etc/init/android.hardware.nfc-service.default.rc")
 vlbl=$(getx "$up/vendor/etc/vintf/manifest/android.hardware.nfc-service.default.xml")
 log "标签：HAL=$hlbl  rc=$rlbl  vintf=$vlbl"
 [ "$hlbl" = "u:object_r:hal_nfc_default_exec:s0" ] || die "HAL 二进制标签不对（$hlbl），期望 hal_nfc_default_exec"
-case "$rlbl" in "<无>"|"") die "nfc-service-prism.rc 没打上标签" ;; esac
+case "$rlbl" in "<无>"|"") die "android.hardware.nfc-service.default.rc 没打上标签" ;; esac
 case "$vlbl" in "<无>"|"") die "vintf 片段没打上标签" ;; esac
 log "完成：$out"
 echo "$out"

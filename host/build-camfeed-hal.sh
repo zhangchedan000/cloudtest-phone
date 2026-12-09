@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 编译摄像头喂帧注入器 host/camfeed/camfeed.cpp 到 arm64 共享库：
-#   host/camfeed/out/libpp_camfeed.so
+#   host/camfeed/out/libcam_scene_ext.so
 # 用 LD_PRELOAD 顶进摄像头 provider 进程，抢占 android::EmulatedScene 的三个取像素函数，
 # 把画面换成我们指定的图/视频帧（见 camfeed.cpp 头注释、docs/踩坑记录.md「摄像头喂帧」）。
 #
@@ -38,7 +38,7 @@ RESDIR="$(ls -d "$TC"/lib/clang/*/ 2>/dev/null | sort -V | tail -1)"; RESDIR="${
 [ -d "$RESDIR" ] || { echo "找不到 NDK clang resource-dir" >&2; exit 1; }
 
 mkdir -p "$OUT"
-LIB="$OUT/libpp_camfeed.so"
+LIB="$OUT/libcam_scene_ext.so"
 log "编译 $LIB（target=aarch64-linux-android$API）"
 clang++ \
   --target="aarch64-linux-android$API" \

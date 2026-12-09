@@ -3,7 +3,7 @@
 #
 # 注入方式（踩坑：provider 是 AT_SECURE 进程，bionic 对它忽略 LD_PRELOAD，所以【不能】靠
 # init setenv LD_PRELOAD）：
-#   1) 把 host/camfeed/out/libpp_camfeed.so 放进 /vendor/lib64/（编译时带 -z global = DF_1_GLOBAL，
+#   1) 把 host/camfeed/out/libcam_scene_ext.so 放进 /vendor/lib64/（编译时带 -z global = DF_1_GLOBAL，
 #      这样它即便作为普通依赖被加载，符号也进「全局组」、能抢占后 dlopen 的 impl）。
 #   2) 用 patchelf 把它加成 provider 启动时就加载的 libgooglecamerahal.so 的 DT_NEEDED。
 #      开机 → provider 载 libgooglecamerahal.so → 连带载我们的 .so（全局）→ 抢占 EmulatedScene
@@ -28,7 +28,7 @@ command -v docker >/dev/null || die "缺 docker"
 base=${1:?用法：build-camfeed-image.sh <镜像>}
 docker image inspect "$base" >/dev/null 2>&1 || die "基础镜像不在：$base"
 here=$(cd "$(dirname "$0")" && pwd)
-lib="$here/camfeed/out/libpp_camfeed.so"
+lib="$here/camfeed/out/libcam_scene_ext.so"
 [ -s "$lib" ] || die "缺 $lib（先跑 host/build-camfeed-hal.sh）"
 command -v readelf >/dev/null && { readelf -h "$lib" | grep -q 'AArch64' || die "$lib 不是 arm64 ELF"; }
 
@@ -39,7 +39,7 @@ docker image inspect debian:12-slim >/dev/null 2>&1 || die "缺 debian:12-slim �
 
 W=$(mktemp -d "$B/tmp-camfeed.XXXX"); trap 'rm -rf "$W"' EXIT
 ctx="$W/ctx"; mkdir -p "$ctx/vendor/lib64"
-install -m 0644 "$lib" "$ctx/vendor/lib64/libpp_camfeed.so"
+install -m 0644 "$lib" "$ctx/vendor/lib64/libcam_scene_ext.so"
 
 # 取注入目标 libgooglecamerahal.so（provider 启动必载的直接 NEEDED）。
 cid=$(docker create "$base" /system/bin/sh)
@@ -63,11 +63,11 @@ docker rm "$cid" >/dev/null
 log "注入目标：$halpath"
 
 # patchelf --add-needed（在 debian 容器里，arm64）
-log "patchelf 给 libgooglecamerahal.so 加 NEEDED libpp_camfeed.so"
+log "patchelf 给 libgooglecamerahal.so 加 NEEDED libcam_scene_ext.so"
 docker run --rm --platform linux/arm64 -v "$W:/w" -v "$aptc:/aptc" debian:12-slim bash -ec '
   apt-get install -y -qq --no-install-recommends -o Dir::Cache::Archives=/aptc patchelf >/dev/null 2>&1 || { apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq --no-install-recommends -o Dir::Cache::Archives=/aptc patchelf >/dev/null 2>&1; }
-  patchelf --add-needed libpp_camfeed.so /w/ctx/'"$halpath"'
-  echo "NEEDED 校验："; patchelf --print-needed /w/ctx/'"$halpath"' | grep -n libpp_camfeed
+  patchelf --add-needed libcam_scene_ext.so /w/ctx/'"$halpath"'
+  echo "NEEDED 校验："; patchelf --print-needed /w/ctx/'"$halpath"' | grep -n libcam_scene_ext
 '
 
 out="${base}-camfeed"
@@ -95,8 +95,8 @@ docker run --rm --privileged --platform linux/arm64 -v "$W:/w" -v "$DR:$DR" -v "
 '
 up=$(docker image inspect -f '{{.GraphDriver.Data.UpperDir}}' "$out")
 getx() { python3 -c "import os,sys; print(os.getxattr(sys.argv[1],'security.selinux').rstrip(b'\x00').decode())" "$1" 2>/dev/null || echo "<无>"; }
-log "标签：camfeed.so=$(getx "$up/vendor/lib64/libpp_camfeed.so")  hal.so=$(getx "$up/$halpath")"
-case "$(getx "$up/vendor/lib64/libpp_camfeed.so")" in *vendor_file*) : ;; *) die "camfeed.so 标签不对" ;; esac
+log "标签：camfeed.so=$(getx "$up/vendor/lib64/libcam_scene_ext.so")  hal.so=$(getx "$up/$halpath")"
+case "$(getx "$up/vendor/lib64/libcam_scene_ext.so")" in *vendor_file*) : ;; *) die "camfeed.so 标签不对" ;; esac
 case "$(getx "$up/$halpath")" in *vendor_file*) : ;; *) die "libgooglecamerahal.so 标签不对" ;; esac
 log "完成：$out"
 echo "$out"
