@@ -359,7 +359,8 @@ func TestStartMountsFakeFiles(t *testing.T) {
 	}
 	r := svc.run.(*fakeRunner)
 	joined := strings.Join(r.calls, "\n")
-	for _, want := range []string{"docker cp " + svc.fakeDir(p.ID) + "/. pp-" + p.ID + ":" + fakeMount, "mount -o bind " + fakeMount + "/cpuinfo /proc/cpuinfo", "mount -o bind " + fakeMount + "/proc_version /proc/version", "rm -rf " + fakeMount} {
+	cpWant := "tar -C " + svc.fakeDir(p.ID) + " -cf - . | docker exec -i pp-" + p.ID + " sh -c 'cd " + fakeMount + " && tar -xf -'"
+	for _, want := range []string{cpWant, "mount -o bind " + fakeMount + "/cpuinfo /proc/cpuinfo", "mount -o bind " + fakeMount + "/proc_version /proc/version", "rm -rf " + fakeMount} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("缺少命令 %q：\n%s", want, joined)
 		}

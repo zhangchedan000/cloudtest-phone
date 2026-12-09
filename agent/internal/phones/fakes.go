@@ -26,14 +26,16 @@ import (
 // 为什么等开机完成再挂：安卓 init 开机时会自己重新挂一遍 /proc，开机前挂的会被盖住。
 // 伪造文件先放进容器里的临时中转目录 fakeMount，挂完就把中转目录删干净。
 //
-// 中转目录为什么用「docker cp 普通文件」而不是开机只读 bind 挂载（踩坑 #238）：
+// 中转目录为什么用「拷普通文件」而不是开机只读 bind 挂载（踩坑 #238）：
 // 安卓 zygote 开机后 unshare 出自己的挂载命名空间，fork 出的每个 App 都带一份它的挂载拷贝。开机时就存在
 // 的那条 /data/.ppf bind 挂载会被复制进每个 App 的命名空间；之后管家在系统视角 umount+rmdir，删的只是
 // 系统这边，App 命名空间里那份挂载还钉着挂载点 dentry——真 App 一 `access("/data/.ppf")` 就看到它存在。
 // 内核模块 pp_mnt 只能把这些 bind 从 mountinfo 里滤掉，挡不住「按确切名字 stat」。
-// 所以不再用 bind：开机后用 docker cp 把伪造文件拷成 /data/.ppf 下的普通文件，bind 到各目标后直接
-// `rm -rf /data/.ppf`——普通目录的 inode 删掉后在所有命名空间（含每个 App 的）里一起消失，不留痕迹。
+// 所以不再用 bind：开机后把伪造文件拷成 /data/.ppf 下的普通文件，bind 到各目标后直接 `rm -rf /data/.ppf`
+// ——普通目录的 inode 删掉后在所有命名空间（含每个 App 的）里一起消失，不留痕迹。
 // 放在 /data 下：/data 是 0771，App 列不了目录、但能按名字 stat 到 /data/.ppf，所以必须删干净。
+// 拷的手段用 tar 管道而不是 docker cp：CPU 树里有 of_node 这类越界符号链接，docker cp 会校验链接目标直接
+// 报 invalid symlink；tar 原样打包/解包、不校验，容器里的 toybox tar 能正常落地（见 applyFakes）。
 
 const fakeMount = "/data/.ppf"
 
@@ -284,7 +286,12 @@ func (s *Service) applyFakes(ctx context.Context, id string) {
 		s.fakes.set(id, FakeStatus{State: "failed", Error: "建伪造中转目录失败：" + err.Error()})
 		return
 	}
-	if out, err := s.run.Run(ctx, "docker", "cp", dir+"/.", name+":"+fakeMount); err != nil {
+	// 不能用 docker cp：CPU 树里有 of_node 这类指向 /sys/firmware/devicetree 的「越界」符号链接，
+	// docker cp 会校验符号链接目标、直接拒绝（invalid symlink，踩坑 #238）。改用 tar 管道灌进去：
+	// tar 原样保留符号链接、不校验目标，容器里的 toybox tar 能正常解包。set -o pipefail 让 tar 侧
+	// 出错也能被 docker exec 的退出码之外发现（busybox sh 支持 pipefail）。
+	cpCmd := "set -o pipefail; tar -C " + dir + " -cf - . | docker exec -i " + name + " sh -c 'cd " + fakeMount + " && tar -xf -'"
+	if out, err := s.run.Run(ctx, "sh", "-c", cpCmd); err != nil {
 		s.fakes.set(id, FakeStatus{State: "failed", Error: "拷伪造文件进容器失败：" + out})
 		return
 	}
