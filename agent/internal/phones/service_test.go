@@ -96,7 +96,19 @@ func (r *fakeRunner) Run(_ context.Context, name string, args ...string) (string
 	if len(args) >= 5 && args[2] == "sh" && args[4] == readyProbe {
 		return "1", nil
 	}
+	// 清理临时挂载点时的存在性探测 `[ -e /data/.ppf ]`：假环境里没有真目录，一律报「不在」（退出码非 0），
+	// 让 unmountAndRemove 很快凑够「连续探不到」的轮数收尾，不至于空转到上限（踩坑 #238）。
+	if len(args) >= 5 && args[2] == "sh" && strings.HasPrefix(args[4], "[ -e ") {
+		return "", errors.New("exit 1")
+	}
 	return "", nil
+}
+
+// 测试里把清理临时挂载点的轮询间隔清零，别让单测真等 10s（踩坑 #238）。
+func init() {
+	fakeCleanupPoll = 0
+	fakeCleanupSettle = 2
+	fakeCleanupMaxTry = 5
 }
 
 func addProxy(t *testing.T, st *store.Store, id string, ok bool) {

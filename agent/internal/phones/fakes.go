@@ -316,21 +316,39 @@ func (s *Service) applyFakes(ctx context.Context, id string) {
 	s.fakes.set(id, FakeStatus{State: "applied", Applied: applied, Skipped: skipped})
 }
 
-// unmountAndRemove 卸掉临时挂载点，再把空目录删干净，不在容器里留痕迹。
-// umount -l 是惰性卸载：马上返回，但内核要等挂载点上最后一个引用释放才真正卸完，这中间 rmdir 撞 EBUSY。
-// 实测这个中转目录的惰性卸载要「十几秒」才落定（踩坑 #238：以前只重试 5s 就放弃，落定后没人再删，
-// 留个空目录；而 /data 是 0771，App 列不了目录、但能按名字 stat 到它 → 成了固定路径破绽）。
-// 留下的空目录删不掉就是破绽，所以重试 rmdir 到成功为止、给足 ~30s 盖过惰性卸载的落定时间；
-// 真删不掉（落定超时 / 目录非空）就打日志，留给下次开机的 resume 收尾（resume 里对空目录也会 rmdir）。
+// unmountAndRemove 卸掉临时挂载点，再把空目录彻底删掉，不在容器里留痕迹。
+// 实测时序（踩坑 #238，在板子上逐秒观测得出）：
+//   - umount -l 惰性卸载后，rmdir 很快就能把空目录删掉（这一步没问题）；
+//   - 但 /data 是 shared 挂载，惰性卸载要向对等挂载传播、几秒后才落定，落定那一下内核会把这个
+//     挂载点空目录「重新建出来」一次，之后它就是个普通空目录，没人再动它；
+//   - 老代码 rmdir 一成功就 return，正好赶在那次重建之前，于是容器里留下一个空的 /data/.ppf。
+// 而 /data 是 0771——App 列不了目录、但能按名字 stat 到它 → 这个空目录成了固定路径破绽。
+// 所以这里每轮都 rmdir 删一次（在就删掉，不在 rmdir 自己报错、无所谓），再探一下它在不在：
+// 要求连续 ~10s 探不到才算彻底删干净（盖过惰性卸载落定后的那次重建，重建一冒头就会被下一轮 rmdir 收掉）。
+// 要是一直删不掉（比如还没落定、rmdir 撞 EBUSY），探测一直看得到，就接着删，直到 ~60s 上限；
+// 真删不干净才打日志，留给下次开机 resume 收尾（resume 里对空目录也会 rmdir，那时落定早结束，一次就删掉）。
+var (
+	fakeCleanupPoll   = 400 * time.Millisecond // 每轮 rmdir + 探测的间隔
+	fakeCleanupSettle = 25                     // 连续这么多轮探不到才算干净（×poll ≈ 10s）
+	fakeCleanupMaxTry = 150                    // 总轮数上限（×poll ≈ 60s）
+)
+
 func unmountAndRemove(ctx context.Context, run Runner, name, dir string) {
 	_, _ = run.Run(ctx, "docker", "exec", name, "umount", "-l", dir)
-	for i := 0; i < 60; i++ {
-		if _, err := run.Run(ctx, "docker", "exec", name, "rmdir", dir); err == nil {
-			return
+	goneStreak := 0
+	for i := 0; i < fakeCleanupMaxTry; i++ {
+		_, _ = run.Run(ctx, "docker", "exec", name, "rmdir", dir) // 在就删掉；不在 rmdir 报错，忽略
+		if _, err := run.Run(ctx, "docker", "exec", name, "sh", "-c", "[ -e "+dir+" ]"); err != nil {
+			goneStreak++
+			if goneStreak >= fakeCleanupSettle {
+				return
+			}
+		} else {
+			goneStreak = 0 // 还在（落定未完 / 又被重建），继续删
 		}
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(fakeCleanupPoll)
 	}
-	log.Printf("清理临时挂载点 %s：30s 内没删掉（惰性卸载可能还没落定），留给下次开机 resume 收尾", dir)
+	log.Printf("清理临时挂载点 %s：没能彻底删干净（惰性卸载反复重建？），留给下次开机 resume 收尾", dir)
 }
 
 // fakeTargets 读伪造目录里每个文件对应容器里的哪个路径（生成时的映射，开机后要用）。
