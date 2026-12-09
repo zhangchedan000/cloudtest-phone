@@ -2,6 +2,8 @@ package phones
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,7 +19,12 @@ func (epDocker) ImageEntrypoint(context.Context, string) ([]string, error) {
 func TestStartWrapsEntrypointWithInitHelper(t *testing.T) {
 	svc, fd, _ := newTestService(t, true, "software")
 	svc.docker = epDocker{fd}
-	svc.cfg.InitHelper = "/usr/local/bin/prism-phone-agent"
+	// 启动器现在拷成 /data 里的普通文件（不再 bind），所以 InitHelper 得是个真文件
+	launcher := filepath.Join(t.TempDir(), "prism-phone-agent")
+	if err := os.WriteFile(launcher, []byte("#!launcher\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	svc.cfg.InitHelper = launcher
 	svc.cfg.Timens = true // 开着 timens：入口不带 --no-timens
 	p, _ := svc.Create(CreateRequest{Name: "A", ModelID: "poco-x4-gt", AndroidVersion: 14, ProxyID: DirectDevProxyID})
 	if err := svc.Start(context.Background(), p.ID); err != nil {
@@ -42,8 +49,13 @@ func TestStartWrapsEntrypointWithInitHelper(t *testing.T) {
 			t.Fatalf("缺 binder bind %s：%v", b, spec.Binds)
 		}
 	}
-	if !strings.Contains(strings.Join(spec.Binds, " "), "/usr/local/bin/prism-phone-agent:/data/.ppi:ro") {
-		t.Fatalf("启动器没挂进去：%v", spec.Binds)
+	// 启动器不再是 bind，而是拷进 dataDir 的普通文件
+	if strings.Contains(strings.Join(spec.Binds, " "), ":/data/.ppi") {
+		t.Fatalf("启动器不该再用 bind：%v", spec.Binds)
+	}
+	got, err := os.ReadFile(filepath.Join(svc.dataDir(p.ID), ".ppi"))
+	if err != nil || string(got) != "#!launcher\n" {
+		t.Fatalf("启动器没拷成 dataDir/.ppi 普通文件：%v %q", err, string(got))
 	}
 }
 

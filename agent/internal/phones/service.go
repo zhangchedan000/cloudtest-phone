@@ -1146,7 +1146,12 @@ func (s *Service) startLocked(ctx context.Context, id string) error {
 		entrypoint = withSensors(entrypoint, spec)
 	}
 	if entrypoint != nil {
-		binds = append(binds, s.cfg.InitHelper+":"+initMount+":ro")
+		// 启动器不再用开机只读 bind：那种挂载会被 zygote 复制进每个 App 的挂载命名空间、系统视角删不掉
+		// （踩坑 #238）。/data 就是宿主机 dataDir，直接把启动器拷成里面的普通文件；开机入口照常执行它，
+		// 开机后 removeTraces 用 rm 删掉——普通文件一删，所有命名空间（含每个 App）里立刻看不到 /data/.ppi。
+		if err := placeLauncher(s.cfg.InitHelper, filepath.Join(dataDir, filepath.Base(initMount))); err != nil {
+			return fmt.Errorf("放置启动器：%w", err)
+		}
 		if b := s.selinuxBind(ctx, p.ID, image, entrypoint); b != "" {
 			binds = append(binds, b)
 			s.writeBindPaths(p.ID, binds)
@@ -1525,13 +1530,10 @@ func (s *Service) removeTraces(ctx context.Context, name string) {
 		}
 		time.Sleep(time.Second)
 	}
-	// 启动器（/pp-init）开机后用不着了。喂数据进程现在从 memfd 跑、不再占着它（踩坑 #87），但这个 bind
-	// mount 是惰性卸载：umount -l 立刻返回，底下那棵 /data 子树要过一阵（有时几分钟）才真正落定；落定那一刻
-	// 内核会把挂载点（这里是个 0 字节空文件）重建一次、然后永久留着（踩坑 #238）。所以先立刻卸一次、删一次，
-	// 再交给后台「盯梢」goroutine：在落定窗口内每隔几秒看一眼，一出现就删，窗口盖过最坏落定时间。
-	_, _ = s.run.Run(ctx, "docker", "exec", name, "umount", "-l", initMount)
+	// 启动器（pp-init）开机后用不着了（喂数据进程从 memfd 跑，踩坑 #87）。它现在是 /data 里的普通文件
+	// （不是 bind，踩坑 #238）：rm 一删，所有挂载命名空间（含每个 App 自己的）里立刻看不到 /data/.ppi，
+	// 不留按名可 stat 的痕迹。下次开机 Start 会重新把它拷进去。
 	_, _ = s.run.Run(ctx, "docker", "exec", name, "rm", "-f", initMount)
-	go reapStagingLeftover(s.run, name, initMount, "rm", "-f")
 }
 
 // cpuVariant 开发机 / 板子 CPU 对应的核心类型（见 disguiseProps）。
@@ -1540,8 +1542,19 @@ const cpuVariant = "cortex-a76"
 // cpuVariantProps 开机后用 setprop 改的 CPU 类型属性（只改系统里本来就有的：64 位镜像没有 arm 32 位那个）。
 var cpuVariantProps = []string{"dalvik.vm.isa.arm64.variant", "dalvik.vm.isa.arm.variant"}
 
-// initMount 启动器在容器里的路径（开机后 removeTraces 卸掉删除）。
-const initMount = "/data/.ppi" // 放 /data 下（App 列不了 /data）：/pp-init 以前靠 removeTraces 异步清，实测偶尔清不掉、0 字节空文件残留在根目录成差异项（踩坑 #93）。启动器在容器启动瞬间执行，早于 Android 把 /data 重挂 noexec，所以能跑
+// initMount 启动器在容器里的路径（= 宿主机 dataDir/.ppi 的普通文件；开机后 removeTraces 删掉）。
+const initMount = "/data/.ppi" // 放 /data 下（App 列不了 /data）：启动器在容器启动瞬间执行，早于 Android 把 /data 重挂 noexec，所以能跑。普通文件而非 bind，开机后 rm 能从每个 App 的挂载命名空间里一并消失（踩坑 #238）
+
+// placeLauncher 把启动器（管家自己的二进制）拷成容器 /data 里的普通文件（0755，带执行位）。
+// dst 就是宿主机 dataDir/.ppi，管家在宿主机上直接写。先删再写，清掉上次开机崩溃可能残留的旧文件。
+func placeLauncher(src, dst string) error {
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	_ = os.Remove(dst)
+	return os.WriteFile(dst, data, 0o755)
+}
 
 type imageInspector interface {
 	ImageEntrypoint(ctx context.Context, image string) ([]string, error)
