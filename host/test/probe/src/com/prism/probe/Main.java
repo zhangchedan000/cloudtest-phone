@@ -241,6 +241,19 @@ public class Main extends Activity {
             String pv = facts.isNull("k.proc_version") ? "" : facts.optString("k.proc_version");
             if (pv.length() > 0 && !pv.contains(String.valueOf(System.getProperty("os.version")))) tell("kernel", "/proc/version 和 uname 对不上：" + clip(pv, 120) + " / " + System.getProperty("os.version"));
         } });
+        probe("cgroup", new P() { public void run() {
+            // 容器破绽：/proc/self/cgroup、/proc/1/cgroup 在 docker 里会带 "/docker/<64位容器ID>"（或 lxc/kubepods）。
+            // 真机是安卓自己的 cgroup 层级（/uid_xxxx/pid_xxxx、/apps、/system 之类），绝不会有 docker 字样或 64 位 hash。
+            String self = read("/proc/self/cgroup", 4000), init = read("/proc/1/cgroup", 4000);
+            put("k.cgroup_self", trim(self)); put("k.cgroup_init", trim(init));
+            Pattern cid = Pattern.compile("/(docker|lxc|kubepods|containerd|machine\\.slice)[/-]|/[0-9a-f]{64}\\b");
+            for (String[] kv : new String[][]{{"cgroup_self", self}, {"cgroup_init", init}}) {
+                String v = kv[1];
+                if (v == null) continue;
+                if (EMU.matcher(v).find() || cid.matcher(v).find())
+                    tell("cgroup", kv[0] + " 带容器痕迹（docker/lxc 或 64 位容器 ID）：" + clip(v.replace('\n', ' '), 200));
+            }
+        } });
         probe("time", new P() { public void run() {
             String stat = read("/proc/stat", 100000);
             long btime = -1;
