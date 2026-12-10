@@ -29,6 +29,9 @@ type GPUInfo struct {
 	Extensions string `json:"extensions"`
 	EGL        string `json:"egl,omitempty"`    // 真机 ro.hardware.egl
 	Vulkan     string `json:"vulkan,omitempty"` // 真机 ro.hardware.vulkan
+	// GLParams 真机 WebGL 可见的数值上限（MAX_*、ALIASED_*、着色器精度…）。导入真机时由 pp-glinfo 录；
+	// 没录的按显卡族兜底（见 resolveGLParams）。shim 照表回报、且一律 clamp 到板子 Mali 上限（踩坑 #247/#248）。
+	GLParams *GLParams `json:"glParams,omitempty"`
 }
 
 // Disguised 伪装档（显卡和板子不是一个）。
@@ -156,6 +159,9 @@ func (s *Service) disguiseBinds(ctx context.Context, id, image string, m *Model,
 			if lib, err := fs.ReadFile(s.cfg.Tools, "libGLES_pp.so"); err == nil {
 				if patched, err := shimConfig(lib, m.GPU); err == nil {
 					patched = patchGLPert(patched, glPertSeed(id)) // glReadPixels 指纹扰动（每台独立种子）
+					if p2, ok := patchGLNum(patched, resolveGLParams(m)); ok { // GL 数值参数伪装（踩坑 #247/#248）
+						patched = p2
+					}
 					dir := filepath.Join(s.phoneDir(id), "glshim")
 					_ = os.MkdirAll(dir, 0o755)
 					p := filepath.Join(dir, "libGLES.so")

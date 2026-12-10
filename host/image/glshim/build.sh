@@ -29,6 +29,7 @@ void *eglGetDisplay(void *a) { return 0; } unsigned eglInitialize(void *a, int *
 unsigned eglChooseConfig(void *a, const int *b, void **c, int d, int *e) { return 0; } void *eglCreateContext(void *a, void *b, void *c, const int *d) { return 0; }
 void *eglCreatePbufferSurface(void *a, void *b, const int *c) { return 0; } unsigned eglMakeCurrent(void *a, void *b, void *c, void *d) { return 0; }
 const char *glGetString(unsigned a) { return 0; } const char *glGetStringi(unsigned a, unsigned b) { return 0; } void glGetIntegerv(unsigned a, int *b) {}
+void glGetFloatv(unsigned a, float *b) {} void glGetInteger64v(unsigned a, long long *b) {} void glGetShaderPrecisionFormat(unsigned a, unsigned b, int *c, int *d) {}
 int printf(const char *f, ...) { return 0; } void exit(int c) {}
 EOF2
 for lib in libEGL libGLESv2 libc; do

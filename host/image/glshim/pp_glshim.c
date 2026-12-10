@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /*
- * pp_glshim：伪装档机型的 GLES 转接库（2026-11-24）。
+ * pp_glshim：伪装档机型的 GLES 转接库（2026-11-24，2026-12-10 加数值参数伪装）。
  *
  * 安卓的 EGL 加载器按 ro.hardware.egl / ro.board.platform 找 /vendor/lib64/egl/libGLES_<名>.so。伪装档机型的名字
  * （adreno、meow、pineapple…）指向这个库；它再打开板子真正的驱动 libGLES_mali.so，所有调用原样转过去，只改这几个：
@@ -11,13 +11,22 @@
  * 着色器编译失败 → 整个界面黑屏，2026-11-24）。代价是扩展列表比真机少几项（高通专有的那些）。
  * 机型包没录扩展列表（只有显卡名 / 版本的）：扩展原样透传真驱动的。
  *
+ * 数值参数伪装（2026-12-10，踩坑 #247/#248）：光改显卡名串不够——glGetIntegerv/Floatv/Integer64v/ShaderPrecisionFormat
+ * 回报的那些数值上限（MAX_TEXTURE_SIZE、MAX_*_UNIFORM_*、ALIASED_*_RANGE、着色器精度…）还是板子 Mali 的真值，
+ * 一台号称 Adreno 的机器报着 Mali 的数值 = 破绽（WebGL/browserleaks 一眼看穿，且多台同板数值全同 → 被归堆）。
+ * 管家按机型把这些参数写进下面的 cfg 区（找 "PPGLNUM1" 标记），这里按表回报。
+ *   ★铁律（踩坑 #247 教训的延伸）：回报值永远 = min(目标GPU 真值, 板子 Mali 真值)，绝不报高过硬件能力的值。
+ *     报高了（比如 MAX_TEXTURE_SIZE 报得比 Mali 大、或报 Mali 没有的能力）→ App 真去申请那么大的资源 → 失败/黑屏。
+ *     管家侧已做 clamp，这里再不盲信：表里只放「真值」，没把握的参数干脆不放（不放 = 透传真驱动，不伪造）。
+ *   表里没有的 pname 一律透传真驱动（宁可留一点 Mali 残留，也不凭空编一个错的目标值——编错了照样是破绽）。
+ *
  * 加载器的规矩：先 dlsym 驱动里的函数，没有就问驱动的 eglGetProcAddress。所以这里只导出 eglGetProcAddress 和要改的
  * 那几个 gl 函数，其余全部经 eglGetProcAddress 转给真驱动。真机扩展里有、Mali 驱动没有的函数，返回一个什么都不做
  * 的空函数（不然 Skia 等按扩展列表取函数取不到，会认为 GL 接口不完整、建不起绘图上下文）。
  *
- * 每台手机的真机值由管家写进下面的 cfg 区（找 "PPGLCFG1" 标记，后面依次是：1 字节开关、厂商、显卡名、版本串、
- * GLSL 版本串、扩展列表，各以 \0 结尾），写好的这份再挂到手机里对应的文件名上。cfg 没写（开关为 0）时完全透传。
- * 显示服务 surfaceflinger 不伪装（App 看不到它的显卡信息；按假扩展走它可能走错路径）。
+ * 每台手机的真机值由管家写进 cfg 区（字符串区找 "PPGLCFG1"，数值区找 "PPGLNUM1"，扰动区找 "PPGLPERT"），写好的
+ * 这份再挂到手机里对应的文件名上。cfg 没写（开关为 0）时完全透传。显示服务 surfaceflinger 不伪装（App 看不到它
+ * 的显卡信息；按假值走它可能走错路径）。
  *
  * 不用 NDK：自己声明用到的几个 libc / libdl 函数，链接时用同名的空壳库（见 build.sh）。
  */
@@ -26,6 +35,8 @@ typedef unsigned int GLuint;
 typedef int GLint;
 typedef int GLsizei;
 typedef unsigned char GLubyte;
+typedef float GLfloat;
+typedef long long GLint64;
 typedef void (*fn_t)(void);
 
 extern void *dlopen(const char *path, int flags);
@@ -52,10 +63,27 @@ extern int close(int fd);
 
 #define EXPORT __attribute__((visibility("default")))
 #define CFG_SIZE 32768
+#define NUM_SIZE 8192
 #define MAX_EXT 1024
+#define MAX_NREC 128   /* 数值参数记录上限 */
+#define MAX_PREC 16    /* 着色器精度记录上限（实际最多 2×6=12） */
 
 /* 管家改写的区域：开头 8 字节标记，后面是开关 + 5 个字符串。volatile：别让编译器把内容当常量折叠掉 */
 __attribute__((used, aligned(16))) volatile char pp_glshim_cfg[CFG_SIZE] = "PPGLCFG1";
+
+/* 数值参数伪装配置区，布局（管家写，见 disguise.go）：
+ *   [0..8)  标记 "PPGLNUM1"
+ *   [8]     开关(1 字节)
+ *   [9]     nrec(1 字节)：数值记录条数
+ *   [10..]  nrec 条记录，每条 24 字节：
+ *           [0..4) pname(u32 小端)  [4] kind(1=int,2=ivec2,3=float,4=fvec2,5=int64)  [5..8) pad
+ *           [8..16) slot0           [16..24) slot1
+ *           （int 系：int64 小端存在 slot 里；float 系：float 的 32 位 IEEE 位型存在 slot 低 4 字节）
+ *   [off]   nprec(1 字节)：精度记录条数
+ *   [off+1..] nprec 条记录，每条 20 字节：
+ *           [0..4) shadertype(u32)  [4..8) precisiontype(u32)  [8..12) range0  [12..16) range1  [16..20) precision
+ * 开关为 0、或表为空时完全透传真驱动。 */
+__attribute__((used, aligned(16))) volatile char pp_glnum_cfg[NUM_SIZE] = "PPGLNUM1";
 
 /* glReadPixels 扰动配置（和显卡名伪装解耦，单独一块）：标记(8) 开关(1) 每台独立种子(4 小端)。
  * 板子上所有手机共用同一块 Mali GPU，canvas / WebGL 指纹（读回像素哈希）会一模一样 → 多台被关联到一起。
@@ -73,11 +101,15 @@ static void (*real_readPixels)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, v
 
 static int inited;
 static int spoof;
+static int num_on;      /* 数值参数伪装开关 */
 static void *real;
 static fn_t (*real_gpa)(const char *);
 static const GLubyte *(*real_getString)(GLenum);
 static const GLubyte *(*real_getStringi)(GLenum, GLuint);
 static void (*real_getIntegerv)(GLenum, GLint *);
+static void (*real_getFloatv)(GLenum, GLfloat *);
+static void (*real_getInteger64v)(GLenum, GLint64 *);
+static void (*real_getShaderPrecisionFormat)(GLenum, GLenum, GLint *, GLint *);
 
 static char buf[CFG_SIZE];      /* cfg 拷出来的字符串 */
 static char extbuf[CFG_SIZE];   /* 扩展列表拆成一个个（glGetStringi 用） */
@@ -86,6 +118,14 @@ static const char *ext_list[MAX_EXT];   /* 过滤后的扩展（glGetStringi 用
 static int ext_n;
 static char extstr[CFG_SIZE];           /* 过滤后的扩展，空格隔开（glGetString(GL_EXTENSIONS) 用） */
 static int ext_ready;                   /* 0 没做 1 正在做 2 做好了：要在有 GL 上下文的时候才能问真驱动 */
+
+/* 解析好的数值参数表 */
+struct nrec { unsigned pname; unsigned char kind; GLint64 i0, i1; GLfloat f0, f1; };
+static struct nrec nrecs[MAX_NREC];
+static int nrec_n;
+struct prec { unsigned st, pt; GLint r0, r1, p; };
+static struct prec precs[MAX_PREC];
+static int prec_n;
 
 static int str_eq(const char *a, const char *b) {
 	while (*a && *a == *b) a++, b++;
@@ -102,6 +142,21 @@ static int ends_with(const char *s, const char *suf) {
 	return b == suf;
 }
 
+/* 小端取值：从 volatile 缓冲按字节拼 u32 / u64 / float，不依赖对齐、不用 memcpy */
+static unsigned rd_u32(const volatile char *p) {
+	return (unsigned)(unsigned char)p[0] | ((unsigned)(unsigned char)p[1] << 8)
+		| ((unsigned)(unsigned char)p[2] << 16) | ((unsigned)(unsigned char)p[3] << 24);
+}
+static GLint64 rd_i64(const volatile char *p) {
+	unsigned long long lo = rd_u32(p), hi = rd_u32(p + 4);
+	return (GLint64)(lo | (hi << 32));
+}
+static GLfloat rd_f32(const volatile char *p) {
+	union { unsigned u; GLfloat f; } v;
+	v.u = rd_u32(p);
+	return v.f;
+}
+
 static int is_surfaceflinger(void) {
 	char cmd[256];
 	int fd = open("/proc/self/cmdline", 0);
@@ -114,7 +169,7 @@ static int is_surfaceflinger(void) {
 }
 
 /* 进程名像 App 包名吗（含 '.'、不以 '/' 开头、不是 system_server）：只有 App 才做 glReadPixels 扰动，
- * 系统进程 / 原生守护（/system/bin/*、surfaceflinger、system_server）、投屏截图都不碰。 */
+ * 系统进程 / 原生守护（/system/bin 下、surfaceflinger、system_server）、投屏截图都不碰。 */
 static int proc_is_app(void) {
 	char cmd[256];
 	int fd = open("/proc/self/cmdline", 0);
@@ -158,6 +213,53 @@ static void perturb_rgba(unsigned char *p, GLint x0, GLint y0, GLsizei w, GLsize
 	}
 }
 
+/* 解析 PPGLNUM1 区到 nrecs / precs。开关开 + 非 surfaceflinger 时才做。 */
+static void parse_num(void) {
+	if (pp_glnum_cfg[8] != 1) return;
+	if (is_surfaceflinger()) return;
+	int nr = (unsigned char)pp_glnum_cfg[9];
+	if (nr > MAX_NREC) nr = MAX_NREC;
+	int off = 10;
+	for (int i = 0; i < nr; i++) {
+		if (off + 24 > NUM_SIZE) break;
+		const volatile char *r = pp_glnum_cfg + off;
+		struct nrec *d = &nrecs[nrec_n];
+		d->pname = rd_u32(r);
+		d->kind = (unsigned char)r[4];
+		if (d->kind == 3 || d->kind == 4) {         /* float / fvec2 */
+			d->f0 = rd_f32(r + 8);
+			d->f1 = rd_f32(r + 16);
+		} else {                                     /* int / ivec2 / int64 */
+			d->i0 = rd_i64(r + 8);
+			d->i1 = rd_i64(r + 16);
+		}
+		if (d->pname) nrec_n++;
+		off += 24;
+	}
+	if (off >= NUM_SIZE) return;
+	int np = (unsigned char)pp_glnum_cfg[off++];
+	if (np > MAX_PREC) np = MAX_PREC;
+	for (int i = 0; i < np; i++) {
+		if (off + 20 > NUM_SIZE) break;
+		const volatile char *r = pp_glnum_cfg + off;
+		struct prec *d = &precs[prec_n];
+		d->st = rd_u32(r);
+		d->pt = rd_u32(r + 4);
+		d->r0 = (GLint)rd_u32(r + 8);
+		d->r1 = (GLint)rd_u32(r + 12);
+		d->p = (GLint)rd_u32(r + 16);
+		if (d->st) prec_n++;
+		off += 20;
+	}
+	num_on = (nrec_n > 0 || prec_n > 0);
+}
+
+static struct nrec *find_nrec(unsigned pname) {
+	for (int i = 0; i < nrec_n; i++)
+		if (nrecs[i].pname == pname) return &nrecs[i];
+	return 0;
+}
+
 static void init(void) {
 	if (__atomic_load_n(&inited, __ATOMIC_ACQUIRE)) return;
 	real = dlopen(REAL_DRIVER, RTLD_NOW);
@@ -166,7 +268,12 @@ static void init(void) {
 		real_getString = (const GLubyte *(*)(GLenum))dlsym(real, "glGetString");
 		real_getStringi = (const GLubyte *(*)(GLenum, GLuint))dlsym(real, "glGetStringi");
 		real_getIntegerv = (void (*)(GLenum, GLint *))dlsym(real, "glGetIntegerv");
+		real_getFloatv = (void (*)(GLenum, GLfloat *))dlsym(real, "glGetFloatv");
+		real_getInteger64v = (void (*)(GLenum, GLint64 *))dlsym(real, "glGetInteger64v");
+		real_getShaderPrecisionFormat = (void (*)(GLenum, GLenum, GLint *, GLint *))dlsym(real, "glGetShaderPrecisionFormat");
 		if (!real_getStringi && real_gpa) real_getStringi = (const GLubyte *(*)(GLenum, GLuint))real_gpa("glGetStringi");
+		if (!real_getInteger64v && real_gpa) real_getInteger64v = (void (*)(GLenum, GLint64 *))real_gpa("glGetInteger64v");
+		if (!real_getShaderPrecisionFormat && real_gpa) real_getShaderPrecisionFormat = (void (*)(GLenum, GLenum, GLint *, GLint *))real_gpa("glGetShaderPrecisionFormat");
 		real_readPixels = (void (*)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *))dlsym(real, "glReadPixels");
 		if (!real_readPixels && real_gpa) real_readPixels = (void (*)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *))real_gpa("glReadPixels");
 	}
@@ -195,6 +302,7 @@ static void init(void) {
 			spoof = 1;
 		}
 	}
+	parse_num();
 	__atomic_store_n(&inited, 1, __ATOMIC_RELEASE);
 }
 
@@ -273,7 +381,74 @@ EXPORT void glGetIntegerv(GLenum pname, GLint *data) {
 		*data = ext_n;
 		return;
 	}
+	if (num_on && data) {
+		struct nrec *r = find_nrec(pname);
+		if (r) {
+			if (r->kind == 3 || r->kind == 4) {     /* float 系：按 GL 规矩取整回报 */
+				data[0] = (GLint)r->f0;
+				if (r->kind == 4) data[1] = (GLint)r->f1;
+			} else {
+				data[0] = (GLint)r->i0;
+				if (r->kind == 2) data[1] = (GLint)r->i1;   /* ivec2，如 MAX_VIEWPORT_DIMS */
+			}
+			return;
+		}
+	}
 	if (real_getIntegerv) real_getIntegerv(pname, data);
+}
+
+EXPORT void glGetFloatv(GLenum pname, GLfloat *data) {
+	init();
+	if (num_on && data) {
+		struct nrec *r = find_nrec(pname);
+		if (r) {
+			if (r->kind == 3 || r->kind == 4) {
+				data[0] = r->f0;
+				if (r->kind == 4) data[1] = r->f1;   /* fvec2，如 ALIASED_*_RANGE */
+			} else {
+				/* int 系经 32 位中转再转 float：ARM32 VFP 没有 64 位整数↔浮点硬件指令，
+				 * 直接 (float)int64 会引用 libgcc 的 __aeabi_l2f（-nostdlib 下没有）。 */
+				data[0] = (GLfloat)(GLint)r->i0;
+				if (r->kind == 2) data[1] = (GLfloat)(GLint)r->i1;
+			}
+			return;
+		}
+	}
+	if (real_getFloatv) real_getFloatv(pname, data);
+}
+
+EXPORT void glGetInteger64v(GLenum pname, GLint64 *data) {
+	init();
+	if (num_on && data) {
+		struct nrec *r = find_nrec(pname);
+		if (r) {
+			if (r->kind == 3 || r->kind == 4) {
+				/* float→int 经 32 位中转：避开 ARM32 的 __aeabi_f2lz（见 glGetFloatv 注释）。
+				 * 走 glGetInteger64v 的 float 参数只有 LOD_BIAS / anisotropy（≈16），int32 足够。 */
+				data[0] = (GLint64)(GLint)r->f0;
+				if (r->kind == 4) data[1] = (GLint64)(GLint)r->f1;
+			} else {
+				data[0] = r->i0;
+				if (r->kind == 2) data[1] = r->i1;
+			}
+			return;
+		}
+	}
+	if (real_getInteger64v) real_getInteger64v(pname, data);
+}
+
+EXPORT void glGetShaderPrecisionFormat(GLenum shadertype, GLenum precisiontype, GLint *range, GLint *precision) {
+	init();
+	if (num_on) {
+		for (int i = 0; i < prec_n; i++) {
+			if (precs[i].st == shadertype && precs[i].pt == precisiontype) {
+				if (range) { range[0] = precs[i].r0; range[1] = precs[i].r1; }
+				if (precision) precision[0] = precs[i].p;
+				return;
+			}
+		}
+	}
+	if (real_getShaderPrecisionFormat) real_getShaderPrecisionFormat(shadertype, precisiontype, range, precision);
 }
 
 /* glReadPixels：先让真驱动读回，再对 RGBA8 结果做每台独立的极微扰动（解 canvas/WebGL 指纹关联）。
@@ -294,6 +469,9 @@ EXPORT fn_t eglGetProcAddress(const char *name) {
 	if (str_eq(name, "glGetString")) return (fn_t)glGetString;
 	if (str_eq(name, "glGetStringi")) return (fn_t)glGetStringi;
 	if (str_eq(name, "glGetIntegerv")) return (fn_t)glGetIntegerv;
+	if (str_eq(name, "glGetFloatv")) return (fn_t)glGetFloatv;
+	if (str_eq(name, "glGetInteger64v")) return (fn_t)glGetInteger64v;
+	if (str_eq(name, "glGetShaderPrecisionFormat")) return (fn_t)glGetShaderPrecisionFormat;
 	if (str_eq(name, "glReadPixels")) return (fn_t)glReadPixels;
 	fn_t f = real ? (fn_t)dlsym(real, name) : 0;
 	if (!f && real_gpa) f = real_gpa(name);

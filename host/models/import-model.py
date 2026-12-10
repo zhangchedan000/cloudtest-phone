@@ -338,6 +338,53 @@ def gpu_of(pkg, props):
     return m.group(1).strip() if m else ""
 
 
+# pp-glinfo 的 ---PARAMS--- 里，哪些标签是浮点标量 / 浮点二元组 / 整数二元组；其余都是整数标量。
+_GL_FLOAT = {"MAX_TEXTURE_MAX_ANISOTROPY_EXT", "MAX_TEXTURE_LOD_BIAS"}
+_GL_FVEC2 = {"ALIASED_POINT_SIZE_RANGE", "ALIASED_LINE_WIDTH_RANGE"}
+_GL_IVEC2 = {"MAX_VIEWPORT_DIMS"}
+# VS_/FS_ 前缀的着色器精度行 → precision 下 VERTEX_/FRAGMENT_ 的键
+_GL_PREC_SH = {"VS": "VERTEX", "FS": "FRAGMENT"}
+
+
+def gl_params_of(pkg):
+    """真机 WebGL 可见的数值上限（伪装档的转接库照表回报 glGetIntegerv/Floatv/Integer64v/ShaderPrecisionFormat）。
+    来源：包里 pp-glinfo 的 dump（gpu/glinfo.txt 的 ---PARAMS---…---END--- 段）。没有就返回 None——
+    那时交给管家按显卡族兜底（agent/internal/phones/glparams.go 的 fallbackGLParams，目前有 Adreno 6xx/7xx/8xx）。
+    写出的键和 Go 的 GLParams json 标签一致；值一律在管家侧再 clamp 到板子 Mali 上限（踩坑 #247/#248）。"""
+    txt = pkg.text("gpu/glinfo.txt") or pkg.text("glinfo.txt")
+    if not txt or "---PARAMS---" not in txt:
+        return None
+    seg = txt.split("---PARAMS---", 1)[1].split("---END---", 1)[0]
+    out, prec = {}, {}
+    for line in seg.splitlines():
+        line = line.strip()
+        if "=" not in line:
+            continue
+        name, val = line.split("=", 1)
+        name, val = name.strip(), val.strip()
+        if not name or not val:
+            continue
+        pre = name.split("_", 1)[0]
+        try:
+            if pre in _GL_PREC_SH:  # 着色器精度：VS_HIGH_FLOAT=127,127,23
+                nums = [int(x) for x in val.split(",")]
+                if len(nums) == 3:
+                    prec[_GL_PREC_SH[pre] + "_" + name.split("_", 1)[1]] = nums
+            elif name in _GL_FVEC2:
+                out[name] = [float(x) for x in val.split(",")][:2]
+            elif name in _GL_IVEC2:
+                out[name] = [int(float(x)) for x in val.split(",")][:2]
+            elif name in _GL_FLOAT:
+                out[name] = float(val)
+            else:
+                out[name] = int(val)
+        except ValueError:
+            continue
+    if prec:
+        out["precision"] = prec
+    return out or None
+
+
 def gpu_info(pkg, props):
     """真机的显卡字符串（伪装档用：转接库照这个回答 glGetString）。没录的返回 None。"""
     info, egl_hw = {}, ""
@@ -366,7 +413,11 @@ def gpu_info(pkg, props):
     info["glsl"] = f"OpenGL ES GLSL ES {m.group(1)}.{m.group(2)}0" if m and m.group(1) >= "3" else ("OpenGL ES GLSL ES 1.00" if m else "")
     info["egl"] = props.get("ro.hardware.egl", "") or egl_hw
     info["vulkan"] = props.get("ro.hardware.vulkan", "")
-    return {k: v for k, v in info.items() if v}
+    gp = gl_params_of(pkg)  # 包里录了 pp-glinfo 的数值参数就带上（没有则管家按显卡族兜底）
+    out = {k: v for k, v in info.items() if v}
+    if gp:
+        out["glParams"] = gp
+    return out
 
 
 def display_of(pkg):
