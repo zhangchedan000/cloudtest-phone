@@ -165,11 +165,21 @@ public class Main extends Activity {
             WifiInfo i = w.getConnectionInfo();
             String bssid = i.getBSSID();
             put("id.wifi_mac", i.getMacAddress()); put("net.wifi_bssid", bssid); put("net.wifi_ssid", i.getSSID());
-            int scan = w.getScanResults() == null ? -1 : w.getScanResults().size();
-            put("net.wifi_rssi", i.getRssi()); put("net.wifi_scan_count", scan);
-            // 只有「App 看得到自己已连上 WiFi」(BSSID 是真地址) 时，扫到 ≤1 个才算破绽：连上了至少能扫到自己的 AP + 邻居。
-            // 没连上(bssid 为 null / 00:… / 02:…)时 scan=0 只是 WiFi 还没起来(开机早期一次性探针抢跑)，不是破绽。
-            boolean connected = bssid != null && !bssid.startsWith("00:00:00") && !bssid.startsWith("02:00:00") && !"<unknown bssid>".equals(bssid);
+            put("net.wifi_rssi", i.getRssi());
+            // 开机早期一次性探针抢跑：WiFi 刚连上时 getScanResults() 缓存往往还空（连接用的定向扫不进公开结果，
+            // 邻居要等下一轮周期扫才出现）。所以轮询取这段里扫到的最大值，别用抢跑那一拍的 0。
+            int scan = -1;
+            for (int t = 0; t < 10; t++) {
+                java.util.List<android.net.wifi.ScanResult> rs = w.getScanResults();
+                if (rs != null && rs.size() > scan) scan = rs.size();
+                if (scan >= 2) break;
+                try { Thread.sleep(2000); } catch (InterruptedException e) { break; }
+            }
+            put("net.wifi_scan_count", scan);
+            // 只有「App 看得到自己已连上 WiFi」(BSSID 是真地址) 且轮询完仍 ≤1 个才算破绽：连上了至少能扫到自己的 AP + 邻居。
+            // 没连上(bssid 为 null / 00:… / 02:…)时 scan 空只是 WiFi 还没起来，不是破绽。
+            String bs2 = w.getConnectionInfo().getBSSID();
+            boolean connected = bs2 != null && !bs2.startsWith("00:00:00") && !bs2.startsWith("02:00:00") && !"<unknown bssid>".equals(bs2);
             if (connected && scan >= 0 && scan <= 1) tell("wifi", "连着 WiFi 却只扫到 " + scan + " 个热点（真机周围一般有好几个）");
         } });
         probe("bt", new P() { public void run() {
