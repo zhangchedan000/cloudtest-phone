@@ -50,9 +50,9 @@ type Config struct {
 	DevHost bool
 	// MemFollowModel 容器内存上限按机型 memTotal（memory.go）；false 时用固定的 MemoryMB。
 	MemFollowModel bool
-	// HostMemMB 宿主机内存（0 = 自动读，测试用）。Lxcfs 宿主机装了 lxcfs：手机的 /proc/meminfo 按容器显示。
+	// HostMemMB 宿主机内存（0 = 自动读，测试用）。
+	// 手机 /proc/meminfo 按容器显示靠 docker --memory + myt 内核 cgroup 反映，不再用 lxcfs（memory.go、踩坑 #240）。
 	HostMemMB int64
-	Lxcfs     bool
 	// Wifi 宿主机能做虚拟 WiFi（hwsim、hostapd、dnsmasq 都在）；WifiDNS 手机 WiFi 里的 DNS 转到哪（mihomo DNS）。
 	Wifi bool
 	// Sensors 镜像带传感器 HAL 时给手机喂传感器数据（踩坑 #59）
@@ -1063,9 +1063,7 @@ func (s *Service) startLocked(ctx context.Context, id string) error {
 	}
 	binds := []string{dataDir + ":/data"}
 	binds = append(binds, binderBinds...) // 多开 binder：这台专属的一组 binder 设备
-	if s.cfg.Lxcfs {
-		binds = append(binds, lxcfsProc+":"+lxcfsMount+":ro")
-	}
+	// 内存不用 lxcfs bind：手机 /proc/meminfo 靠 docker --memory + myt 内核 cgroup 反映（memory.go、踩坑 #240）。
 	// 伪造文件不再用开机只读 bind 挂到 /data/.ppf（那种挂载会被 zygote 复制进每个 App 的挂载命名空间、
 	// 系统视角删不掉 App 视角里的那份，踩坑 #238）。这里只负责生成；开机后由 applyFakes 用 docker cp
 	// 拷成普通文件、bind 到各目标、再 rm 掉中转目录。

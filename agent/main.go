@@ -170,7 +170,6 @@ func main() {
 			cfg.Wifi, cfg.WifiDNS = true, *dnsListen
 		}
 	}
-	cfg.Lxcfs = phones.LxcfsAvailable()
 	cfg.Sensors = !*noSensors
 	cfg.Timens = !*noTimens && timens.Supported()
 	switch *seMode {

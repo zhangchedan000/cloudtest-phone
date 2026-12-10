@@ -11,17 +11,18 @@ import (
 
 // 内存（2026-11-16 用户定：每台手机的内存上限按机型来，例如 8GB）：
 //   - 容器内存上限 = 机型档案的 memTotal（GB，十进制，和厂商标的一样；8GB ≈ 7629 MiB，真机 MemTotal 也是 7.x GiB）。
-//   - 手机里的 /proc/meminfo 用 lxcfs 按容器自己的上限和用量显示（以前显示宿主机 24GB）。
+//     这个上限就是 docker 的 --memory（docker/client.go）。板子的 myt 内核会把它一字节不差地反映进
+//     手机里的 /proc/meminfo（MemTotal = cgroup 上限，实测 7999586304 字节 ÷1024 = 7812096 kB 完全吻合），
+//     App 看到的就是机型内存，不是宿主机 24GB——不用做任何额外伪造。
+//   - 不用 lxcfs：它在本板子（SELinux enforcing）下用 FUSE 盖 /proc/meminfo，会让 system_server 读不到
+//     /proc/meminfo（Permission denied）、框架死循环起不来，还在 /data 留个 .ppl 同类痕迹（踩坑 #240）。
 //   - 开机前按「正在运行的手机上限之和 + 这台 ≤ 宿主机内存 - 预留」把关，内存不够就不让开，
 //     不会把宿主机挤爆（阿什本 24GB：8GB 的手机同时 2 台）。
-// 没装 lxcfs 的机器只改上限、/proc/meminfo 仍是宿主机的；-mem-follow-model=false 退回固定的 -mem-mb。
+//   - -mem-follow-model=false 退回固定的 -mem-mb。换了不按 cgroup 反映 meminfo 的内核时 /proc/meminfo
+//     会显示宿主机内存，那要另想办法（不能用 lxcfs，见踩坑 #240），属板级层后续事。
 // 改不了的：sysinfo() 系统调用（部分原生代码用）仍返回宿主机内存，见踩坑 #54。
 
-const (
-	lxcfsProc     = "/var/lib/lxcfs/proc"
-	lxcfsMount    = "/data/.ppl" // lxcfs meminfo 的临时挂载点：挂完卸掉删目录（见 unmountAndRemove：/data 0771，App 能按名字 stat 到，空目录必须删，踩坑 #237）
-	hostReserveMB = 3072         // 给宿主机自己（系统、mihomo、管家、Docker）留的
-)
+const hostReserveMB = 3072 // 给宿主机自己（系统、mihomo、管家、Docker）留的
 
 // memLimitMB 这台手机的容器内存上限（MiB）。
 func (s *Service) memLimitMB(byKey map[string]any) int64 {
@@ -124,24 +125,4 @@ var availableMB = func() int64 {
 		}
 	}
 	return -1
-}
-
-// LxcfsAvailable 宿主机上 lxcfs 在运行吗（有它的 meminfo 文件）。
-func LxcfsAvailable() bool {
-	_, err := os.Stat(lxcfsProc + "/meminfo")
-	return err == nil
-}
-
-// applyLxcfs 开机后把 lxcfs 的 meminfo 盖到 /proc/meminfo 上（已经盖过就跳过），然后卸掉临时挂载点。
-func (s *Service) applyLxcfs(ctx context.Context, name string) error {
-	if _, err := s.run.Run(ctx, "docker", "exec", name, "ls", lxcfsMount+"/meminfo"); err != nil {
-		return nil // 这台开机时没挂 lxcfs
-	}
-	if !mountedTargets(ctx, s.run, name)["/proc/meminfo"] {
-		if out, err := s.run.Run(ctx, "docker", "exec", name, "mount", "--bind", lxcfsMount+"/meminfo", "/proc/meminfo"); err != nil {
-			return fmt.Errorf("内存信息挂载失败：%v %s", err, out)
-		}
-	}
-	unmountAndRemove(ctx, s.run, name, lxcfsMount) // 卸掉临时挂载点并把空目录删干净（踩坑 #237）
-	return nil
 }
