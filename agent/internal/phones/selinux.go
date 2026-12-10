@@ -201,6 +201,10 @@ func (s *Service) selinuxBind(ctx context.Context, id, image string, entrypoint 
 	if err := os.MkdirAll(d, 0o700); err != nil {
 		return ""
 	}
+	// 清掉旧挂载点残留（踩坑 #242 之前挂在 /data/.ppc）：老手机在 /data/.ppc 开过机，docker 建的那个挂载点
+	// 空目录会留在 dataDir 里，重启后虽不再往那儿挂，但 App 照样能按名 stat 到 /data/.ppc 存在——还是破绽。
+	// 新位置是 /data/misc/.ppc，把 dataDir 里旧的空 .ppc 删掉（空目录，删了无副作用）。
+	_ = os.Remove(filepath.Join(s.dataDir(id), ".ppc"))
 	// 新手机（/data 里还没有安卓建的 system 目录）：数据从第一次开机起就是在 SELinux 下建的，标签本来就对，
 	// 不用开机后再整个 restorecon 一遍（几台一起开机时白白加负载）
 	if _, err := os.Stat(filepath.Join(s.dataDir(id), "system")); os.IsNotExist(err) {
