@@ -163,9 +163,14 @@ public class Main extends Activity {
         probe("wifi", new P() { public void run() {
             WifiManager w = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
             WifiInfo i = w.getConnectionInfo();
-            put("id.wifi_mac", i.getMacAddress()); put("net.wifi_bssid", i.getBSSID()); put("net.wifi_ssid", i.getSSID());
-            put("net.wifi_rssi", i.getRssi()); put("net.wifi_scan_count", w.getScanResults() == null ? -1 : w.getScanResults().size());
-            if (w.getScanResults() != null && w.getScanResults().size() <= 1) tell("wifi", "WiFi 只扫到 " + w.getScanResults().size() + " 个热点（真机周围一般有好几个）");
+            String bssid = i.getBSSID();
+            put("id.wifi_mac", i.getMacAddress()); put("net.wifi_bssid", bssid); put("net.wifi_ssid", i.getSSID());
+            int scan = w.getScanResults() == null ? -1 : w.getScanResults().size();
+            put("net.wifi_rssi", i.getRssi()); put("net.wifi_scan_count", scan);
+            // 只有「App 看得到自己已连上 WiFi」(BSSID 是真地址) 时，扫到 ≤1 个才算破绽：连上了至少能扫到自己的 AP + 邻居。
+            // 没连上(bssid 为 null / 00:… / 02:…)时 scan=0 只是 WiFi 还没起来(开机早期一次性探针抢跑)，不是破绽。
+            boolean connected = bssid != null && !bssid.startsWith("00:00:00") && !bssid.startsWith("02:00:00") && !"<unknown bssid>".equals(bssid);
+            if (connected && scan >= 0 && scan <= 1) tell("wifi", "连着 WiFi 却只扫到 " + scan + " 个热点（真机周围一般有好几个）");
         } });
         probe("bt", new P() { public void run() {
             BluetoothAdapter a = BluetoothAdapter.getDefaultAdapter();
@@ -203,7 +208,10 @@ public class Main extends Activity {
             if ("unknown".equals(Build.BOARD) || Build.BOARD.isEmpty()) tell("build", "Build.BOARD 是 unknown");
             if ("1.0.0.0".equals(Build.getRadioVersion())) tell("build", "基带版本是 1.0.0.0（模拟器默认值）");
             String ril = getprop("gsm.version.ril-impl"), hw = getprop("ro.hardware");
-            if ("qcom".equals(hw) && ril != null && !ril.contains("Qualcomm")) tell("build", "高通机型的电话模块却是「" + ril + "」");
+            // 三星即使用高通芯片也跑自家 RIL(libsec-ril)，真机 SM-S9210 就是 ro.hardware=qcom + "Samsung RIL v5.0"，
+            // 所以三星机型不算破绽；其余高通机型电话模块名里没 Qualcomm 才算。
+            boolean ownRil = Build.MANUFACTURER != null && Build.MANUFACTURER.toLowerCase().contains("samsung");
+            if ("qcom".equals(hw) && ril != null && !ril.contains("Qualcomm") && !ownRil) tell("build", "高通机型的电话模块却是「" + ril + "」");
             if ("1".equals(Settings.Global.getString(getContentResolver(), Settings.Global.ADB_ENABLED))) tell("adb", "USB 调试（ADB）开着");
         } });
         probe("kernel", new P() { public void run() {
