@@ -18,7 +18,8 @@ import (
 //
 // 注入走 adb shell（shell 域）：管家在手机里跑命令的小助手(cmdd)是内核域(u:r:kernel:s0)，content provider 碰不了
 // （#185 同源）；手机的 adbd 把 shell 跑在 u:r:shell:s0，content 在这个域里能正常插（通讯录还能正确聚合）。
-// 把板子自己的 adb 公钥授权进这台手机（cmdd 能写 /data/misc/adb/adb_keys），adb connect 后灌，完事恢复 adb 开关。
+// 把板子自己的 adb 公钥授权进这台手机（cmdd 能写 /data/misc/adb/adb_keys），临时单独拉起 adbd（不动 app 可见的
+// Settings.Global.adb_enabled，踩坑 #245）adb connect 后灌，完事停掉。
 // 短信 provider 只许默认短信 App 写，content 插不进 → 用管家现成的 modem 注入几条（走正规收信路）。marker 防重复。
 
 const lifeMarker = "/data/local/tmp/.pp_life_seeded"
@@ -63,17 +64,20 @@ func (s *Service) seedContactsCalls(ctx context.Context, id string, p store.Phon
 	if _, err := s.run.Run(ctx, "docker", "exec", name, "sh", "-c", authScript, "adbkey", pub); err != nil {
 		return
 	}
-	// 2) 临时确保 adb 开着（记下原状态，完事恢复——别改了用户这台的 adb 开关）
+	// 2) 临时单独拉起 adbd 注入——绝不碰 app 可见的 Settings.Global.adb_enabled（探针会读它，置 1 就是「这是
+	//    台能被 adb 调试的机器」的破绽，踩坑 #245）。SELinux 下普通 App 读不到 /proc/net/tcp，adbd 监听 :5555
+	//    本身不暴露给 App；只要 adb_enabled 恒为 0 探针就干净。ctl.start 起来的 adbd 照样跑在 u:r:shell:s0，
+	//    content 能正常插（实测框架 AdbService 不会因为 adb_enabled=0 把它停掉）。用户自己开着 USB 调试就按原样走。
 	wasOn := p.Adb
 	if !wasOn {
-		_, _ = s.run.Run(ctx, "docker", "exec", name, "settings", "put", "global", "adb_enabled", "1")
-		_, _ = s.run.Run(ctx, "docker", "exec", name, "setprop", "persist.sys.usb.config", "adb")
+		_, _ = s.run.Run(ctx, "docker", "exec", name, "setprop", "service.adb.tcp.port", "5555")
+		_, _ = s.run.Run(ctx, "docker", "exec", name, "setprop", "ctl.start", "adbd")
 	}
 	defer func() {
-		// 按用户「现在」的开关恢复：灌数据这几分钟里用户可能在管理页把 USB 调试打开了，别给关回去
+		// 灌完停掉临时拉起的 adbd（这几分钟里用户可能在管理页把 USB 调试打开了，开了就别停）
 		if !wasOn && !s.adbOnNow(id) {
-			_, _ = s.run.Run(context.Background(), "docker", "exec", name, "settings", "put", "global", "adb_enabled", "0")
-			_, _ = s.run.Run(context.Background(), "docker", "exec", name, "setprop", "persist.sys.usb.config", "none")
+			_, _ = s.run.Run(context.Background(), "docker", "exec", name, "setprop", "ctl.stop", "adbd")
+			_, _ = s.run.Run(context.Background(), "docker", "exec", name, "setprop", "service.adb.tcp.port", "")
 		}
 	}()
 	// 3) 等 adbd 起来、授权生效，连上（开机刚完成时 adbd 可能还没起、key 还没加载，要重试）
