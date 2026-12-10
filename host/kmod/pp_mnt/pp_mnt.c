@@ -543,6 +543,62 @@ static struct kretprobe rp_modules = {
 static bool modules_ok;
 
 /*
+ * /proc/<pid>/maps、/proc/<pid>/smaps（踩坑 #241）：显卡 / Vulkan 转接库（disguise.go）dlopen 的真驱动挂在
+ * 隐藏点名上——/vendor/lib64/egl/.glreal.so、/vendor/lib64/hw/.vkreal.so。这两个点名文件会出现在几乎每个 App
+ * 的内存映射里（App 读自己的 /proc/self/maps 零权限就能看到），真机没有、一眼是改过的。学魔云腾内核 hidemap
+ * 的效果：对登记过的手机，把输出里含这两个名字的那一条（maps 一行 / smaps 一整块）删掉。shim 自己的正常名
+ * （libGLES_<名>.so、vulkan.<hal>.so）保留——真机本来就看得到自己的 GPU 驱动，留着才像。
+ * 名字是我们自己定的固定隐藏名（disguise.go），所以写死在这里，不用每台手机单独配。
+ */
+static const char *const pp_hidden_maps[] = {
+	"/.glreal.so",
+	"/.vkreal.so",
+};
+
+static bool pp_block_hidden(const char *s, int len)
+{
+	int i, j;
+
+	for (i = 0; i < (int)ARRAY_SIZE(pp_hidden_maps); i++) {
+		const char *h = pp_hidden_maps[i];
+		int hn = (int)strlen(h);
+
+		for (j = 0; j + hn <= len; j++)
+			if (memcmp(s + j, h, hn) == 0)
+				return true;
+	}
+	return false;
+}
+
+/* show_map(m,v)/show_smap(m,v)：arg0 是 seq_file（pp_entry already 记下起点）。返回时这一条里含隐藏驱动名就整条删掉。 */
+static int pp_ret_maps(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	struct pp_ri *d = (struct pp_ri *)ri->data;
+	struct seq_file *m = d->m;
+
+	if (!m || !m->buf || m->count <= d->start || m->count >= m->size)
+		return 0; /* 没输出 / 缓冲区满了换大的重来（到时候再删） */
+	if (pp_block_hidden(m->buf + d->start, (int)(m->count - d->start)))
+		m->count = d->start; /* 含 .glreal.so / .vkreal.so：整条删掉 */
+	return 0;
+}
+static struct kretprobe rp_maps = {
+	.kp.symbol_name = "show_map",
+	.entry_handler = pp_entry,
+	.handler = pp_ret_maps,
+	.data_size = sizeof(struct pp_ri),
+	.maxactive = 64,
+};
+static struct kretprobe rp_smaps = {
+	.kp.symbol_name = "show_smap",
+	.entry_handler = pp_entry,
+	.handler = pp_ret_maps,
+	.data_size = sizeof(struct pp_ri),
+	.maxactive = 64,
+};
+static bool maps_ok, smaps_ok;
+
+/*
  * 宿主机的「紧急按钮」/proc/sysrq-trigger（踩坑 #136）：手机容器是特权的，安卓重启时卸载分区卸不干净会往里写 u
  * （宿主机所有文件系统紧急改只读）——实测一台手机 vold 失败触发重启，整块板子瘫了。容器里在 /proc/sysrq-trigger 上
  * 挂 /dev/null 挡不住：安卓开机会在 /proc 上再挂一层新的 proc。所以在内核里挡：不在宿主机 PID 命名空间里的进程
@@ -859,6 +915,12 @@ static int __init pp_mnt_init(void)
 		modules_ok = register_kretprobe(&rp_modules) == 0;
 		if (!modules_ok)
 			pr_info("pp_mnt: 没挂上 modules_open（/proc/modules 对 App 照旧）\n");
+		maps_ok = register_kretprobe(&rp_maps) == 0;
+		if (!maps_ok)
+			pr_info("pp_mnt: 没挂上 show_map（/proc/pid/maps 里的 .glreal.so/.vkreal.so 照旧露）\n");
+		smaps_ok = register_kretprobe(&rp_smaps) == 0;
+		if (!smaps_ok)
+			pr_info("pp_mnt: 没挂上 show_smap（/proc/pid/smaps 里的隐藏驱动名照旧露）\n");
 	}
 	return 0;
 }
@@ -868,6 +930,10 @@ static void __exit pp_mnt_exit(void)
 	int i;
 
 	proc_remove(entry);
+	if (smaps_ok)
+		unregister_kretprobe(&rp_smaps);
+	if (maps_ok)
+		unregister_kretprobe(&rp_maps);
 	if (modules_ok)
 		unregister_kretprobe(&rp_modules);
 	if (stat_ok)
