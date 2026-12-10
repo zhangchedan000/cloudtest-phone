@@ -15,11 +15,15 @@ import (
 
 // 手机开了真 SELinux（踩坑 #135）后，宿主机 docker exec / nsenter 进去跑的命令不在手机自己的 SELinux 命名空间里，
 // 安卓的服务管家按手机规则一律拒绝。这类手机开机时由 pp-timens 拉起命令小助手（internal/phonecmd），
-// 它在手机的数据目录下开一个套接字（宿主机 <数据目录>/phones/<id>/ppc/s ↔ 手机里 /data/.ppc/s，App 列不了 /data）。
+// 它在手机的数据目录下开一个套接字（宿主机 <数据目录>/phones/<id>/ppc/s ↔ 手机里 /data/misc/.ppc/s）。
 // 这里把管家所有「docker exec <手机> 命令」换成「管家 pp-cmdc <套接字> -- 命令」，业务代码不用改；
 // docker cp 进手机的文件随后让小助手 restorecon 一下（宿主机拷进去的文件没有手机认的标签，安卓读不了）。
-
-const cmdMount = "/data/.ppc"
+//
+// 挂载点放在 /data/misc 下（踩坑 #242）：/data 是 0771（o 有 x），App 虽列不了但能按确切名 stat 到 /data/.ppc
+// 存在（真机是 ENOENT）——这是破绽。/data/misc 是 01771（o 无 x）、安卓每台都有，App 连 search 都进不去，
+// stat /data/misc/任何名字 一律 EACCES，和真机无差别。小助手跑在 kernel 域（规则里只记录不拦截），
+// search /data/misc（system_data_file，和原 /data/.ppc 同类型）本就放行，不用改镜像里的 SELinux 策略。
+const cmdMount = "/data/misc/.ppc"
 
 // cmdDir 宿主机上放这台手机命令套接字的目录。
 func (s *Service) cmdDir(id string) string { return filepath.Join(s.cfg.DataDir, "phones", id, "ppc") }

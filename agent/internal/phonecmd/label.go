@@ -228,7 +228,7 @@ var kernelFS = map[string]bool{"proc": true, "sysfs": true, "cgroup": true, "cgr
 
 // BindsFile 管家写的「挂进手机的路径」清单（一行一个）：手机的挂载表被 pp_mnt 改写过（宿主机挂进来的 bind 都藏了），
 // 小助手照挂载表找不全，所以管家直接告诉它。
-const BindsFile = "/data/.ppc/binds"
+const BindsFile = "/data/misc/.ppc/binds"
 
 // LabelBoot 开机前的补标签：宿主机挂进来的文件 / 目录（Docker bind，文件系统是宿主机的盘）+ /dev 整个
 // + 容器根目录 + /metadata（容器那一层里以前没开 SELinux 时建的，没有标签）。

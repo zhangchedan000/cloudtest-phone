@@ -18,7 +18,7 @@
 // 不能让它直接进 init 域（强制模式下 init 域不许做那些挂载，开不了机）。所以第一阶段从一块匿名内存（memfd）里
 // 的 init 副本启动——这块内存没有 init_exec 标签，不触发切域，第一阶段留在 kernel 域（规则里设成只记录不拦截）；
 // 它 exec /system/bin/init 进第二阶段时，按安卓规则 kernel 执行 init_exec 自动切到 init 域，和真机一样。
-// --cmdd：加载完规则后拉起手机里的命令小助手（<管家程序> pp-cmdd /data/.ppc/s，见 agent/internal/phonecmd），
+// --cmdd：加载完规则后拉起手机里的命令小助手（<管家程序> pp-cmdd /data/misc/.ppc/s，见 agent/internal/phonecmd），
 // 它先给挂进来的文件补标签，补完往 fd 3 写一个字节，这边等到了（最多 60 秒）再启动安卓。
 // 编译（arm64，不链接 libc）：sh host/timens/build.sh
 
@@ -126,7 +126,7 @@ static void start_cmdd(const char *exe, char **envp) {
 	long pid = sc(SYS_clone, 17 /* SIGCHLD */, 0, 0, 0);
 	if (pid == 0) {
 		sc(SYS_dup3, fds[1], 3, 0, 0);  // 写端放到 fd 3（dup3 不带 O_CLOEXEC，exec 后还在）
-		char *av[] = {(char *)exe, "pp-cmdd", "/data/.ppc/s", 0};
+		char *av[] = {(char *)exe, "pp-cmdd", "/data/misc/.ppc/s", 0};
 		sc(SYS_execve, (long)exe, (long)av, (long)envp, 0);
 		say("pp-timens: exec cmdd failed\n");
 		sc(SYS_exit, 1, 0, 0, 0);
