@@ -148,6 +148,39 @@ func (s *Service) waitBooted(ctx context.Context, id string) bool {
 	}
 }
 
+// watchRadioProps 盯着基带相关属性（gsm.version.baseband / ril-impl）被电话框架/RIL 晚初始化盖回模拟器
+// 默认值，盖回就重设成真机值（踩坑 #244）。只在 RIL 初始化窗口（开机后约 4 分钟）里盯，稳定或超时就停；
+// 手机停了也停。每 20 秒一次 getprop + 必要时 setprop，很轻。用 background context（见调用处注释）。
+func (s *Service) watchRadioProps(ctx context.Context, id string, radio map[string]string) {
+	want := map[string]string{}
+	for _, k := range []string{"gsm.version.baseband", "gsm.version.ril-impl"} {
+		v := radio[k]
+		if v != "" && len(v) <= 90 && !strings.ContainsAny(v, "\n\"'`$") {
+			want[k] = v
+		}
+	}
+	if len(want) == 0 {
+		return
+	}
+	name := containerName(id)
+	deadline := time.Now().Add(4 * time.Minute)
+	for time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(20 * time.Second):
+		}
+		if s.androidState(ctx, id) != "running" {
+			return
+		}
+		for k, v := range want {
+			if cur, _ := s.run.Run(ctx, "docker", "exec", name, "getprop", k); strings.TrimSpace(cur) != v {
+				_, _ = s.run.Run(ctx, "docker", "exec", name, "setprop", k, v)
+			}
+		}
+	}
+}
+
 // applySettings 开机完成后把时区、语言设进去。在后台跑，结果记在 settings 里。
 func (s *Service) applySettings(ctx context.Context, id string) {
 	s.settings.set(id, SettingsStatus{State: "pending"})
@@ -226,6 +259,9 @@ func (s *Service) applySettings(ctx context.Context, id string) {
 	}
 	// 基带版本、电话模块名照真机（gsm.*：电话服务开机时写自己的，开机后改；检测器 #154 查到的是模拟器的
 	// 「android reference-ril 1.0」和基带「1.0.0.0」）。带空格的值只能这样设（开机参数会被截断）。
+	// 坑 #244：开机后电话框架/RIL 晚初始化（网络注册时）会把 gsm.version.baseband 写回 ranchu 默认
+	// 「1.0.0.0」，盖掉这里设的真机值——首启重载（新 gapps 机 GMS 首跑、负载 10+）时 RIL 晚写尤其容易赢，
+	// 留下模拟器默认值且不自愈。所以除了这里设一次，再开后台 goroutine 在 RIL 初始化窗口里复查、被改回就重设。
 	if m := s.model(p.ModelID); m != nil {
 		byKey := s.resolvedValues(*p, st)
 		radio := radioProps(m, byKey)
@@ -244,6 +280,8 @@ func (s *Service) applySettings(ctx context.Context, id string) {
 				_, _ = s.run.Run(ctx, "docker", "exec", name, "setprop", k, v)
 			}
 		}
+		// 用自己的 background context：applySettings 一返回，传进来的 ctx 可能就被取消（同 seedLifeTraces，踩坑 #192）。
+		go s.watchRadioProps(context.Background(), id, radio)
 	}
 	for _, prop := range cpuVariantProps {
 		if cur, _ := s.run.Run(ctx, "docker", "exec", name, "getprop", prop); cur != "" && cur != cpuVariant {
