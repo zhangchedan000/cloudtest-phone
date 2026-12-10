@@ -39,6 +39,13 @@ import (
 
 const fakeMount = "/data/.ppf"
 
+// fakeDirMount 目录型伪装（当前就 CPU 树 /sys/devices/system/cpu 一个）的中转目录。
+// 不能和单文件一样走 /data/.ppf 的「挂完 rm」：目录 bind 的子文件没被单独挂载钉住，rm -rf /data/.ppf 会把
+// 挂到 /sys 的目录连内容一起删空（回归自 #238，踩坑 #242b）。改放在 App 看不到的 /data/misc 下（01771，
+// App 连 search 都进不去、按名 stat 一律 EACCES，和命令 socket 挪到 /data/misc/.ppc 同理，踩坑 #242），
+// bind 过去后源目录不删。
+const fakeDirMount = "/data/misc/.ppf"
+
 // Runner 执行宿主机命令（测试时换成假的）。
 type Runner interface {
 	Run(ctx context.Context, name string, args ...string) (string, error)
@@ -338,7 +345,23 @@ func (s *Service) applyFakes(ctx context.Context, id string) {
 			applied = append(applied, target) // 同一真实文件已伪造，跳过重复挂载（否则源文件被反向传播钉成挂载点）
 			continue
 		}
-		if out, err := s.run.Run(ctx, "docker", "exec", name, "mount", "-o", "bind", fakeMount+"/"+e.Name(), target); err != nil {
+		src := fakeMount + "/" + e.Name()
+		if e.IsDir() {
+			// 目录型伪装（就 CPU 树一个）：源挪到 App 看不到的 /data/misc 下再 bind，bind 后不删——否则随
+			// 下面 rm -rf /data/.ppf 一起删会把挂到 /sys 的目录连内容清空（回归自 #238，踩坑 #242b）。
+			// 标签上面 __pp_labeltree 已在 /data/.ppf 里整棵打好，同一块盘上 mv 是 rename、保留 xattr 标签。
+			src = fakeDirMount + "/" + e.Name()
+			_, _ = s.run.Run(ctx, "docker", "exec", name, "rm", "-rf", src) // 清掉上次开机留下的旧源（新容器没挂它，删了无副作用）
+			if _, err := s.run.Run(ctx, "docker", "exec", name, "mkdir", "-p", fakeDirMount); err != nil {
+				skipped = append(skipped, target+"（建目录型中转失败）")
+				continue
+			}
+			if out, err := s.run.Run(ctx, "docker", "exec", name, "mv", fakeMount+"/"+e.Name(), src); err != nil {
+				skipped = append(skipped, fmt.Sprintf("%s（挪中转失败：%s）", target, out))
+				continue
+			}
+		}
+		if out, err := s.run.Run(ctx, "docker", "exec", name, "mount", "-o", "bind", src, target); err != nil {
 			skipped = append(skipped, fmt.Sprintf("%s（挂载失败：%s）", target, out))
 			continue
 		}
@@ -347,8 +370,9 @@ func (s *Service) applyFakes(ctx context.Context, id string) {
 		}
 		applied = append(applied, target)
 	}
-	// 普通目录直接删干净：源文件已 bind 到各目标、inode 被挂载钉住，删名字不影响目标；目录没了，
+	// 单文件伪装直接删干净：源文件已 bind 到各目标、inode 被挂载钉住，删名字不影响目标；名字没了，
 	// 所有挂载命名空间（含每个 App 自己的）里一起看不到 /data/.ppf，不留按名可 stat 的痕迹（踩坑 #238）。
+	// 目录型伪装（CPU 树）上面已挪到 /data/misc/.ppf 再 bind、不在 /data/.ppf 里了，这条 rm 删不到它（踩坑 #242b）。
 	_, _ = s.run.Run(ctx, "docker", "exec", name, "rm", "-rf", fakeMount)
 	s.relabelPhone(ctx, id, applied) // 开了真 SELinux 的手机：刚挂上的伪造文件补标签（踩坑 #135）
 	s.relabelDataOnce(ctx, id)
