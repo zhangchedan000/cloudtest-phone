@@ -1177,6 +1177,9 @@ func (s *Service) startLocked(ctx context.Context, id string) error {
 	if err := s.docker.StartContainer(ctx, name); err != nil {
 		return fmt.Errorf("启动容器：%w", err)
 	}
+	// 电池 technology（踩坑 #243）：开机后在宿主侧把真电池节点的 SELinux 标签改成 sysfs_batteryinfo，
+	// 让健康 HAL 读到 present/technology。容器里改不动，只有宿主机权限够（batterylabel.go）。
+	s.labelPowerSupply(ctx, p.ID)
 	// 虚拟 WiFi 要在安卓的有线网管理启动之前把 eth0 换掉，所以容器一起来就同步做（wifi.go）
 	s.setupWifi(ctx, p.ID, image, byKey)
 	s.applyUname(ctx, p.ID, byKey)

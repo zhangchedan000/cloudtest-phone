@@ -4,13 +4,20 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 )
 
-// 电池的 sysfs（踩坑 #78）：容器里 /sys/class/power_supply 是空的，安卓的电池驱动（health HAL）读不到电池，
-// 电池类型（BatteryManager EXTRA_TECHNOLOGY）是空的、健康 / 电压拿不到；App 直接列这个目录也是空的——真机都有。
-// 开机前（pp-init 里、安卓 init 之前）在这里挂一个 tmpfs，造出 battery / usb / ac 三个目录和常见的文件。
-// 电量、温度后面管家每几分钟漂移一次时一起改（phones/battery.go），和 dumpsys battery set 的值一致。
+// 电池的 sysfs（踩坑 #78 / #243）：容器里 /sys/class/power_supply 要么空、要么是内核真电池节点。安卓的电池读数
+// 走健康 HAL（hal_health_default 域），而这个域在镜像策略里只认 sysfs_batteryinfo 类型的电源目录。
+//   - 本板 myt 内核自带 test_power：/sys/class/power_supply 下有 test_battery（type=Battery、technology=Li-ion、
+//     present=1），但节点标签是普通 sysfs，HAL 读不了（dontaudit 悄悄拒）→ present=false、technology 空。
+//   - 容器里改不动这个标签：pp-init 在策略加载前跑，context= 挂载直接 EINVAL；安卓 init 虽有 MAC_ADMIN，但 init
+//     域挂 context=sysfs_batteryinfo 的 tmpfs 也被静默拒（on post-fs / on boot 实测都挂不上）。
+//   - 真正改得动的是宿主机：开机后管家在宿主侧把真电池节点的 SELinux 标签改成 sysfs_batteryinfo
+//     （phones/batterylabel.go，走 /proc/<容器pid>/root），HAL 就读到真电池，technology=Li-ion。
+// 所以这里：内核已有真电池节点时「什么都不做」，把真节点留给 HAL + 宿主机打标签；只有老内核/镜像（没真电池）才退回
+// 盖一块普通 tmpfs 造出 battery/usb/ac 目录（HAL 仍读不到，但不比以前差）。电量/温度后面由 dumpsys 覆盖。
 
 // PowerSupplyDir 测试时换掉。
 var PowerSupplyDir = "/sys/class/power_supply"
@@ -35,24 +42,35 @@ func BatteryStatus(level int, charging string) string {
 	return "Charging"
 }
 
+// hasRealBattery 内核的 /sys/class/power_supply 下是否已经有一个 type=Battery 的真电池节点
+// （myt 内核的 test_power 会提供 test_battery）。有的话就别拿 tmpfs 盖掉它，直接交给健康 HAL 读。
+func hasRealBattery(dir string) bool {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range ents {
+		t, err := os.ReadFile(filepath.Join(dir, e.Name(), "type"))
+		if err == nil && strings.TrimSpace(string(t)) == "Battery" {
+			return true
+		}
+	}
+	return false
+}
+
 // SetupPowerSupply 挂 tmpfs 并写电池文件。出错只返回错误，不影响开机。
 func SetupPowerSupply(b Battery) error {
 	if err := os.MkdirAll(PowerSupplyDir, 0o755); err != nil {
 		return err
 	}
 	if PowerSupplyDir == "/sys/class/power_supply" {
-		// context= 关键（踩坑 #243）：这块 tmpfs 没带 seclabel，逐文件 setxattr 的 SELinux 标签内核一律忽略、
-		// 整块按挂载时的固定类型判。不带 context 时默认是 tmpfs 类型，健康 HAL（hal_health_default 域）对它没
-		// read 权限 → opendir /sys/class/power_supply 被拒（dmesg avc: tcontext=tmpfs tclass=dir）→ healthd
-		// 报「No battery devices found」→ 电池 present=false、technology 空。挂载时直接把整块标成真机电池 sysfs
-		// 的类型 sysfs_batteryinfo（AOSP 标准类型、镜像策略里 hal_health_default 对它有 r_dir_file），HAL 就能
-		// 读到我们写的 present=1/capacity/technology，技术栏等按机型显示，不用改镜像、不用换 HAL。
-		data := "mode=755,size=1m,context=u:object_r:sysfs_batteryinfo:s0"
-		if err := syscall.Mount("tmpfs", PowerSupplyDir, "tmpfs", syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC, data); err != nil {
-			// 万一某镜像策略没有这个类型（挂载会 EINVAL），退回不带 context，至少别挡开机（电池栏退回老样子）。
-			if err := syscall.Mount("tmpfs", PowerSupplyDir, "tmpfs", syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC, "mode=755,size=1m"); err != nil {
-				return fmt.Errorf("挂 tmpfs：%w", err)
-			}
+		// 内核已有真电池节点（myt test_power）时什么都不做：留给健康 HAL + 宿主机打标签（见文件顶注释、踩坑 #243）。
+		if hasRealBattery(PowerSupplyDir) {
+			return nil
+		}
+		// 没有真电池节点才退回老办法：盖一块普通 tmpfs 造出目录（HAL 读不到，但不比以前差）。
+		if err := syscall.Mount("tmpfs", PowerSupplyDir, "tmpfs", syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC, "mode=755,size=1m"); err != nil {
+			return fmt.Errorf("挂 tmpfs：%w", err)
 		}
 	}
 	tech := b.Tech
