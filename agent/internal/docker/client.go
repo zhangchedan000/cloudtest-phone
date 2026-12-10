@@ -113,10 +113,15 @@ func (c *Client) CreateContainer(ctx context.Context, spec ContainerSpec) (strin
 			"NetworkMode":   spec.Network,
 			"RestartPolicy": map[string]any{"Name": "no"},
 			// cgroup 命名空间保持默认（这台板子 Docker 默认 host）。
-			// 本想设 CgroupnsMode=private 堵 /proc/*/cgroup 的 /docker/<id> 泄露（踩坑 #198），
-			// 但板子是安卓混合 cgroup、有 cpuctl 这种非标准 v1 控制器，private 下 runc 重新挂
-			// cgroup 层级时挂不了它（mount cpuctl: invalid argument），容器直接起不来。
-			// 所以 cgroup 泄露只能走内核模块过滤（像 pp_mnt 过滤挂载表那样）或先留着，不能用 private。
+			// 不用 CgroupnsMode=private：板子是安卓混合 cgroup、有 cpuctl 这种非标准 v1
+			// 控制器，private 下 runc 重新挂 cgroup 层级时挂不了它（mount cpuctl: invalid
+			// argument），容器直接起不来。
+			// 而且 private 本来就没必要：/proc/*/cgroup 的内容是相对「读取进程自己的 cgroup
+			// 命名空间根」渲染的，Redroid 的 init(pid1) 自己 unshare 了 cgroup ns，所以容器里
+			// 真正的 App（init 的子孙、在 init 的 cgroup ns 内）读到的是干净路径（实测
+			// systemui 为 0::/apps/uid_10082/pid_1085、1:cpu:/foreground），没有 /docker/<id>。
+			// 只有用 docker exec / pp-cmdc 从宿主 cgroup ns 去读才会看到 /docker/<64hex>——
+			// 那是「测量错觉」，不是 App 能看到的破绽（踩坑 #198），无需内核模块过滤，保持 host。
 		},
 		"NetworkingConfig": map[string]any{
 			"EndpointsConfig": map[string]any{
