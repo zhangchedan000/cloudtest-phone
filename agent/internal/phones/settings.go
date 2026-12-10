@@ -194,6 +194,11 @@ func (s *Service) applySettings(ctx context.Context, id string) {
 	if s.cfg.Sensors {
 		s.hideBootProps(ctx, id)
 	}
+	// USB 调试按手机的开关（默认关，adbtoggle.go）——尽量早钳：Redroid 镜像首启默认 adb_enabled=1，
+	// 这里越晚设 0，开机后那段「adb_enabled=1」窗口越长（被普通 App 探针读到就是破绽，踩坑 #245）。
+	// 所以 waitBooted 一返回就先把它钳成 0，赶在下面连 WiFi / 卸测试 App 等一串慢操作之前。设 0 后存进
+	// /data 持久化，重启不再出现（实测第二次开机从最早可读时刻就是 0）。
+	s.applyAdb(ctx, id)
 	// 有模拟的 SIM 卡时移动数据关着（手机走 WiFi；reference-ril 拨数据连接会去配不存在的网卡）
 	if cur, _ := s.run.Run(ctx, "docker", "exec", containerName(id), "settings", "get", "global", "mobile_data"); strings.TrimSpace(cur) != "0" {
 		_, _ = s.run.Run(ctx, "docker", "exec", containerName(id), "settings", "put", "global", "mobile_data", "0")
@@ -216,8 +221,6 @@ func (s *Service) applySettings(ctx context.Context, id string) {
 	if err := s.connectWifi(ctx, id, s.resolvedValues(*p, st)); err != nil {
 		problems = append(problems, err.Error())
 	}
-	// USB 调试按手机的开关（默认关，adbtoggle.go）
-	s.applyAdb(ctx, id)
 	// 虚拟定位：设了就重设进去（location.go）
 	s.applyLocation(ctx, id)
 	// 导航栏默认手势：去掉挡 App 的三键栏（nav.go）
