@@ -40,7 +40,9 @@ export function NewPhoneModal({ open, onClose, presetHostId, presetName }: { ope
   const boardGpus = new Set(ws.hosts.filter((h) => h.online && h.gpuFamily !== 'software').map((h) => h.gpuFamily))
   const sameAsBoard = (gpu: string) => (host && host.gpuFamily !== 'software' ? host.gpuFamily === gpu : boardGpus.has(gpu))
   // 安卓版本和机型联动：版本可选项 = 这台机器有镜像的版本；选机型时自动默认到「机型原生且有镜像」的最高版本。
-  const availVers = host?.androidVersions?.length ? host.androidVersions : [14]
+  // host 还没解析出来时（首帧 useWatch 为空）退回到所有在线板子上报版本的并集，不写死某个版本（安卓 14 已退役，见踩坑 #160）。
+  const allHostVers = [...new Set(ws.hosts.flatMap((h) => h.androidVersions ?? []))].sort((a, b) => b - a)
+  const availVers = host?.androidVersions?.length ? host.androidVersions : (allHostVers.length ? allHostVers : [16])
   const bestVer = (vs: number[] | undefined) => {
     const mv = (vs ?? []).filter((v) => availVers.includes(v))
     return (mv.length ? mv : availVers).slice().sort((a, b) => b - a)[0]
@@ -86,7 +88,7 @@ export function NewPhoneModal({ open, onClose, presetHostId, presetName }: { ope
       <Form form={form} layout="vertical" onFinish={create} onValuesChange={(changed) => {
         if ('hostId' in changed) form.setFieldsValue({ proxyId: undefined, groupId: undefined })
         if ('modelId' in changed) { const v = bestVer(ws.models.find((m) => m.id === changed.modelId)?.androidVersions); if (v) form.setFieldValue('androidVersion', v) }
-      }} initialValues={{ name: presetName ?? '手机-', count: 1, hostId: presetHostId ?? ws.hosts.find((h) => h.online)?.id ?? ws.hosts[0]?.id, modelId: ws.models[0]?.id, androidVersion: bestVer(ws.models[0]?.androidVersions) ?? 14, gapps: true, groupId: ws.groups.filter(same)[0]?.id }}>
+      }} initialValues={{ name: presetName ?? '手机-', count: 1, hostId: presetHostId ?? ws.hosts.find((h) => h.online)?.id ?? ws.hosts[0]?.id, modelId: ws.models[0]?.id, androidVersion: bestVer(ws.models[0]?.androidVersions) ?? allHostVers[0] ?? 16, gapps: true, groupId: ws.groups.filter(same)[0]?.id }}>
         <section className="pp-formblock">
           <div className="pp-formblock-title">1 · 放在哪</div>
           <div className="pp-form-3col">
