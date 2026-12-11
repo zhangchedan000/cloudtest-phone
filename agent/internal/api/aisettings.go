@@ -8,11 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/zhangchedan000/prism-phone/agent/internal/events"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -475,12 +477,61 @@ func (s *Server) keyErr(w http.ResponseWriter, err error) {
 func checkKeyName(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return "", errors.New("给钥匙起个备注名（比如 秘钥1）")
+		return "", errors.New("钥匙名字不能空")
 	}
 	if len([]rune(name)) > 40 {
 		return "", errors.New("备注名最多 40 个字")
 	}
 	return name, nil
+}
+
+var keySeqRe = regexp.MustCompile(`^钥匙 (\d+)$`)
+
+// nextKeyNameLocked 下一个默认名「钥匙 N」（N = 现有「钥匙 N」里最大的 + 1）。调用方持锁。
+func nextKeyNameLocked(keys []aiKey) string {
+	max := 0
+	for _, k := range keys {
+		if m := keySeqRe.FindStringSubmatch(k.Name); m != nil {
+			if n, _ := strconv.Atoi(m[1]); n > max {
+				max = n
+			}
+		}
+	}
+	return fmt.Sprintf("钥匙 %d", max+1)
+}
+
+// POST /api/ai/keys/next 「接入说明」第二步要显示的那把：还没被 AI 用过的最新一把；都用过了就新建一把，
+// 手机范围和权限照最近一把抄（2026-12-11 用户要求：钥匙用过一次就换新的，每个连接一把，看得出谁是谁；用过的留着一直能用）。
+func (s *Server) aiNextKey(w http.ResponseWriter, _ *http.Request) {
+	s.aiMu.Lock()
+	for i := len(s.aiKeys) - 1; i >= 0; i-- {
+		k := s.aiKeys[i]
+		if k.LastUsed == "" && !k.Disabled && !k.expired() {
+			s.aiMu.Unlock()
+			writeJSON(w, http.StatusOK, k)
+			return
+		}
+	}
+	if len(s.aiKeys) >= aiMaxKeys {
+		s.aiMu.Unlock()
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("钥匙太多了（最多 %d 把），先在「钥匙管理」里删掉不用的", aiMaxKeys))
+		return
+	}
+	k := aiKey{ID: newKeyID(), Name: nextKeyNameLocked(s.aiKeys), Secret: newSecret(), Actions: opActions(), CreatedAt: time.Now().Format(time.RFC3339)}
+	if n := len(s.aiKeys); n > 0 {
+		last := s.aiKeys[n-1]
+		k.Phones = append([]string(nil), last.Phones...)
+		k.Groups = append([]string(nil), last.Groups...)
+		k.Actions = append([]string(nil), last.Actions...)
+	}
+	s.aiKeys = append(s.aiKeys, k)
+	s.aiMu.Unlock()
+	if err := s.saveAISettings(); err != nil {
+		writeErr(w, http.StatusInternalServerError, "保存失败："+err.Error())
+		return
+	}
+	events.Add(events.Event{Cat: events.CatOp, Msg: "上一把钥匙已被 AI 用过，自动准备了新钥匙「" + k.Name + "」"})
+	writeJSON(w, http.StatusCreated, k)
 }
 
 // POST /api/ai/keys 新建一把钥匙（备注名 + 能操作哪些手机 + 能做哪些动作 + 有效期）。
@@ -496,6 +547,11 @@ func (s *Server) aiCreateKey(w http.ResponseWriter, r *http.Request) {
 	if err := decode(r, &body); err != nil {
 		fail(w, err)
 		return
+	}
+	if strings.TrimSpace(body.Name) == "" {
+		s.aiMu.RLock()
+		body.Name = nextKeyNameLocked(s.aiKeys) // 没起名就按序号：钥匙 1、钥匙 2……
+		s.aiMu.RUnlock()
 	}
 	name, err := checkKeyName(body.Name)
 	if err != nil {

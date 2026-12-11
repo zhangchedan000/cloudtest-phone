@@ -148,6 +148,8 @@ export const api = {
   /** 改钥匙（只传要改的字段：改名 / 改权限 / 改有效期 / 停用）。 */
   updateAIKey: (id: string, req: AIKeyInput) => call<AIKey>('PUT', `/ai/keys/${id}`, req),
   /** 给这把钥匙单独换一个新口令。 */
+  /** 「接入说明」要显示的那把：还没被 AI 用过的最新一把，都用过了就新建（抄上一把的范围和权限）。 */
+  nextAIKey: () => call<AIKey>('POST', '/ai/keys/next'),
   rotateAIKey: (id: string) => call<AIKey>('POST', `/ai/keys/${id}/rotate`),
   deleteAIKey: (id: string) => call<{ ok: boolean }>('DELETE', `/ai/keys/${id}`),
   setAITunnel: (on: boolean) => call<AIInfo['tunnel']>('POST', '/ai/tunnel', { on }),

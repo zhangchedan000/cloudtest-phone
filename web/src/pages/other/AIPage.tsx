@@ -108,7 +108,6 @@ export function AIPage() {
   const [logLoading, setLogLoading] = useState(false)
   const [revealed, setRevealed] = useState<Set<string>>(new Set())
   const [editor, setEditor] = useState<{ open: boolean; key?: AIKey }>({ open: false })
-  const [pickId, setPickId] = useState('') // 「填到 AI 里」选哪把钥匙
   const [client, setClient] = usePersisted<'web' | 'code' | 'json'>('pp.aiClient', 'web') // 「你用哪个 AI」
 
   const load = useCallback((probe: boolean) => {
@@ -205,9 +204,9 @@ export function AIPage() {
   } else {
     body = <GuideView info={info} keys={keys} mode={mode} setMode={setMode} probing={probing} busy={busy} setBusy={setBusy}
       setInfo={setInfo} load={load} copy={copy} revealed={revealed} onReveal={toggleReveal} onRevealAdd={(id) => setRevealed((p) => new Set(p).add(id))}
-      pickId={pickId} setPickId={setPickId} client={client} setClient={setClient}
+      client={client} setClient={setClient}
       phones={ws.phones.filter((p) => !p.serverId).map((p) => ({ value: p.id, label: p.name }))}
-      groups={ws.groups.filter((g) => !g.serverId).map((g) => ({ value: g.id, label: g.name }))} onNewKey={() => setEditor({ open: true })} onGoKeys={() => go('keys')}
+      groups={ws.groups.filter((g) => !g.serverId).map((g) => ({ value: g.id, label: g.name }))} onGoKeys={() => go('keys')}
       modal={modal} message={message} />
   }
 
@@ -242,12 +241,12 @@ type Msg = ReturnType<typeof App.useApp>['message']
 type Mdl = ReturnType<typeof App.useApp>['modal']
 
 /** 接入说明（2026-12-11 重排）：① 用哪个 AI、从哪里连 → ② 钥匙、手机和权限（就在这里改，马上生效）→ ③ 复制粘到 AI 里。 */
-function GuideView({ info, keys, mode, setMode, probing, busy, setBusy, setInfo, load, copy, revealed, onReveal, onRevealAdd, pickId, setPickId, client, setClient, phones, groups, onNewKey, onGoKeys, modal, message }: {
+function GuideView({ info, keys, mode, setMode, probing, busy, setBusy, setInfo, load, copy, revealed, onReveal, onRevealAdd, client, setClient, phones, groups, onGoKeys, modal, message }: {
   info: AIInfo; keys: AIKey[]; mode: 'lan' | 'public'; setMode: (m: 'lan' | 'public') => void; probing: boolean; busy: string; setBusy: (b: string) => void
   setInfo: (f: (p?: AIInfo) => AIInfo | undefined) => void; load: (probe: boolean) => Promise<void>; copy: (t: string, w: string) => void
   revealed: Set<string>; onReveal: (id: string) => void; onRevealAdd: (id: string) => void
-  pickId: string; setPickId: (id: string) => void; client: 'web' | 'code' | 'json'; setClient: (c: 'web' | 'code' | 'json') => void
-  phones: { value: string; label: string }[]; groups: { value: string; label: string }[]; onNewKey: () => void; onGoKeys: () => void; modal: Mdl; message: Msg
+  client: 'web' | 'code' | 'json'; setClient: (c: 'web' | 'code' | 'json') => void
+  phones: { value: string; label: string }[]; groups: { value: string; label: string }[]; onGoKeys: () => void; modal: Mdl; message: Msg
 }) {
   const t = info.tunnel
   const hasPublic = t.configured && !!info.publicUrl
@@ -257,8 +256,19 @@ function GuideView({ info, keys, mode, setMode, probing, busy, setBusy, setInfo,
   // Claude 网页版在云端，只能走外网
   const useMode: 'lan' | 'public' = isWeb ? 'public' : hasPublic ? mode : 'lan'
   const url = useMode === 'public' ? pubUrl : lanUrl
-  const usable = keys.filter(keyUsable)
-  const currentKey = keys.find((k) => k.id === pickId) ?? usable[0] ?? keys[0]
+  // 第二步的钥匙：还没被 AI 用过的那把；AI 用它连上一次之后，管家给一把新的（用过的留在「钥匙管理」里一直能用）
+  const [nextId, setNextId] = useState('')
+  const [nextErr, setNextErr] = useState('')
+  const shownKey = keys.find((k) => k.id === nextId)
+  const needNext = !shownKey || !!shownKey.lastUsed || !keyUsable(shownKey)
+  useEffect(() => {
+    if (!needNext) return
+    api.nextAIKey().then((k) => { setNextErr(''); setNextId(k.id); if (!keys.some((x) => x.id === k.id)) void load(false) })
+      .catch((e: Error) => setNextErr(e.message))
+  }, [needNext, keys, load])
+  // 开着这页时每 10 秒看一眼：AI 刚用上这把，就换成新的
+  useEffect(() => { const t = setInterval(() => { if (!document.hidden) void load(false) }, 10000); return () => clearInterval(t) }, [load])
+  const currentKey = shownKey
 
   const setTunnel = (on: boolean) => {
     const goOn = () => {
@@ -335,19 +345,17 @@ function GuideView({ info, keys, mode, setMode, probing, busy, setBusy, setInfo,
       {/* ② 钥匙、手机和权限：直接在这里改 */}
       <section className="pp-set-card pp-ai-stepcard">
         <div className="pp-ai-step-title"><span className="pp-ai-step-num">2</span>钥匙、手机和权限</div>
-        <div className="pp-ai-sub pp-muted">钥匙是给 AI 的通行证。下面改了<b>马上生效</b>，已经接好的 AI 不用重新复制（换口令除外）。</div>
-        {keys.length === 0 ? (
-          <div className="pp-ai-row"><label>钥匙</label><div className="pp-ai-row-main"><Button type="primary" icon={<PlusOutlined />} onClick={onNewKey}>建一把钥匙</Button></div></div>
-        ) : currentKey && (
-          <KeyInline k={currentKey} keys={keys} phones={phones} groups={groups} revealed={curRevealed} onPick={setPickId} onReveal={() => onReveal(currentKey.id)}
-            onCopy={() => copy(currentKey.secret, '钥匙')} onRevealAdd={onRevealAdd} onNew={onNewKey} onGoKeys={onGoKeys} onChanged={() => load(false)} />
-        )}
+        <div className="pp-ai-sub pp-muted">这把钥匙只能用这里选的手机和权限，改了<b>马上生效</b>，不用重新复制。AI 用它连上一次之后，这里会自动换一把新的（每个连接一把，日志里分得清）；用过的钥匙留在「钥匙管理」里，一直能用。</div>
+        {nextErr ? <div className="pp-ai-warn">{nextErr}</div>
+          : !currentKey ? <div className="pp-muted pp-small">正在准备钥匙…</div>
+            : <KeyInline k={currentKey} phones={phones} groups={groups} revealed={curRevealed} onReveal={() => onReveal(currentKey.id)}
+              onCopy={() => copy(currentKey.secret, '钥匙')} onRevealAdd={onRevealAdd} onGoKeys={onGoKeys} onChanged={() => load(false)} />}
       </section>
 
       {/* ③ 复制粘到 AI 里 */}
       <section className="pp-set-card pp-ai-stepcard">
         <div className="pp-ai-step-title"><span className="pp-ai-step-num">3</span>复制下面这段，粘到 AI 里</div>
-        {keys.length === 0 ? <div className="pp-ai-warn pp-muted">先在上面建一把钥匙，这里才会生成要填的内容。</div>
+        {!currentKey ? <div className="pp-ai-warn pp-muted">钥匙准备好后，这里会生成要填的内容。</div>
           : isWeb && !hasPublic ? <div className="pp-ai-warn">Claude 网页版 / App 在云端，连不到你家局域网，要先配好外网入口才能用。</div>
             : isWeb ? (<>
               <Snippet text={shown.urlWithToken} onCopy={() => copy(real.urlWithToken, '连接器地址')} />
@@ -381,10 +389,10 @@ function GuideView({ info, keys, mode, setMode, probing, busy, setBusy, setInfo,
 }
 
 /** 接入说明第二步：一把钥匙的口令、能用哪些手机、能做什么、能用多久——改了马上存。 */
-function KeyInline({ k, keys, phones, groups, revealed, onPick, onReveal, onCopy, onRevealAdd, onNew, onGoKeys, onChanged }: {
-  k: AIKey; keys: AIKey[]; phones: { value: string; label: string }[]; groups: { value: string; label: string }[]; revealed: boolean
-  onPick: (id: string) => void; onReveal: () => void; onCopy: () => void; onRevealAdd: (id: string) => void
-  onNew: () => void; onGoKeys: () => void; onChanged: () => Promise<void>
+function KeyInline({ k, phones, groups, revealed, onReveal, onCopy, onRevealAdd, onGoKeys, onChanged }: {
+  k: AIKey; phones: { value: string; label: string }[]; groups: { value: string; label: string }[]; revealed: boolean
+  onReveal: () => void; onCopy: () => void; onRevealAdd: (id: string) => void
+  onGoKeys: () => void; onChanged: () => Promise<void>
 }) {
   const { message, modal } = App.useApp()
   const [saving, setSaving] = useState('')
@@ -406,6 +414,13 @@ function KeyInline({ k, keys, phones, groups, revealed, onPick, onReveal, onCopy
     okText: '换新口令', cancelText: '取消',
     onOk: () => api.rotateAIKey(k.id).then(() => { onRevealAdd(k.id); message.success('新口令已生成'); return onChanged() }).catch((e: Error) => message.error(e.message))
   })
+  const [nameDraft, setNameDraft] = useState(k.name)
+  useEffect(() => { setNameDraft(k.name) }, [k.id, k.name])
+  const saveName = () => {
+    const n = nameDraft.trim()
+    if (!n) { setNameDraft(k.name); return }
+    if (n !== k.name) void save('name', { name: n })
+  }
   const st = keyStatus(k)
   const expiryValue = k.expiresAt ? 'cur' : 'never'
 
@@ -415,11 +430,11 @@ function KeyInline({ k, keys, phones, groups, revealed, onPick, onReveal, onCopy
         <label>钥匙</label>
         <div className="pp-ai-row-main">
           <div className="pp-ai-keyline">
-            {keys.length > 1 && <Select value={k.id} onChange={onPick} style={{ minWidth: 150 }}
-              options={keys.map((x) => ({ value: x.id, label: keyUsable(x) ? x.name : `${x.name}（${keyStatus(x).text}）` }))} />}
-            {keys.length === 1 && <b className="pp-ai-keyname">{k.name}</b>}
+            <Input value={nameDraft} maxLength={40} style={{ width: 220 }} placeholder="给这把钥匙起个名字" disabled={saving === 'name'}
+              onChange={(e) => setNameDraft(e.target.value)} onBlur={saveName} onPressEnter={(e) => e.currentTarget.blur()}
+              prefix={<EditOutlined className="pp-muted" />} />
             <Tag bordered={false} color={st.color}>{st.text}</Tag>
-            <Button type="link" size="small" icon={<PlusOutlined />} onClick={onNew}>再建一把</Button>
+            <span className="pp-muted pp-small">名字随便改，比如「给 Claude 网页版」；日志里按名字分</span>
           </div>
           <div className="pp-ai-keyline">
             <span className="pp-ai-secret pp-mono">{revealed ? k.secret : mask(k.secret)}</span>
@@ -701,12 +716,11 @@ function KeyEditor({ open, edit, phones, onClose, onSaved }: {
   }, [open, edit])
 
   const save = () => {
-    if (!name.trim()) { message.error('先给钥匙起个备注名（比如 秘钥1）'); return }
     if (actions.length === 0) { message.error('至少选一种权限'); return }
     if (scope === 'some' && pickPhones.length === 0 && !edit?.groups?.length) { message.error('选了「指定手机」就至少挑一台，或改成「所有手机」'); return }
     if (expiry === 'date' && !date) { message.error('选一个到期日期'); return }
     const req: AIKeyInput = {
-      name: name.trim(),
+      ...(name.trim() ? { name: name.trim() } : {}),
       phones: scope === 'all' ? [] : pickPhones,
       ...(scope === 'all' ? { groups: [] } : {}),
       actions
@@ -727,7 +741,7 @@ function KeyEditor({ open, edit, phones, onClose, onSaved }: {
       <div className="pp-ai-form">
         <div className="pp-ai-field">
           <label>备注名</label>
-          <Input value={name} maxLength={40} placeholder="给它起个好认的名，比如 秘钥1、给Claude用的" onChange={(e) => setName(e.target.value)} onPressEnter={save} />
+          <Input value={name} maxLength={40} placeholder="不填就按序号叫「钥匙 N」；也可以起个好认的，比如 给Claude用的" onChange={(e) => setName(e.target.value)} onPressEnter={save} />
           <div className="pp-ai-field-hint pp-muted">操作记录就按这个名字分组显示。</div>
         </div>
 

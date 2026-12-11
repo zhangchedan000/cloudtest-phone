@@ -196,6 +196,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/ai/keys/{id}", s.aiUpdateKey)
 	mux.HandleFunc("DELETE /api/ai/keys/{id}", s.aiDeleteKey)
 	mux.HandleFunc("POST /api/ai/keys/{id}/rotate", s.aiRotateKey)
+	mux.HandleFunc("POST /api/ai/keys/next", s.aiNextKey)
 	mux.HandleFunc("POST /api/ai/tunnel", s.aiTunnel)
 	mux.HandleFunc("GET /api/ai/log", s.aiLog)
 	mux.HandleFunc("DELETE /api/ai/log", s.aiClearLog)

@@ -59,9 +59,9 @@ func TestAIKeysCRUDAndSwitch(t *testing.T) {
 		t.Fatalf("新钥匙应能用：%d", c)
 	}
 
-	// 备注名空 → 拒绝
-	if c, _ := aiReq(t, http.MethodPost, ts+"/api/ai/keys", `{"name":"  ","actions":["view"]}`); c != http.StatusBadRequest {
-		t.Fatalf("空备注名应拒绝：%d", c)
+	// 改名改成空 → 拒绝（新建不给名字会按序号自动起名，见 TestAINextKey）
+	if c, _ := aiReq(t, http.MethodPut, ts+"/api/ai/keys/"+id, `{"name":"  "}`); c != http.StatusBadRequest {
+		t.Fatalf("改成空名应拒绝：%d", c)
 	}
 	// 没选权限 → 拒绝
 	if c, _ := aiReq(t, http.MethodPost, ts+"/api/ai/keys", `{"name":"x","actions":[]}`); c != http.StatusBadRequest {
@@ -295,5 +295,37 @@ func TestMCPOnlyHandler(t *testing.T) {
 	}
 	if c, _ := mcpPost(t, ts.URL+"/mcp", "admin-token-0123456789", initBody); c != 200 {
 		t.Fatalf("/mcp 应能用：%d", c)
+	}
+}
+
+// 「接入说明」的钥匙：没用过就一直给同一把；被 AI 用过一次就换新的（序号名、抄上一把的范围和权限），旧的留着能用。
+func TestAINextKey(t *testing.T) {
+	s := New(nil, nil, nil, "admin-token-0123456789", nil)
+	s.aiDirOverride = t.TempDir()
+	ts := httptestServer(t, s)
+	code, a := aiReq(t, http.MethodPost, ts+"/api/ai/keys/next", ``)
+	if code != http.StatusCreated || a["name"] != "钥匙 1" {
+		t.Fatalf("第一把：%d %v", code, a)
+	}
+	id1, _ := a["id"].(string)
+	// 改成只给分组 g1 + 能编辑
+	aiReq(t, http.MethodPut, ts+"/api/ai/keys/"+id1, `{"groups":["g1"],"actions":["view","control","delete"]}`)
+	if code, b := aiReq(t, http.MethodPost, ts+"/api/ai/keys/next", ``); code != 200 || b["id"] != id1 {
+		t.Fatalf("没用过应还是同一把：%d %v", code, b)
+	}
+	s.touchKey(id1) // AI 用了一次
+	code, c := aiReq(t, http.MethodPost, ts+"/api/ai/keys/next", ``)
+	if code != http.StatusCreated || c["id"] == id1 || c["name"] != "钥匙 2" {
+		t.Fatalf("用过应换新：%d %v", code, c)
+	}
+	if g, _ := c["groups"].([]any); len(g) != 1 || g[0] != "g1" {
+		t.Fatalf("应抄上一把的分组：%v", c["groups"])
+	}
+	if acts, _ := c["actions"].([]any); len(acts) != 3 {
+		t.Fatalf("应抄上一把的权限：%v", c["actions"])
+	}
+	// 新建不给名字也按序号
+	if code, d := aiReq(t, http.MethodPost, ts+"/api/ai/keys", `{"actions":["view"]}`); code != http.StatusCreated || d["name"] != "钥匙 3" {
+		t.Fatalf("没名字按序号：%d %v", code, d)
 	}
 }

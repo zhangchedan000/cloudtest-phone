@@ -99,15 +99,16 @@ func (s *Server) touchKey(id string) {
 	}
 	now := time.Now()
 	s.aiMu.Lock()
-	found := false
+	found, first := false, false
 	for i := range s.aiKeys {
 		if s.aiKeys[i].ID == id {
+			first = s.aiKeys[i].LastUsed == "" // 第一次用：马上落盘（「接入说明」靠它换新钥匙，重启也不能丢）
 			s.aiKeys[i].LastUsed = now.Format(time.RFC3339)
 			found = true
 			break
 		}
 	}
-	save := found && now.Sub(s.aiLastUsedSaved) > time.Minute
+	save := found && (first || now.Sub(s.aiLastUsedSaved) > time.Minute)
 	if save {
 		s.aiLastUsedSaved = now
 	}
