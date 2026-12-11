@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -125,6 +126,9 @@ func (s *Service) InstallAPK(ctx context.Context, id, fileName string, r io.Read
 	return s.installStaged(ctx, id, local)
 }
 
+// installTimeout 装一个 APK 最多等多久（大 App 也就几十秒）。
+var installTimeout = 5 * time.Minute
+
 // installStaged 把已经存在宿主机上的 APK 装进一台手机（单台、批量都用它）。
 func (s *Service) installStaged(ctx context.Context, id, local string) (string, error) {
 	if err := s.requireRunning(ctx, id, true); err != nil {
@@ -135,8 +139,16 @@ func (s *Service) installStaged(ctx context.Context, id, local string) (string, 
 	if out, err := s.run.Run(ctx, "docker", "cp", local, name+":"+remote); err != nil {
 		return "", fmt.Errorf("传进手机失败：%v %s", err, out)
 	}
-	out, err := s.run.Run(ctx, "docker", "exec", name, "pm", "install", "-r", remote)
-	_, _ = s.run.Run(ctx, "docker", "exec", name, "rm", "-f", remote)
+	// 谷歌版手机的 Play 保护会拦下 ADB 装的 App 弹窗等人点，pm install 就一直不返回（踩坑 #212 是开机预装，
+	// 2026-12-11 AI 接口实测在网页 / AI 装 App 这条路上又碰到）。装的时候暂时关掉，装完改回原样；再加个超时兜底。
+	defer s.adbVerifierOff(ctx, name)()
+	ictx, cancel := context.WithTimeout(ctx, installTimeout)
+	defer cancel()
+	out, err := s.run.Run(ictx, "docker", "exec", name, "pm", "install", "-r", remote)
+	_, _ = s.run.Run(context.WithoutCancel(ctx), "docker", "exec", name, "rm", "-f", remote)
+	if ictx.Err() == context.DeadlineExceeded {
+		return "", fmt.Errorf("安装失败：%v 还没装完（手机里可能弹了窗在等人点，打开画面看看）", installTimeout)
+	}
 	if err != nil || !strings.Contains(out, "Success") {
 		return "", fmt.Errorf("安装失败：%s", strings.TrimSpace(out+" "+errText(err)))
 	}
