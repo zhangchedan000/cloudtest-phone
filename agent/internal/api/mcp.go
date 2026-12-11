@@ -561,12 +561,16 @@ func (s *Server) mcpCall(ctx context.Context, k aiKey, name string, a map[string
 		return nil, fmt.Errorf("这把钥匙没有「%s」权限", actionLabels[cat])
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-	if name == "install_apk_url" || name == "push_file_url" || name == "reset_phone" { // 下大文件、重置要久一点
+	switch name {
+	case "install_apk_url", "push_file_url", "reset_phone", "batch_install_apk_url", "batch_push_file_url", "import_model_url", "set_camera_image", "do_update": // 下大文件、重置、升级要久一点
 		cancel()
 		ctx, cancel = context.WithTimeout(context.Background(), 15*time.Minute)
 	}
 	defer cancel()
 	if res, ok, err := s.mcpExtra(ctx, k, name, a); ok {
+		return res, err
+	}
+	if res, ok, err := s.mcpAdmin(ctx, k, name, a); ok {
 		return res, err
 	}
 	switch name {

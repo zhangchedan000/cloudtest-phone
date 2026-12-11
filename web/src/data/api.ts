@@ -103,6 +103,7 @@ export interface InputRequest { kind: 'tap' | 'swipe' | 'drag' | 'dragstart' | '
 
 /** 一把 AI 钥匙：备注名 + 口令 + 权限（能操作哪些手机 + 能做哪些动作）+ 有效期。 */
 export type AIActionKind = 'view' | 'control' | 'power' | 'sim' | 'apps' | 'files' | 'proxy' | 'edit' | 'create' | 'reset' | 'delete' | 'backup'
+  | 'logs' | 'proxy_admin' | 'groups' | 'params' | 'media' | 'cleanup' | 'models' | 'system' | 'ai_admin'
 export interface AIKey {
   id: string
   name: string

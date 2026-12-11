@@ -684,3 +684,6 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-ai-permbox-caret { font-size: calc(11px * var(--pp-fs, 1)); transition: transform .15s; }
 .pp-ai-permbox.open .pp-ai-permbox-caret { transform: rotate(90deg); }
 .pp-ai-permbox .pp-ai-perms { padding: 0 14px 12px 34px; }
+
+/* API 细分权限：管理类分隔（2026-12-11） */
+.pp-ai-perms-sec { grid-column: 1 / -1; margin: 10px 0 2px; padding-top: 10px; border-top: 1px dashed var(--fb-line); font-weight: 600; font-size: calc(13px * var(--pp-fs, 1)); }

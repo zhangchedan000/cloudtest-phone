@@ -5,7 +5,7 @@ import {
 } from '@ant-design/icons'
 import { App, Button, Checkbox, Empty, Input, InputNumber, Modal, Radio, Select, Space, Switch, Tabs, Tag, Tooltip } from 'antd'
 import { PageHeader } from '@/components/bits'
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { api, LOCAL, type AIAction, type AIActionKind, type AIInfo, type AIKey, type AIKeyInput } from '@/data/api'
 import { usePersisted } from '@/data/persist'
 import { useWorkspace } from '@/data/store'
@@ -39,29 +39,58 @@ async function copyText(text: string): Promise<void> {
 export const TOOL_NAMES: Record<string, string> = {
   list_phones: '看手机列表', phone_start: '开机', phone_stop: '关机', screenshot: '截图',
   ui_elements: '读屏幕上的文字和按钮', tap: '点了一下', long_press: '长按', swipe: '滑动',
-  type_text: '打字', press_key: '按键', list_apps: '看应用列表', launch_app: '打开应用', wait: '等待'
+  type_text: '打字', press_key: '按键', list_apps: '看应用列表', launch_app: '打开应用', wait: '等待',
+  // 2026-12-11 新加的（和 agent/internal/api/mcptools2.go、mcptools3.go 的 title 一致）
+  phone_info: '手机详情', get_clipboard: '读剪贴板', set_clipboard: '写剪贴板', phone_restart: '重启', phone_suspend: '待机',
+  set_location: '虚拟定位', clear_location: '关虚拟定位', receive_sms: '收短信', shake: '摇一摇', install_apk_url: '从网址装 APK',
+  uninstall_app: '卸载应用', push_file_url: '从网址传文件', list_proxies: '代理列表', switch_proxy: '换代理', list_groups: '分组列表',
+  update_phone: '改手机信息', list_models: '机型列表', create_phone: '新建手机', renew_phone: '一键新机', reset_phone: '重置',
+  delete_phone: '删除手机', list_backups: '备份列表', backup_phone: '备份', restore_phone: '从备份恢复', phone_logs: '手机系统日志',
+  agent_events: '管家日志', add_proxy: '新增代理', import_proxies: '导入订阅', update_proxy: '修改代理', delete_proxy: '删除代理',
+  check_proxy: '检测代理', refresh_subscription: '更新订阅', create_group: '新建分组', rename_group: '改分组',
+  delete_group: '删除分组', list_param_fields: '参数项说明', set_phone_params: '改机型参数', import_params: '导入真机参数',
+  pin_phone: '置顶 / 常驻', phone_hibernate: '休眠', clear_camera_image: '摄像头恢复默认', delete_backup: '删除备份',
+  list_trash: '回收站', delete_trash: '清回收站一项', reload_models: '重新读机型', set_host_name: '改主机名', set_oled: '正面小屏',
+  set_net_freeze: '断网冻结', set_auto_sink: '自动下沉', do_update: '在线升级管家', list_servers: '服务器列表', add_server: '接入服务器',
+  update_server: '改服务器', delete_server: '移除服务器', ai_info: 'API 设置和钥匙', set_ai_enabled: '开关 AI 控制',
+  set_ai_tunnel: '外网入口', create_ai_key: '新建钥匙', update_ai_key: '改钥匙', rotate_ai_key: '换钥匙口令',
+  delete_ai_key: '删除钥匙', ai_log: 'AI 操作日志', get_phone_params: '看机型参数', set_camera_image: '摄像头放图片',
+  batch_install_apk_url: '批量装 APK', batch_push_file_url: '批量传文件', import_model_url: '导入机型',
+  system_status: '主机和系统状态'
 }
 const KEY_NAMES: Record<string, string> = { back: '返回', home: '回桌面', recents: '最近任务', volume_up: '音量+', volume_down: '音量-', enter: '回车', delete: '删除', power: '电源' }
 
 /** 细分权限（和后端 aisettings.go 的 act* 一一对应）。AI 接口把所有工具都列出来，钥匙没勾的调用会被拒，所以改权限不用重新加连接器。 */
-const ACTIONS: { key: AIActionKind; label: string; desc: string }[] = [
+const ACTIONS: { key: AIActionKind; label: string; desc: string; admin?: boolean }[] = [
   { key: 'view', label: '查看', desc: '手机列表和详情、截图、读屏幕、应用列表、读剪贴板' },
   { key: 'control', label: '控制屏幕', desc: '点、滑、打字、按键、打开应用、写剪贴板' },
-  { key: 'power', label: '开关机', desc: '开机、关机、重启、待机' },
+  { key: 'power', label: '开关机', desc: '开机、关机、重启、待机、休眠' },
   { key: 'sim', label: '模拟', desc: '虚拟定位、收短信、摇一摇' },
-  { key: 'apps', label: '装卸应用', desc: '从网址装 APK、卸载应用' },
-  { key: 'files', label: '传文件', desc: '从网址下载文件放进手机' },
+  { key: 'apps', label: '装卸应用', desc: '从网址装 APK（可一次装多台）、卸载应用' },
+  { key: 'files', label: '传文件', desc: '从网址下载文件放进手机（可一次传多台）' },
   { key: 'proxy', label: '换代理', desc: '看代理列表、给手机换代理' },
-  { key: 'edit', label: '改手机信息', desc: '改名字、备注、分组' },
+  { key: 'edit', label: '改手机信息', desc: '改名字、备注、分组、置顶' },
   { key: 'create', label: '新建手机', desc: '看机型列表、新建手机' },
   { key: 'reset', label: '重置 / 一键新机', desc: '换身份、清空数据、刷机' },
   { key: 'delete', label: '删除手机', desc: '删掉手机（数据进回收站）' },
-  { key: 'backup', label: '备份和恢复', desc: '备份手机、从备份恢复' }
+  { key: 'backup', label: '备份和恢复', desc: '备份手机、从备份恢复' },
+  // 管理类（2026-12-11 用户要求：先全接上，默认都不给；「能编辑」也不含）
+  { key: 'logs', label: '看日志', desc: '手机系统日志、管家日志', admin: true },
+  { key: 'proxy_admin', label: '管理代理', desc: '新增、导入订阅、修改、删除、检测代理', admin: true },
+  { key: 'groups', label: '管理分组', desc: '新建、改名、删除分组', admin: true },
+  { key: 'params', label: '改机型参数', desc: '看 / 改机型参数、换机型、谷歌服务、ADB、导入真机参数', admin: true },
+  { key: 'media', label: '摄像头画面', desc: '给手机摄像头放一张图', admin: true },
+  { key: 'cleanup', label: '删备份和回收站', desc: '删除备份、清回收站（删了找不回）', admin: true },
+  { key: 'models', label: '导入机型', desc: '从网址导入机型包、重新读机型', admin: true },
+  { key: 'system', label: '主机和系统', desc: '主机名、正面小屏、断网冻结、自动下沉、在线升级、接入别的服务器', admin: true },
+  { key: 'ai_admin', label: '管理 API 和钥匙', desc: '开关 AI、外网入口、新建 / 改 / 删钥匙、看 AI 日志——有了它 AI 能改自己的权限', admin: true }
 ]
 const ACTION_LABEL: Record<string, string> = Object.fromEntries(ACTIONS.map((a) => [a.key, a.label]))
-/** 两个预设：只能操作（看、点、开关机、模拟）/ 能编辑（全部）。 */
+/** 两个预设：只能操作（看、点、开关机、模拟）/ 能编辑（手机相关的 12 项，不含管理类）。 */
 const OP_PRESET: AIActionKind[] = ['view', 'control', 'power', 'sim']
-const ALL_ACTIONS: AIActionKind[] = ACTIONS.map((a) => a.key)
+const ALL_ACTIONS: AIActionKind[] = ACTIONS.filter((a) => !a.admin).map((a) => a.key)
+const PHONE_ACTS = ACTIONS.filter((a) => !a.admin)
+const ADMIN_ACTS = ACTIONS.filter((a) => a.admin)
 const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x))
 const presetOf = (acts: string[]): 'op' | 'all' | 'custom' => (sameSet(acts, OP_PRESET) ? 'op' : sameSet(acts, ALL_ACTIONS) ? 'all' : 'custom')
 
@@ -466,7 +495,7 @@ function KeyInline({ k, phones, groups, revealed, onReveal, onCopy, onRevealAdd,
             else if (e.target.value === 'all') void save('actions', { actions: ALL_ACTIONS })
           }}>
             <Radio value="op">只能操作<span className="pp-muted pp-small">（看、点、开关机、模拟；新建、删除、改信息、换代理都会被拒）</span></Radio>
-            <Radio value="all">能编辑<span className="pp-muted pp-small">（全部都能做）</span></Radio>
+            <Radio value="all">能编辑<span className="pp-muted pp-small">（手机相关的都能做；管理类不含）</span></Radio>
             {presetOf(k.actions) === 'custom' && <Radio value="custom">自定义</Radio>}
           </Radio.Group>
           <div className={`pp-ai-permbox ${permOpen ? 'open' : ''}`}>
@@ -474,16 +503,21 @@ function KeyInline({ k, phones, groups, revealed, onReveal, onCopy, onRevealAdd,
               <RightOutlined className="pp-ai-permbox-caret" />细分权限<span className="pp-muted">（已选 {k.actions.length} / {ACTIONS.length} 项）</span>
             </button>
             {permOpen && <div className="pp-ai-perms">
-              {ACTIONS.map((a) => {
-                const on = k.actions.includes(a.key)
-                return (
-                  <Checkbox key={a.key} checked={on} disabled={saving === 'actions'} onChange={(e) => {
-                    const next = e.target.checked ? [...k.actions, a.key] : k.actions.filter((x) => x !== a.key)
-                    if (!next.length) { message.info('至少留一种'); return }
-                    void save('actions', { actions: ACTIONS.map((x) => x.key).filter((x) => next.includes(x)) })
-                  }}><b>{a.label}</b><span className="pp-muted pp-small">（{a.desc}）</span></Checkbox>
-                )
-              })}
+              {[PHONE_ACTS, ADMIN_ACTS].map((list, gi) => (
+                <Fragment key={gi}>
+                  {gi === 1 && <div className="pp-ai-perms-sec">管理类<span className="pp-muted pp-small">（默认不给，要用时再勾；AI 那边已经接好，勾上马上能用）</span></div>}
+                  {list.map((a) => {
+                    const on = k.actions.includes(a.key)
+                    return (
+                      <Checkbox key={a.key} checked={on} disabled={saving === 'actions'} onChange={(e) => {
+                        const next = e.target.checked ? [...k.actions, a.key] : k.actions.filter((x) => x !== a.key)
+                        if (!next.length) { message.info('至少留一种'); return }
+                        void save('actions', { actions: ACTIONS.map((x) => x.key).filter((x) => next.includes(x)) })
+                      }}><b>{a.label}</b><span className="pp-muted pp-small">（{a.desc}）</span></Checkbox>
+                    )
+                  })}
+                </Fragment>
+              ))}
             </div>}
           </div>
         </div>
@@ -755,15 +789,21 @@ function KeyEditor({ open, edit, phones, onClose, onSaved }: {
           <label>能做哪些动作</label>
           <Checkbox.Group value={actions} onChange={(v) => setActions(v as AIActionKind[])}>
             <div className="pp-ai-checks">
-              {ACTIONS.map((a) => (
+              {PHONE_ACTS.map((a) => (
+                <Checkbox key={a.key} value={a.key}>
+                  <b>{a.label}</b><span className="pp-muted"> —— {a.desc}</span>
+                </Checkbox>
+              ))}
+              <div className="pp-ai-perms-sec">管理类<span className="pp-muted pp-small">（默认不给）</span></div>
+              {ADMIN_ACTS.map((a) => (
                 <Checkbox key={a.key} value={a.key}>
                   <b>{a.label}</b><span className="pp-muted"> —— {a.desc}</span>
                 </Checkbox>
               ))}
             </div>
           </Checkbox.Group>
-          <Space size={4} style={{ marginTop: 6 }}><Button size="small" onClick={() => setActions(OP_PRESET)}>只能操作</Button><Button size="small" onClick={() => setActions(ALL_ACTIONS)}>能编辑（全部）</Button></Space>
-          <div className="pp-ai-field-hint pp-muted">管理页本身（设置、钥匙、口令）永远不开放给 AI。</div>
+          <Space size={4} style={{ marginTop: 6 }}><Button size="small" onClick={() => setActions(OP_PRESET)}>只能操作</Button><Button size="small" onClick={() => setActions(ALL_ACTIONS)}>能编辑（手机相关）</Button></Space>
+          <div className="pp-ai-field-hint pp-muted">管理类默认不给；勾了「管理 API 和钥匙」的钥匙能改自己的权限，慎给。</div>
         </div>
 
         <div className="pp-ai-field">

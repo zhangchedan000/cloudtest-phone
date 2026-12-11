@@ -49,32 +49,53 @@ type aiKey struct {
 }
 
 // 细分权限（2026-12-11 用户要求：AI 接口把能做的都做成工具，一次接好连接器；每把钥匙实际能做什么在管理页勾，改了马上生效）。
-// mcp.go 的 mcpToolCategory 把每个工具映射到其中一项。两个预设：「只能操作」= opActions，「能编辑」= 全部。
+// mcp.go 的 mcpToolCategory 把每个工具映射到其中一项。两个预设：「只能操作」= opActions，「能编辑」= editActions（手机相关 12 项）；管理类默认不给。
 const (
 	actView    = "view"    // 查看：手机列表 / 详情、截图、读屏幕、应用列表、剪贴板
 	actControl = "control" // 操作屏幕：点、滑、打字、按键、打开应用、写剪贴板
-	actPower   = "power"   // 开关机：开机、关机、重启、待机
+	actPower   = "power"   // 开关机：开机、关机、重启、待机、休眠
 	actSim     = "sim"     // 模拟：虚拟定位、收短信、摇一摇
 	actApps    = "apps"    // 装卸应用：从网址装 APK、卸载
 	actFiles   = "files"   // 传文件：从网址下载到手机
 	actProxy   = "proxy"   // 代理：看代理列表、给手机换代理
-	actEdit    = "edit"    // 改手机信息：名字、备注、分组
+	actEdit    = "edit"    // 改手机信息：名字、备注、分组、置顶
 	actCreate  = "create"  // 新建手机
 	actReset   = "reset"   // 一键新机 / 重置 / 刷机
 	actDelete  = "delete"  // 删除手机
 	actBackup  = "backup"  // 备份和恢复
+
+	// 管理类（2026-12-11 用户要求：先全接上，默认都不给，要用时在钥匙里勾，免得以后加权限要重新加连接器）
+	actLogs       = "logs"        // 看日志：手机系统日志、管家日志
+	actProxyAdmin = "proxy_admin" // 管理代理：新增、导入订阅、修改、删除、检测
+	actGroups     = "groups"      // 管理分组：新建、改名、删除
+	actParams     = "params"      // 改机型参数：参数、机型、谷歌服务、ADB、导入真机参数
+	actMedia      = "media"       // 摄像头画面：给手机摄像头放一张图
+	actCleanup    = "cleanup"     // 删备份和回收站
+	actModels     = "models"      // 导入机型
+	actSystem     = "system"      // 主机和系统：主机名、正面小屏、断网冻结、自动降级、在线升级、多台服务器
+	actAIAdmin    = "ai_admin"    // 管理 API 和钥匙：开关 AI、外网入口、钥匙增删改、看 AI 操作日志
 )
 
-func allActionList() []string {
+// editActions「能编辑」预设：手机相关的 12 项（不含管理类）。
+func editActions() []string {
 	return []string{actView, actControl, actPower, actSim, actApps, actFiles, actProxy, actEdit, actCreate, actReset, actDelete, actBackup}
 }
+
+// adminActions 管理类：默认都不给。
+func adminActions() []string {
+	return []string{actLogs, actProxyAdmin, actGroups, actParams, actMedia, actCleanup, actModels, actSystem, actAIAdmin}
+}
+
+func allActionList() []string { return append(editActions(), adminActions()...) }
 
 // opActions「只能操作」预设：看、点、开关机、模拟；新建、改信息、换代理、删除这些都会被拒。
 func opActions() []string { return []string{actView, actControl, actPower, actSim} }
 
 var actionLabels = map[string]string{actView: "查看", actControl: "控制屏幕", actPower: "开关机", actSim: "模拟（定位 / 短信 / 摇一摇）",
 	actApps: "装卸应用", actFiles: "传文件", actProxy: "换代理", actEdit: "改手机信息", actCreate: "新建手机", actReset: "重置 / 一键新机",
-	actDelete: "删除手机", actBackup: "备份和恢复"}
+	actDelete: "删除手机", actBackup: "备份和恢复",
+	actLogs: "看日志", actProxyAdmin: "管理代理", actGroups: "管理分组", actParams: "改机型参数", actMedia: "摄像头画面",
+	actCleanup: "删备份和回收站", actModels: "导入机型", actSystem: "主机和系统", actAIAdmin: "管理 API 和钥匙"}
 
 // allows 这把钥匙有没有某类动作权限（空类别 = 不需要权限，比如 wait）。
 func (k *aiKey) allows(cat string) bool {
@@ -237,7 +258,7 @@ func (s *Server) LoadAISettings() {
 			old = s.aiToken // 环境变量 PP_AI_TOKEN（main 先 SetAIToken 再 LoadAISettings）
 		}
 		if old != "" {
-			s.aiKeys = []aiKey{{ID: newKeyID(), Name: "默认钥匙", Secret: old, Actions: allActionList(), CreatedAt: time.Now().Format(time.RFC3339)}}
+			s.aiKeys = []aiKey{{ID: newKeyID(), Name: "默认钥匙", Secret: old, Actions: editActions(), CreatedAt: time.Now().Format(time.RFC3339)}}
 			migrated = true
 		}
 	}

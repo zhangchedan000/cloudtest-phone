@@ -54,11 +54,14 @@ type Server struct {
 	aiMu            sync.RWMutex // 管 aiKeys / aiOff：管理页能随时改
 	aiToken         string       // 环境变量 PP_AI_TOKEN，只作「迁移成默认钥匙」的来源，鉴权走 aiKeys
 	aiKeys          []aiKey
-	aiDirOverride   string // 测试用：AI 设置 / 操作记录放这里
-	aiOff           bool   // 管理页「允许 AI 控制」关掉了：/mcp 一律拒绝（管理口令也不行）
+	aiDirOverride   string     // 测试用：AI 设置 / 操作记录放这里
+	aiOff           bool       // 管理页「允许 AI 控制」关掉了：/mcp 一律拒绝（管理口令也不行）
 	aiSaveMu        sync.Mutex // 串行化写 ai-settings.json
 	aiLastUsedSaved time.Time  // 上次把钥匙「最近使用」落盘的时间（节流）
 	mcp             mcpState
+
+	innerOnce sync.Once // AI 管理类工具在进程内调接口用（mcptools3.go）
+	inner     http.Handler
 }
 
 // SetBuildInfo 接上当前版本号和监听地址（main 启动时调；在线升级要用）。
@@ -103,6 +106,11 @@ func New(svc *phones.Service, st *store.Store, web fs.FS, token string, check fu
 }
 
 func (s *Server) Handler() http.Handler {
+	return s.cors(s.auth(s.logOps(s.routes())))
+}
+
+// routes 全部接口（不带登录检查）。AI 的管理类工具（mcptools3.go）在进程内直接调它，和管理页走同一套逻辑。
+func (s *Server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("GET /api/host", s.host)
@@ -207,7 +215,7 @@ func (s *Server) Handler() http.Handler {
 	if s.web != nil {
 		mux.Handle("/", newStaticHandler(s.web)) // gzip + 缓存（static.go）
 	}
-	return s.cors(s.auth(s.logOps(mux)))
+	return mux
 }
 
 // auth：设置了 token 就要求 /api/* 带上（请求头 Authorization: Bearer xxx，或 cookie pp_token）。
