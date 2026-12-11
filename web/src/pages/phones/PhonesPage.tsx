@@ -1,4 +1,4 @@
-import { AppstoreAddOutlined, AppstoreOutlined, CaretRightOutlined, ControlOutlined, DeleteOutlined, EditOutlined, LockOutlined, PauseOutlined, PlusOutlined, PoweroffOutlined, ReloadOutlined, SearchOutlined, SettingOutlined, SwapOutlined, TeamOutlined, UnlockOutlined, UnorderedListOutlined, UpOutlined, UploadOutlined } from '@ant-design/icons'
+import { AppstoreAddOutlined, AppstoreOutlined, CaretRightOutlined, ControlOutlined, DeleteOutlined, EditOutlined, LockOutlined, MoreOutlined, PauseOutlined, PlusOutlined, PoweroffOutlined, ReloadOutlined, SearchOutlined, SettingOutlined, SwapOutlined, TeamOutlined, UnlockOutlined, UnorderedListOutlined, UpOutlined, UploadOutlined } from '@ant-design/icons'
 import { Alert, App, Button, Checkbox, Dropdown, Empty, Input, Modal, Popover, Segmented, Select, Slider, Space, Table, Tag, Tooltip } from 'antd'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { batchUpload, type BatchResult } from '@/data/api'
@@ -85,6 +85,18 @@ export function PhonesPage() {
   // 单台换代理（卡片 / 列表上点代理，或「···」第一项）：用同一个小窗，只改这一台
   const [pickFor, setPickFor] = useState<Phone>()
   const pickProxyFor = (p: Phone) => { setPickFor(p); setPickValue(p.proxyId || undefined); setPick('proxy') }
+  const rename = (p: Phone) => {
+    let v = p.name
+    Modal.confirm({
+      title: `重命名「${p.name}」`, icon: null, okText: '保存', cancelText: '取消',
+      content: <Input autoFocus defaultValue={p.name} maxLength={40} onChange={(e) => { v = e.target.value }} />,
+      onOk: () => {
+        const n = v.trim()
+        if (!n) { message.warning('名字不能空'); return Promise.reject(new Error('empty')) }
+        if (n !== p.name) return ws.assign([p.id], { name: n })
+      }
+    })
+  }
 
   // 「只显示运行中」开关（设置页里开）
   const [onlyRunning] = usePersisted('pp.onlyRunning', false)
@@ -148,7 +160,10 @@ export function PhonesPage() {
   const moreMenu = (p: Phone, shown: string[]) => {
     const on = p.status === 'running' || p.status === 'suspended'
     const items = [
+      { key: 'rename', label: '重命名…', icon: <EditOutlined /> },
       { key: 'proxy', label: '换代理…', icon: <SwapOutlined /> },
+      { key: 'group', label: '换分组…', icon: <TeamOutlined /> },
+      { type: 'divider' as const },
       !shown.includes('edit') && { key: 'edit', label: '编辑参数', icon: <EditOutlined /> },
       !shown.includes('open') && p.status === 'running' && { key: 'open', label: '打开画面' },
       p.status === 'running' && { key: 'suspend', label: '待机（冻住省内存，秒恢复）', icon: <PauseOutlined /> },
@@ -162,6 +177,8 @@ export function PhonesPage() {
     ].filter(Boolean) as NonNullable<Parameters<typeof Dropdown>[0]['menu']>['items']
     const onClick = ({ key }: { key: string }) => {
       if (key === 'proxy') pickProxyFor(p)
+      else if (key === 'group') { setPickFor(p); setPickValue(p.groupId || undefined); setPick('group') }
+      else if (key === 'rename') rename(p)
       else if (key === 'edit') edit(p)
       else if (key === 'open') view_(p)
       else if (key === 'suspend') void ws.suspend([p.id])
@@ -174,6 +191,9 @@ export function PhonesPage() {
     }
     return { items, onClick }
   }
+
+  /** 画面卡片上已经有的：关机、参数（打开 / 开机靠点画面），「···」里就不再重复。 */
+  const CARD_SHOWN = ['stop', 'edit', 'open']
 
   /** 卡片上固定的两个按钮：开着的 = 打开 / 关机；关着的 = 开机 / 编辑。 */
   const mainActions = (p: Phone) => {
@@ -190,7 +210,6 @@ export function PhonesPage() {
   // 顶上一行 编号 + 名字 + 状态，底下一行 机型 / 安卓版本 + 按钮，卡片默认更小、一行放更多台）
   const renderPhoneCard = (p: Phone, num: number) => {
     const issues = ws.issuesOf(p)
-    const act = mainActions(p)
     const noNet = p.status === 'running' && p.net && !p.net.ok
     const group = ws.groupOf(p)
     const model = String(ws.modelOf(p)?.values.marketName ?? '未选机型')
@@ -203,7 +222,7 @@ export function PhonesPage() {
           <StatusPip status={p.status} extra={p.usage ? usageText(p.usage) : undefined} />
           <b className="pp-card-name" title={p.name}>{p.name}</b>
           {p.netFrozen ? <NetFrozenTag /> : noNet ? <Tooltip title={p.net?.error}><span className="pp-stag pp-stag-bad"><i />断网</span></Tooltip> : <IssueDot issues={issues} />}
-          
+          <Dropdown menu={moreMenu(p, CARD_SHOWN)} trigger={['click']} placement="bottomRight"><Button size="small" type="text" className="pp-pcard-menu" aria-label="更多操作" icon={<MoreOutlined />} /></Dropdown>
         </div>
         <Tooltip title={p.status === 'running' ? '点击打开' : p.status === 'suspended' ? '点击恢复' : p.status === 'hibernated' ? '点击开机（约45秒）' : p.status === 'stopped' || p.status === 'error' ? '点击开机' : ''}>
           <div className="pp-card-screen" style={{ ['--screen-ar' as string]: `${scr.w} / ${scr.h}` }} onClick={() => clickScreen(p)} role="button" tabIndex={0}>
@@ -215,9 +234,10 @@ export function PhonesPage() {
             {group?.color && <i className="pp-pcard-gdot" style={{ background: group.color }} />}
             {model} · A{p.androidVersion}{group ? ` · ${group.name}` : ''}
           </div>
+          {/* 2026-12-11 用户要求：卡片底下固定两个按钮「关机」「参数」（打开 / 开机 / 恢复都是点画面）；「···」挪到右上角 */}
           <div className="pp-pcard-actions">
-            {act.el}
-            <Dropdown menu={moreMenu(p, act.shown)} trigger={['click']}><Button size="small" className="pp-pcard-more" aria-label="更多操作">···</Button></Dropdown>
+            <Button size="small" disabled={!(p.status === 'running' || p.status === 'suspended' || p.status === 'starting')} onClick={() => ws.setStatus([p.id], 'stopped')}>关机</Button>
+            <Button size="small" onClick={() => edit(p)}>参数</Button>
           </div>
         </div>
       </div>
@@ -387,9 +407,9 @@ export function PhonesPage() {
         open={!!pick}
         width={380}
         destroyOnHidden
-        title={pickFor ? `换代理（${pickFor.name}）` : `${pick === 'proxy' ? '换代理' : '移到分组'}（选中的 ${selected.length} 台）`}
+        title={pickFor ? `${pick === 'proxy' ? '换代理' : '换分组'}（${pickFor.name}）` : `${pick === 'proxy' ? '换代理' : '移到分组'}（选中的 ${selected.length} 台）`}
         okText="确定"
-        okButtonProps={{ disabled: !pickValue || (!!pickFor && pickValue === pickFor.proxyId) }}
+        okButtonProps={{ disabled: !pickValue || (!!pickFor && pickValue === (pick === 'proxy' ? pickFor.proxyId : pickFor.groupId)) }}
         onCancel={() => setPick(undefined)}
         afterClose={() => setPickFor(undefined)}
         onOk={() => {
@@ -409,7 +429,7 @@ export function PhonesPage() {
           placeholder={pick === 'proxy' ? '选一条代理（可以打字搜）' : '选一个分组（可以打字搜）'}
           value={pickValue}
           onChange={setPickValue}
-          options={pick === 'proxy' ? proxyOptions(ws.proxies.filter(pickFor ? (x) => (x.serverId ?? 'local') === (pickFor.serverId ?? 'local') : sameSel)) : ws.groups.filter(sameSel).map((x) => ({ value: x.id, label: x.name }))}
+          options={pick === 'proxy' ? proxyOptions(ws.proxies.filter(pickFor ? (x) => (x.serverId ?? 'local') === (pickFor.serverId ?? 'local') : sameSel)) : ws.groups.filter(pickFor ? (x) => (x.serverId ?? 'local') === (pickFor.serverId ?? 'local') : sameSel).map((x) => ({ value: x.id, label: x.name }))}
         />
         {pick === 'proxy' && <p className="pp-muted pp-small" style={{ marginTop: 10 }}>换了之后，开着的手机时区会马上跟着换{pickFor?.netFrozen ? '；这台是「断网待机」，新代理通了会自动恢复' : ''}。</p>}
       </Modal>

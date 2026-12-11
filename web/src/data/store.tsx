@@ -38,7 +38,7 @@ interface Workspace {
   hibernate: (ids: string[]) => Promise<void>
   pin: (id: string, pinned: boolean) => Promise<void>
   saveFields: (id: string, fields: Record<string, FieldSetting>, patch?: Partial<Phone>) => Promise<void>
-  assign: (ids: string[], patch: { proxyId?: string; groupId?: string; gapps?: boolean; adb?: boolean }) => Promise<void>
+  assign: (ids: string[], patch: { proxyId?: string; groupId?: string; gapps?: boolean; adb?: boolean; name?: string }) => Promise<void>
   addPhone: (phone: Phone) => Promise<Phone | undefined>
   removePhones: (ids: string[]) => Promise<void>
   resetPhones: (ids: string[], androidVersion?: number) => Promise<void>

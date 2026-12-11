@@ -715,3 +715,6 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-gchip button { border: 0; background: none; cursor: pointer; color: var(--fb-text-muted); padding: 0 4px; font-size: 14px; line-height: 1; border-radius: 50%; }
 .pp-gchip button:hover { color: var(--fb-danger); }
 .pp-gcard-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 10px; border-top: 1px solid var(--fb-line-soft); }
+/* 手机卡片：「···」挪到右上角（2026-12-11 用户要求） */
+.pp-pcard-head .pp-pcard-menu { margin-left: auto; flex: none; width: 24px; height: 24px; min-width: 24px; color: var(--fb-text-secondary); }
+.pp-pcard-actions > .ant-btn { flex: 1; }
