@@ -25,7 +25,8 @@ export function usePhoneActions(opts: { track?: Track } = {}) {
   const ws = useWorkspace()
   const { message, modal } = App.useApp()
   const byId = (id: string) => ws.phones.find((p) => p.id === id)
-  const who = (ids: string[]) => (ids.length === 1 ? `「${byId(ids[0])?.name ?? ids[0]}」` : `${ids.length} 台云手机`)
+  // 标题里的「谁」：一台 =「名字」（书名号前后不空格），好几台 = 前面空一格的「 N 台云手机」
+  const who = (ids: string[]) => (ids.length === 1 ? `「${byId(ids[0])?.name ?? ids[0]}」` : ` ${ids.length} 台云手机`)
   const isOn = (id: string) => byId(id)?.status === 'running'
   const run = (what: string, ids: string[], fn: () => Promise<unknown>) =>
     opts.track ? opts.track(what, ids, fn) : fn().then(() => undefined, (e: Error) => { message.error(e.message) })
@@ -72,7 +73,7 @@ export function usePhoneActions(opts: { track?: Track } = {}) {
   const renew = (ids: string[]) => {
     if (!need(ids)) return
     modal.confirm({
-      title: `一键新机 ${who(ids)}？`, okText: '换新身份', cancelText: '取消',
+      title: `一键新机${who(ids)}？`, okText: '换新身份', cancelText: '取消',
       content: '把序列号、WiFi / 蓝牙 MAC、Android ID、广告 ID 等「随机」身份重新生成一遍（锁定的字段不变），机型、App 数据、代理都保留。重启后生效。',
       onOk: () => run('一键新机', ids, () => ws.renewPhones(ids))
     })
@@ -82,7 +83,7 @@ export function usePhoneActions(opts: { track?: Track } = {}) {
   const reset = (ids: string[], androidVersion?: number) => {
     if (!need(ids)) return
     dangerConfirm(
-      androidVersion ? `把 ${who(ids)} 刷成 Android ${androidVersion}？` : `重置 ${who(ids)}？`,
+      androidVersion ? `把${who(ids)}${ids.length > 1 ? ' ' : ''}刷成 Android ${androidVersion}？` : `重置${who(ids)}？`,
       '手机里的 App、账号登录、相册全部清空，恢复成刚创建的样子。旧数据挪到服务器回收站，误操作还能找回。参数和代理不变。',
       androidVersion ? '刷机' : '重置',
       () => run(androidVersion ? '刷机' : '重置', ids, () => ws.resetPhones(ids, androidVersion)),
@@ -93,7 +94,7 @@ export function usePhoneActions(opts: { track?: Track } = {}) {
   /** 删除；onDone 给页面清掉勾选之类。 */
   const remove = (ids: string[], onDone?: () => void) => {
     if (!need(ids)) return
-    dangerConfirm(`删除 ${who(ids)}？`, '数据（账号登录状态、App、相册）一起删除；服务器上会先挪到回收站，误删还能找回。', '删除',
+    dangerConfirm(`删除${who(ids)}？`, '数据（账号登录状态、App、相册）一起删除；服务器上会先挪到回收站，误删还能找回。', '删除',
       () => { onDone?.(); return run('删除', ids, () => ws.removePhones(ids)) }, ids.length > 1)
   }
 
