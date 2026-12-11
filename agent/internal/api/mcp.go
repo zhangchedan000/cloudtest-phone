@@ -369,7 +369,7 @@ func (s *Server) mcpDispatch(ctx context.Context, ip string, k aiKey, q rpcReq) 
 	return resp, true
 }
 
-const mcpInstructions = `云测机（安卓云手机）控制。一般步骤：list_phones 看有哪些手机 → 没开机就 phone_start → screenshot 看画面、ui_elements 读屏幕上的按钮文字和位置 → tap / swipe / type_text / press_key 操作 → 再 screenshot 确认结果。
+const mcpInstructions = `云测机（安卓云手机）控制。工具很多，但这把钥匙能用哪些由主人在管理页设定，没给的会返回「没有某某权限」，遇到就告诉用户去管理页开。一般步骤：list_phones 看有哪些手机 → 没开机就 phone_start → screenshot 看画面、ui_elements 读屏幕上的按钮文字和位置 → tap / swipe / type_text / press_key 操作 → 再 screenshot 确认结果。
 坐标一律用截图上的坐标（截图宽度不超过 720），ui_elements 给的位置也是同一套坐标，直接拿来点。
 操作后画面要一点时间变化，看结果前最好等一下（动作工具可带 then_screenshot=true，自动等一会儿再截图）。`
 
@@ -560,14 +560,21 @@ func (s *Server) mcpCall(ctx context.Context, k aiKey, name string, a map[string
 		return nil, fmt.Errorf("这把钥匙没有「%s」权限", actionLabels[cat])
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	if name == "install_apk_url" || name == "push_file_url" || name == "reset_phone" { // 下大文件、重置要久一点
+		cancel()
+		ctx, cancel = context.WithTimeout(context.Background(), 15*time.Minute)
+	}
 	defer cancel()
+	if res, ok, err := s.mcpExtra(ctx, k, name, a); ok {
+		return res, err
+	}
 	switch name {
 	case "list_phones":
 		list := s.svc.List(ctx)
 		sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
 		var shown []phones.PhoneView
 		for _, p := range list {
-			if k.canPhone(p.ID) { // 只给这把钥匙管得到的手机
+			if k.canPhone(p.ID, p.GroupID) { // 只给这把钥匙管得到的手机
 				shown = append(shown, p)
 			}
 		}
@@ -597,7 +604,7 @@ func (s *Server) mcpCall(ctx context.Context, k aiKey, name string, a map[string
 	if err != nil {
 		return nil, err
 	}
-	if !k.canPhone(p.ID) {
+	if !k.canPhone(p.ID, p.GroupID) {
 		return nil, fmt.Errorf("这把钥匙不能操作手机「%s」（权限里没给这台）", p.Name)
 	}
 	id := p.ID

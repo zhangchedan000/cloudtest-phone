@@ -678,3 +678,9 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-ai-row-main > .ant-btn { align-self: flex-start; }
 /* AI 操作日志：钥匙那一列固定宽，后面的「做了什么」才对得齐 */
 .pp-ai-log-row { grid-template-columns: calc(118px * var(--pp-fs, 1)) 18px calc(120px * var(--pp-fs, 1)) minmax(56px, 110px) 1fr auto; }
+/* API 第二步「细分权限」折叠框（照用户参考图） */
+.pp-ai-permbox { border: 1px solid var(--fb-line); border-radius: 10px; background: var(--fb-surface-muted); max-width: 560px; }
+.pp-ai-permbox-head { display: flex; align-items: center; gap: 8px; width: 100%; padding: 10px 14px; border: 0; background: transparent; color: var(--fb-text); font: inherit; cursor: pointer; text-align: left; }
+.pp-ai-permbox-caret { font-size: calc(11px * var(--pp-fs, 1)); transition: transform .15s; }
+.pp-ai-permbox.open .pp-ai-permbox-caret { transform: rotate(90deg); }
+.pp-ai-permbox .pp-ai-perms { padding: 0 14px 12px 34px; }

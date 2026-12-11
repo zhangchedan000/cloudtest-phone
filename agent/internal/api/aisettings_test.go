@@ -139,7 +139,7 @@ func TestAILegacyTokenMigration(t *testing.T) {
 	s.aiDirOverride = dir
 	s.LoadAISettings()
 	keys := s.keysCopy()
-	if len(keys) != 1 || keys[0].Secret != "legacy-token-1234567890" || keys[0].Name != "默认钥匙" || len(keys[0].Actions) != 3 {
+	if len(keys) != 1 || keys[0].Secret != "legacy-token-1234567890" || keys[0].Name != "默认钥匙" || len(keys[0].Actions) != len(allActionList()) {
 		t.Fatalf("文件旧 token 应迁移成全权默认钥匙：%v", keys)
 	}
 	ts := httptestServer(t, s)

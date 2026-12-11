@@ -102,13 +102,15 @@ export interface TrashItem { name: string; phoneId: string; kind: 'delete' | 're
 export interface InputRequest { kind: 'tap' | 'swipe' | 'drag' | 'dragstart' | 'dragmove' | 'dragend' | 'text' | 'key' | 'rotate'; /** 坐标是横屏画面上的（群控换算用） */ landscape?: boolean; x?: number; y?: number; x2?: number; y2?: number; durationMs?: number; text?: string; key?: string; /** 电脑键盘打字：按人的节奏发、中文粘完放回原剪贴板 */ human?: boolean }
 
 /** 一把 AI 钥匙：备注名 + 口令 + 权限（能操作哪些手机 + 能做哪些动作）+ 有效期。 */
-export type AIActionKind = 'view' | 'control' | 'power'
+export type AIActionKind = 'view' | 'control' | 'power' | 'sim' | 'apps' | 'files' | 'proxy' | 'edit' | 'create' | 'reset' | 'delete' | 'backup'
 export interface AIKey {
   id: string
   name: string
   secret: string
-  /** 能操作哪些手机的 ID；空 = 所有手机 */
+  /** 能操作哪些手机的 ID；和 groups 都空 = 所有手机 */
   phones?: string[]
+  /** 能操作哪些分组（分组里以后新加的手机也算） */
+  groups?: string[]
   /** 能做哪些动作：view 看 / control 控制 / power 开关机 */
   actions: AIActionKind[]
   /** 到期时间（ISO）；空 = 永久 */
@@ -134,7 +136,7 @@ export interface AgentEvent { time: string; cat: EventCat; level: 'info' | 'warn
 export interface AIAction { time: string; ip: string; tool: string; args?: Record<string, unknown>; ms?: number; ok: boolean; error?: string; key?: string; keyId?: string }
 
 /** 新建 / 修改钥匙的入参：days 给固定天数（0=永久），expiresAt 给自选到期日（YYYY-MM-DD 或 ISO）。 */
-export interface AIKeyInput { name?: string; phones?: string[]; actions?: AIActionKind[]; days?: number; expiresAt?: string; disabled?: boolean }
+export interface AIKeyInput { name?: string; phones?: string[]; groups?: string[]; actions?: AIActionKind[]; days?: number; expiresAt?: string; disabled?: boolean }
 
 export type ImportResult = { added: number; duplicates: number; updated?: number; removed?: number; skipped?: string[] }
 

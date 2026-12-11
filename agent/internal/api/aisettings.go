@@ -35,25 +35,44 @@ var (
 // 多把钥匙存在 ai-settings.json 的 keys 里；日志按备注名分组显示。
 type aiKey struct {
 	ID        string   `json:"id"`
-	Name      string   `json:"name"`              // 备注名（秘钥1、秘钥2……），日志按它分组
-	Secret    string   `json:"secret"`            // 口令本身（pp-ai-...）
-	Phones    []string `json:"phones,omitempty"`  // 能操作哪些手机的 ID；空 = 所有手机
-	Actions   []string `json:"actions,omitempty"` // 能做哪些动作：view 看 / control 控制 / power 开关机
+	Name      string   `json:"name"`                // 备注名（秘钥1、秘钥2……），日志按它分组
+	Secret    string   `json:"secret"`              // 口令本身（pp-ai-...）
+	Phones    []string `json:"phones,omitempty"`    // 能操作哪些手机的 ID；和 Groups 都空 = 所有手机
+	Groups    []string `json:"groups,omitempty"`    // 能操作哪些分组（分组里以后新加的手机也算）
+	Actions   []string `json:"actions,omitempty"`   // 能做哪些动作：view 看 / control 控制 / power 开关机
 	ExpiresAt string   `json:"expiresAt,omitempty"` // 到期时间（RFC3339）；空 = 永久
 	Disabled  bool     `json:"disabled,omitempty"`  // 手动停用
 	CreatedAt string   `json:"createdAt,omitempty"`
 	LastUsed  string   `json:"lastUsed,omitempty"` // 最近一次用（节流落盘，不必精确到每次）
 }
 
-// 动作类别（和 MCP 工具一一对应，mcp.go 里 mcpToolCategory 做映射）。
+// 细分权限（2026-12-11 用户要求：AI 接口把能做的都做成工具，一次接好连接器；每把钥匙实际能做什么在管理页勾，改了马上生效）。
+// mcp.go 的 mcpToolCategory 把每个工具映射到其中一项。两个预设：「只能操作」= opActions，「能编辑」= 全部。
 const (
-	actView    = "view"    // 看：list_phones / screenshot / ui_elements / list_apps
-	actControl = "control" // 控制：tap / long_press / swipe / type_text / press_key / launch_app
-	actPower   = "power"   // 开关机：phone_start / phone_stop
+	actView    = "view"    // 查看：手机列表 / 详情、截图、读屏幕、应用列表、剪贴板
+	actControl = "control" // 操作屏幕：点、滑、打字、按键、打开应用、写剪贴板
+	actPower   = "power"   // 开关机：开机、关机、重启、待机
+	actSim     = "sim"     // 模拟：虚拟定位、收短信、摇一摇
+	actApps    = "apps"    // 装卸应用：从网址装 APK、卸载
+	actFiles   = "files"   // 传文件：从网址下载到手机
+	actProxy   = "proxy"   // 代理：看代理列表、给手机换代理
+	actEdit    = "edit"    // 改手机信息：名字、备注、分组
+	actCreate  = "create"  // 新建手机
+	actReset   = "reset"   // 一键新机 / 重置 / 刷机
+	actDelete  = "delete"  // 删除手机
+	actBackup  = "backup"  // 备份和恢复
 )
 
-func allActionList() []string    { return []string{actView, actControl, actPower} }
-var actionLabels = map[string]string{actView: "查看", actControl: "控制", actPower: "开关机"}
+func allActionList() []string {
+	return []string{actView, actControl, actPower, actSim, actApps, actFiles, actProxy, actEdit, actCreate, actReset, actDelete, actBackup}
+}
+
+// opActions「只能操作」预设：看、点、开关机、模拟；新建、改信息、换代理、删除这些都会被拒。
+func opActions() []string { return []string{actView, actControl, actPower, actSim} }
+
+var actionLabels = map[string]string{actView: "查看", actControl: "控制屏幕", actPower: "开关机", actSim: "模拟（定位 / 短信 / 摇一摇）",
+	actApps: "装卸应用", actFiles: "传文件", actProxy: "换代理", actEdit: "改手机信息", actCreate: "新建手机", actReset: "重置 / 一键新机",
+	actDelete: "删除手机", actBackup: "备份和恢复"}
 
 // allows 这把钥匙有没有某类动作权限（空类别 = 不需要权限，比如 wait）。
 func (k *aiKey) allows(cat string) bool {
@@ -68,9 +87,9 @@ func (k *aiKey) allows(cat string) bool {
 	return false
 }
 
-// canPhone 这把钥匙能不能操作这台手机（Phones 空 = 不限，所有手机都行）。
-func (k *aiKey) canPhone(id string) bool {
-	if len(k.Phones) == 0 {
+// canPhone 这把钥匙能不能操作这台手机：Phones 和 Groups 都空 = 不限；否则手机在列表里，或者它所在的分组在列表里。
+func (k *aiKey) canPhone(id, group string) bool {
+	if len(k.Phones) == 0 && len(k.Groups) == 0 {
 		return true
 	}
 	for _, p := range k.Phones {
@@ -78,8 +97,16 @@ func (k *aiKey) canPhone(id string) bool {
 			return true
 		}
 	}
+	for _, g := range k.Groups {
+		if group != "" && g == group {
+			return true
+		}
+	}
 	return false
 }
+
+// limited 这把钥匙限了手机范围（新建的手机它就不一定管得到）。
+func (k *aiKey) limited() bool { return len(k.Phones) > 0 || len(k.Groups) > 0 }
 
 // expired 到期了没（空 ExpiresAt = 永久不过期；解析不了按没过期算，不误伤）。
 func (k *aiKey) expired() bool {
@@ -101,8 +128,8 @@ func randHex(n int) (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-func newKeyID() string   { h, _ := randHex(6); return "k-" + h }
-func newSecret() string  { h, _ := randHex(16); return "pp-ai-" + h }
+func newKeyID() string  { h, _ := randHex(6); return "k-" + h }
+func newSecret() string { h, _ := randHex(16); return "pp-ai-" + h }
 
 // normActions 只留合法动作、去重，固定按 看/控制/开关机 顺序。
 func normActions(in []string) []string {
@@ -461,6 +488,7 @@ func (s *Server) aiCreateKey(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name      string   `json:"name"`
 		Phones    []string `json:"phones"`
+		Groups    []string `json:"groups"`
 		Actions   []string `json:"actions"`
 		ExpiresAt string   `json:"expiresAt"`
 		Days      *int     `json:"days"`
@@ -475,8 +503,11 @@ func (s *Server) aiCreateKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actions := normActions(body.Actions)
+	if body.Actions == nil {
+		actions = opActions() // 没给就按「只能操作」
+	}
 	if len(actions) == 0 {
-		writeErr(w, http.StatusBadRequest, "至少选一种权限（查看 / 控制 / 开关机）")
+		writeErr(w, http.StatusBadRequest, "至少选一种权限")
 		return
 	}
 	exp, err := resolveExpiry(body.ExpiresAt, body.Days)
@@ -484,7 +515,7 @@ func (s *Server) aiCreateKey(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	k := aiKey{ID: newKeyID(), Name: name, Secret: newSecret(), Phones: normPhones(body.Phones),
+	k := aiKey{ID: newKeyID(), Name: name, Secret: newSecret(), Phones: normPhones(body.Phones), Groups: normPhones(body.Groups),
 		Actions: actions, ExpiresAt: exp, CreatedAt: time.Now().Format(time.RFC3339)}
 	s.aiMu.Lock()
 	if len(s.aiKeys) >= aiMaxKeys {
@@ -506,6 +537,7 @@ func (s *Server) aiUpdateKey(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name      *string   `json:"name"`
 		Phones    *[]string `json:"phones"`
+		Groups    *[]string `json:"groups"`
 		Actions   *[]string `json:"actions"`
 		ExpiresAt *string   `json:"expiresAt"`
 		Days      *int      `json:"days"`
@@ -526,10 +558,13 @@ func (s *Server) aiUpdateKey(w http.ResponseWriter, r *http.Request) {
 		if body.Phones != nil {
 			k.Phones = normPhones(*body.Phones)
 		}
+		if body.Groups != nil {
+			k.Groups = normPhones(*body.Groups)
+		}
 		if body.Actions != nil {
 			a := normActions(*body.Actions)
 			if len(a) == 0 {
-				return errors.New("至少选一种权限（查看 / 控制 / 开关机）")
+				return errors.New("至少选一种权限")
 			}
 			k.Actions = a
 		}

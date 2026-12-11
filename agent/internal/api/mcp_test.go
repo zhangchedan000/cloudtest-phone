@@ -70,9 +70,13 @@ func TestMCPAuthAndList(t *testing.T) {
 			t.Fatalf("missing tool %s", want)
 		}
 	}
-	for _, bad := range []string{"delete_phone", "reset", "update"} {
-		if names[bad] {
-			t.Fatalf("dangerous tool exposed: %s", bad)
+	// 2026-12-11 起所有工具都列出来（连接器接一次就够），能不能用按钥匙的细分权限，见 TestMCPKeyActionPermission
+	for _, want := range []string{"create_phone", "delete_phone", "reset_phone", "switch_proxy", "install_apk_url", "backup_phone"} {
+		if !names[want] {
+			t.Fatalf("missing tool %s", want)
+		}
+		if mcpToolCategory[want] == "" {
+			t.Fatalf("tool %s 没归到任何权限类别（谁都能用，不行）", want)
 		}
 	}
 	// 通知没有回复
@@ -166,17 +170,45 @@ func TestMCPKeyActionPermission(t *testing.T) {
 	if !strings.Contains(txt, "控制") {
 		t.Fatalf("应提示没有控制权限：%q", txt)
 	}
+	// 只读钥匙删手机：在查手机之前就按权限拒掉
+	_, m = mcpPost(t, ts+"/mcp", "view-only-dddddddddd",
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"delete_phone","arguments":{"phone":"x"}}}`)
+	res, _ = m["result"].(map[string]any)
+	txt = ""
+	if cs, ok := res["content"].([]any); ok && len(cs) > 0 {
+		txt, _ = cs[0].(map[string]any)["text"].(string)
+	}
+	if res["isError"] != true || !strings.Contains(txt, "删除手机") {
+		t.Fatalf("只读钥匙删手机应被拒：%q", txt)
+	}
+}
+
+// 每个列出来的工具（除了 wait）都必须归到一个权限类别里，免得新加工具忘了设权限变成谁都能用。
+func TestEveryToolHasCategory(t *testing.T) {
+	for _, tool := range mcpTools {
+		n := tool["name"].(string)
+		if n == "wait" {
+			continue
+		}
+		if mcpToolCategory[n] == "" {
+			t.Fatalf("工具 %s 没有权限类别", n)
+		}
+	}
 }
 
 // TestAIKeyScope canPhone 的范围判断。
 func TestAIKeyScope(t *testing.T) {
 	all := &aiKey{}
-	if !all.canPhone("any") {
+	if !all.canPhone("any", "") {
 		t.Fatal("不限范围应能操作任意手机")
 	}
 	scoped := &aiKey{Phones: []string{"p1", "p2"}}
-	if !scoped.canPhone("p1") || scoped.canPhone("p9") {
+	if !scoped.canPhone("p1", "") || scoped.canPhone("p9", "") {
 		t.Fatal("限定范围只放行列表内的手机")
+	}
+	byGroup := &aiKey{Groups: []string{"g1"}}
+	if !byGroup.canPhone("p9", "g1") || byGroup.canPhone("p9", "g2") || byGroup.canPhone("p9", "") {
+		t.Fatal("按分组：分组里的手机放行，别的不放")
 	}
 }
 

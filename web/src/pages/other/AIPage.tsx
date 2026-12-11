@@ -1,9 +1,9 @@
 import {
   CheckCircleFilled, CloseCircleFilled, CopyOutlined, DeleteOutlined, EditOutlined, EyeInvisibleOutlined, EyeOutlined,
   FileSearchOutlined, GlobalOutlined, KeyOutlined, LoadingOutlined, PlusOutlined, ReloadOutlined, StopOutlined,
-  SyncOutlined, UnorderedListOutlined, CodeOutlined, AppstoreOutlined
+  SyncOutlined, UnorderedListOutlined, RightOutlined, CodeOutlined, AppstoreOutlined
 } from '@ant-design/icons'
-import { App, Button, Checkbox, Empty, Input, InputNumber, Modal, Radio, Select, Switch, Tabs, Tag, Tooltip } from 'antd'
+import { App, Button, Checkbox, Empty, Input, InputNumber, Modal, Radio, Select, Space, Switch, Tabs, Tag, Tooltip } from 'antd'
 import { PageHeader } from '@/components/bits'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { api, type AIAction, type AIActionKind, type AIInfo, type AIKey, type AIKeyInput } from '@/data/api'
@@ -43,13 +43,27 @@ export const TOOL_NAMES: Record<string, string> = {
 }
 const KEY_NAMES: Record<string, string> = { back: '返回', home: '回桌面', recents: '最近任务', volume_up: '音量+', volume_down: '音量-', enter: '回车', delete: '删除', power: '电源' }
 
-/** 三类动作权限（和后端 view/control/power 对应）。 */
+/** 细分权限（和后端 aisettings.go 的 act* 一一对应）。AI 接口把所有工具都列出来，钥匙没勾的调用会被拒，所以改权限不用重新加连接器。 */
 const ACTIONS: { key: AIActionKind; label: string; desc: string }[] = [
-  { key: 'view', label: '查看', desc: '看屏幕、读屏幕上的文字按钮、看应用列表' },
-  { key: 'control', label: '控制', desc: '点、滑、打字、按键、打开应用' },
-  { key: 'power', label: '开关机', desc: '开机 / 关机' }
+  { key: 'view', label: '查看', desc: '手机列表和详情、截图、读屏幕、应用列表、读剪贴板' },
+  { key: 'control', label: '控制屏幕', desc: '点、滑、打字、按键、打开应用、写剪贴板' },
+  { key: 'power', label: '开关机', desc: '开机、关机、重启、待机' },
+  { key: 'sim', label: '模拟', desc: '虚拟定位、收短信、摇一摇' },
+  { key: 'apps', label: '装卸应用', desc: '从网址装 APK、卸载应用' },
+  { key: 'files', label: '传文件', desc: '从网址下载文件放进手机' },
+  { key: 'proxy', label: '换代理', desc: '看代理列表、给手机换代理' },
+  { key: 'edit', label: '改手机信息', desc: '改名字、备注、分组' },
+  { key: 'create', label: '新建手机', desc: '看机型列表、新建手机' },
+  { key: 'reset', label: '重置 / 一键新机', desc: '换身份、清空数据、刷机' },
+  { key: 'delete', label: '删除手机', desc: '删掉手机（数据进回收站）' },
+  { key: 'backup', label: '备份和恢复', desc: '备份手机、从备份恢复' }
 ]
-const ACTION_LABEL: Record<string, string> = { view: '查看', control: '控制', power: '开关机' }
+const ACTION_LABEL: Record<string, string> = Object.fromEntries(ACTIONS.map((a) => [a.key, a.label]))
+/** 两个预设：只能操作（看、点、开关机、模拟）/ 能编辑（全部）。 */
+const OP_PRESET: AIActionKind[] = ['view', 'control', 'power', 'sim']
+const ALL_ACTIONS: AIActionKind[] = ACTIONS.map((a) => a.key)
+const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x))
+const presetOf = (acts: string[]): 'op' | 'all' | 'custom' => (sameSet(acts, OP_PRESET) ? 'op' : sameSet(acts, ALL_ACTIONS) ? 'all' : 'custom')
 
 const mask = (t: string) => (t.length > 10 ? `${t.slice(0, 6)}${'•'.repeat(16)}${t.slice(-4)}` : '•'.repeat(12))
 
@@ -192,7 +206,8 @@ export function AIPage() {
     body = <GuideView info={info} keys={keys} mode={mode} setMode={setMode} probing={probing} busy={busy} setBusy={setBusy}
       setInfo={setInfo} load={load} copy={copy} revealed={revealed} onReveal={toggleReveal} onRevealAdd={(id) => setRevealed((p) => new Set(p).add(id))}
       pickId={pickId} setPickId={setPickId} client={client} setClient={setClient}
-      phones={ws.phones.map((p) => ({ value: p.id, label: p.name }))} onNewKey={() => setEditor({ open: true })} onGoKeys={() => go('keys')}
+      phones={ws.phones.filter((p) => !p.serverId).map((p) => ({ value: p.id, label: p.name }))}
+      groups={ws.groups.filter((g) => !g.serverId).map((g) => ({ value: g.id, label: g.name }))} onNewKey={() => setEditor({ open: true })} onGoKeys={() => go('keys')}
       modal={modal} message={message} />
   }
 
@@ -227,12 +242,12 @@ type Msg = ReturnType<typeof App.useApp>['message']
 type Mdl = ReturnType<typeof App.useApp>['modal']
 
 /** 接入说明（2026-12-11 重排）：① 用哪个 AI、从哪里连 → ② 钥匙、手机和权限（就在这里改，马上生效）→ ③ 复制粘到 AI 里。 */
-function GuideView({ info, keys, mode, setMode, probing, busy, setBusy, setInfo, load, copy, revealed, onReveal, onRevealAdd, pickId, setPickId, client, setClient, phones, onNewKey, onGoKeys, modal, message }: {
+function GuideView({ info, keys, mode, setMode, probing, busy, setBusy, setInfo, load, copy, revealed, onReveal, onRevealAdd, pickId, setPickId, client, setClient, phones, groups, onNewKey, onGoKeys, modal, message }: {
   info: AIInfo; keys: AIKey[]; mode: 'lan' | 'public'; setMode: (m: 'lan' | 'public') => void; probing: boolean; busy: string; setBusy: (b: string) => void
   setInfo: (f: (p?: AIInfo) => AIInfo | undefined) => void; load: (probe: boolean) => Promise<void>; copy: (t: string, w: string) => void
   revealed: Set<string>; onReveal: (id: string) => void; onRevealAdd: (id: string) => void
   pickId: string; setPickId: (id: string) => void; client: 'web' | 'code' | 'json'; setClient: (c: 'web' | 'code' | 'json') => void
-  phones: { value: string; label: string }[]; onNewKey: () => void; onGoKeys: () => void; modal: Mdl; message: Msg
+  phones: { value: string; label: string }[]; groups: { value: string; label: string }[]; onNewKey: () => void; onGoKeys: () => void; modal: Mdl; message: Msg
 }) {
   const t = info.tunnel
   const hasPublic = t.configured && !!info.publicUrl
@@ -324,7 +339,7 @@ function GuideView({ info, keys, mode, setMode, probing, busy, setBusy, setInfo,
         {keys.length === 0 ? (
           <div className="pp-ai-row"><label>钥匙</label><div className="pp-ai-row-main"><Button type="primary" icon={<PlusOutlined />} onClick={onNewKey}>建一把钥匙</Button></div></div>
         ) : currentKey && (
-          <KeyInline k={currentKey} keys={keys} phones={phones} revealed={curRevealed} onPick={setPickId} onReveal={() => onReveal(currentKey.id)}
+          <KeyInline k={currentKey} keys={keys} phones={phones} groups={groups} revealed={curRevealed} onPick={setPickId} onReveal={() => onReveal(currentKey.id)}
             onCopy={() => copy(currentKey.secret, '钥匙')} onRevealAdd={onRevealAdd} onNew={onNewKey} onGoKeys={onGoKeys} onChanged={() => load(false)} />
         )}
       </section>
@@ -366,14 +381,15 @@ function GuideView({ info, keys, mode, setMode, probing, busy, setBusy, setInfo,
 }
 
 /** 接入说明第二步：一把钥匙的口令、能用哪些手机、能做什么、能用多久——改了马上存。 */
-function KeyInline({ k, keys, phones, revealed, onPick, onReveal, onCopy, onRevealAdd, onNew, onGoKeys, onChanged }: {
-  k: AIKey; keys: AIKey[]; phones: { value: string; label: string }[]; revealed: boolean
+function KeyInline({ k, keys, phones, groups, revealed, onPick, onReveal, onCopy, onRevealAdd, onNew, onGoKeys, onChanged }: {
+  k: AIKey; keys: AIKey[]; phones: { value: string; label: string }[]; groups: { value: string; label: string }[]; revealed: boolean
   onPick: (id: string) => void; onReveal: () => void; onCopy: () => void; onRevealAdd: (id: string) => void
   onNew: () => void; onGoKeys: () => void; onChanged: () => Promise<void>
 }) {
   const { message, modal } = App.useApp()
   const [saving, setSaving] = useState('')
-  const allPhones = !k.phones || k.phones.length === 0
+  const allPhones = !k.phones?.length && !k.groups?.length
+  const [permOpen, setPermOpen] = useState(false)
   // 「指定手机」刚点上还没挑手机时，先只在页面上显示，挑了第一台再存
   const [pickSome, setPickSome] = useState(false)
   useEffect(() => { setPickSome(false) }, [k.id])
@@ -418,31 +434,49 @@ function KeyInline({ k, keys, phones, revealed, onPick, onReveal, onCopy, onReve
         <label>能用的手机</label>
         <div className="pp-ai-row-main">
           <Radio.Group value={some ? 'some' : 'all'} onChange={(e) => {
-            if (e.target.value === 'all') { setPickSome(false); void save('phones', { phones: [] }) } else setPickSome(true)
+            if (e.target.value === 'all') { setPickSome(false); void save('phones', { phones: [], groups: [] }) } else setPickSome(true)
           }}>
-            <Radio value="all">所有手机<span className="pp-muted pp-small">（以后新建的也算）</span></Radio>
-            <Radio value="some">只给指定的手机</Radio>
+            <Radio value="all">全部手机<span className="pp-muted pp-small">（以后新建的也算）</span></Radio>
+            <Radio value="some">选手机或分组</Radio>
           </Radio.Group>
-          {some && <Select mode="multiple" allowClear placeholder="挑这把钥匙能操作的手机" style={{ width: '100%', maxWidth: 520 }}
-            loading={saving === 'phones'} value={k.phones ?? []} options={phones}
-            onChange={(ids: string[]) => { if (ids.length) void save('phones', { phones: ids }) ; else message.info('至少留一台；不想限制就选「所有手机」') }} />}
+          {some && <>
+            <Select mode="multiple" allowClear showSearch optionFilterProp="label" placeholder="手机" style={{ width: '100%', maxWidth: 420 }}
+              loading={saving === 'phones'} value={k.phones ?? []} options={phones}
+              onChange={(ids: string[]) => { if (ids.length || k.groups?.length) void save('phones', { phones: ids }); else message.info('手机和分组至少选一个；不想限制就选「全部手机」') }} />
+            <Select mode="multiple" allowClear showSearch optionFilterProp="label" placeholder="分组（分组里以后新加的手机也算）" style={{ width: '100%', maxWidth: 420 }}
+              loading={saving === 'groups'} value={k.groups ?? []} options={groups} notFoundContent="还没有分组"
+              onChange={(ids: string[]) => { if (ids.length || k.phones?.length) void save('groups', { groups: ids }); else message.info('手机和分组至少选一个；不想限制就选「全部手机」') }} />
+          </>}
         </div>
       </div>
 
       <div className="pp-ai-row">
-        <label>能做什么</label>
+        <label>权限</label>
         <div className="pp-ai-row-main">
-          <div className="pp-ai-perms">
-            {ACTIONS.map((a) => {
-              const on = k.actions.includes(a.key)
-              return (
-                <Checkbox key={a.key} checked={on} disabled={saving === 'actions'} onChange={(e) => {
-                  const next = e.target.checked ? [...k.actions, a.key] : k.actions.filter((x) => x !== a.key)
-                  if (!next.length) { message.info('至少留一种'); return }
-                  void save('actions', { actions: ACTIONS.map((x) => x.key).filter((x) => next.includes(x)) })
-                }}><b>{a.label}</b><span className="pp-muted pp-small">（{a.desc}）</span></Checkbox>
-              )
-            })}
+          <Radio.Group value={presetOf(k.actions)} disabled={saving === 'actions'} onChange={(e) => {
+            if (e.target.value === 'op') void save('actions', { actions: OP_PRESET })
+            else if (e.target.value === 'all') void save('actions', { actions: ALL_ACTIONS })
+          }}>
+            <Radio value="op">只能操作<span className="pp-muted pp-small">（看、点、开关机、模拟；新建、删除、改信息、换代理都会被拒）</span></Radio>
+            <Radio value="all">能编辑<span className="pp-muted pp-small">（全部都能做）</span></Radio>
+            {presetOf(k.actions) === 'custom' && <Radio value="custom">自定义</Radio>}
+          </Radio.Group>
+          <div className={`pp-ai-permbox ${permOpen ? 'open' : ''}`}>
+            <button type="button" className="pp-ai-permbox-head" onClick={() => setPermOpen(!permOpen)}>
+              <RightOutlined className="pp-ai-permbox-caret" />细分权限<span className="pp-muted">（已选 {k.actions.length} / {ACTIONS.length} 项）</span>
+            </button>
+            {permOpen && <div className="pp-ai-perms">
+              {ACTIONS.map((a) => {
+                const on = k.actions.includes(a.key)
+                return (
+                  <Checkbox key={a.key} checked={on} disabled={saving === 'actions'} onChange={(e) => {
+                    const next = e.target.checked ? [...k.actions, a.key] : k.actions.filter((x) => x !== a.key)
+                    if (!next.length) { message.info('至少留一种'); return }
+                    void save('actions', { actions: ACTIONS.map((x) => x.key).filter((x) => next.includes(x)) })
+                  }}><b>{a.label}</b><span className="pp-muted pp-small">（{a.desc}）</span></Checkbox>
+                )
+              })}
+            </div>}
           </div>
         </div>
       </div>
@@ -495,7 +529,7 @@ function KeysView({ keys, revealed, onReveal, onCopy, onEdit, onNew, onReload, o
     okText: '删除', okButtonProps: { danger: true }, cancelText: '取消',
     onOk: () => api.deleteAIKey(k.id).then(() => { message.success('已删除'); return onReload() }).catch((e: Error) => message.error(e.message))
   })
-  const phoneScopeText = (k: AIKey) => (!k.phones || k.phones.length === 0 ? '所有手机' : `${k.phones.length} 台指定`)
+  const phoneScopeText = (k: AIKey) => (!k.phones?.length && !k.groups?.length ? '所有手机' : [k.phones?.length ? `${k.phones.length} 台手机` : '', k.groups?.length ? `${k.groups.length} 个分组` : ''].filter(Boolean).join(' + '))
 
   return (
     <div className="pp-ai">
@@ -521,7 +555,7 @@ function KeysView({ keys, revealed, onReveal, onCopy, onEdit, onNew, onReload, o
                     <span className="pp-ai-key-name"><KeyOutlined /> {k.name}</span>
                     <Tag bordered={false} color={st.color}>{st.text}</Tag>
                     <span className="pp-ai-key-perm pp-muted">
-                      {phoneScopeText(k)} · {k.actions.map((a) => ACTION_LABEL[a] ?? a).join('/')}
+                      {phoneScopeText(k)} · {presetOf(k.actions) === 'op' ? '只能操作' : presetOf(k.actions) === 'all' ? '能编辑' : k.actions.map((a) => ACTION_LABEL[a] ?? a).join('/')}
                       {k.expiresAt && !k.disabled && <> · 到期 {fmtDate(k.expiresAt)}</>}
                       {k.createdAt && <> · 建于 {fmtDate(k.createdAt)}</>}
                       {k.lastUsed && <> · 最近用 {fmtTime(k.lastUsed)}</>}
@@ -645,7 +679,7 @@ function KeyEditor({ open, edit, phones, onClose, onSaved }: {
   const [name, setName] = useState('')
   const [scope, setScope] = useState<'all' | 'some'>('all')
   const [pickPhones, setPickPhones] = useState<string[]>([])
-  const [actions, setActions] = useState<AIActionKind[]>(['view', 'control', 'power'])
+  const [actions, setActions] = useState<AIActionKind[]>(OP_PRESET)
   const [expiry, setExpiry] = useState<'never' | 'days' | 'date'>('never')
   const [days, setDays] = useState<number>(30)
   const [date, setDate] = useState('')
@@ -655,25 +689,26 @@ function KeyEditor({ open, edit, phones, onClose, onSaved }: {
     if (!open) return
     if (edit) {
       setName(edit.name)
-      setScope(edit.phones && edit.phones.length > 0 ? 'some' : 'all')
+      setScope(edit.phones?.length || edit.groups?.length ? 'some' : 'all')
       setPickPhones(edit.phones ?? [])
       setActions(edit.actions?.length ? edit.actions : ['view'])
       if (edit.expiresAt) { setExpiry('date'); setDate(new Date(edit.expiresAt).toISOString().slice(0, 10)) }
       else { setExpiry('never'); setDate('') }
       setDays(30)
     } else {
-      setName(''); setScope('all'); setPickPhones([]); setActions(['view', 'control', 'power']); setExpiry('never'); setDays(30); setDate('')
+      setName(''); setScope('all'); setPickPhones([]); setActions(OP_PRESET); setExpiry('never'); setDays(30); setDate('')
     }
   }, [open, edit])
 
   const save = () => {
     if (!name.trim()) { message.error('先给钥匙起个备注名（比如 秘钥1）'); return }
     if (actions.length === 0) { message.error('至少选一种权限'); return }
-    if (scope === 'some' && pickPhones.length === 0) { message.error('选了「指定手机」就至少挑一台，或改成「所有手机」'); return }
+    if (scope === 'some' && pickPhones.length === 0 && !edit?.groups?.length) { message.error('选了「指定手机」就至少挑一台，或改成「所有手机」'); return }
     if (expiry === 'date' && !date) { message.error('选一个到期日期'); return }
     const req: AIKeyInput = {
       name: name.trim(),
       phones: scope === 'all' ? [] : pickPhones,
+      ...(scope === 'all' ? { groups: [] } : {}),
       actions
     }
     if (expiry === 'never') req.days = 0
@@ -720,7 +755,8 @@ function KeyEditor({ open, edit, phones, onClose, onSaved }: {
               ))}
             </div>
           </Checkbox.Group>
-          <div className="pp-ai-field-hint pp-muted">删手机、改设置、进这个管理页这些都不开放给钥匙，不用管。</div>
+          <Space size={4} style={{ marginTop: 6 }}><Button size="small" onClick={() => setActions(OP_PRESET)}>只能操作</Button><Button size="small" onClick={() => setActions(ALL_ACTIONS)}>能编辑（全部）</Button></Space>
+          <div className="pp-ai-field-hint pp-muted">管理页本身（设置、钥匙、口令）永远不开放给 AI。</div>
         </div>
 
         <div className="pp-ai-field">
