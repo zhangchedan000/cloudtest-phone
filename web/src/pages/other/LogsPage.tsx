@@ -15,7 +15,7 @@ import { TOOL_NAMES } from './AIPage'
 
 type Cat = 'op' | 'phone' | 'net' | 'system' | 'ai'
 type Level = 'info' | 'warn' | 'error'
-interface Row { time: string; cat: Cat; level: Level; msg: string; phone?: string; src?: string; ip?: string }
+interface Row { time: string; cat: Cat; level: Level; msg: string; phone?: string; src?: string; ip?: string; keyId?: string; keyName?: string; act?: string }
 
 const CATS: { key: Cat | 'all'; label: string; hint: string }[] = [
   { key: 'all', label: '全部', hint: '所有日志，新的在前' },
@@ -40,7 +40,7 @@ function demoRows(): Row[] {
     { time: t(1), cat: 'op', level: 'info', msg: '测试-A01：开机', phone: 'p-a01', ip: '192.168.68.147' },
     { time: t(2), cat: 'net', level: 'warn', msg: '代理「res-la」连续 45 秒不通，测试-B01 自动待机', src: 'netfreeze.go' },
     { time: t(5), cat: 'phone', level: 'info', msg: '测试-A01 开机完成，用时 17.7 秒', src: 'fakes.go' },
-    { time: t(9), cat: 'ai', level: 'info', msg: '默认钥匙：截图 · 测试-A01' },
+    { time: t(9), cat: 'ai', level: 'info', msg: '默认钥匙：截图 · 测试-A01', keyId: 'k1', keyName: '默认钥匙' },
     { time: t(12), cat: 'op', level: 'error', msg: '测试-A02：开机，失败：代理不通，不能开机', phone: 'p-a02', ip: '192.168.68.147' },
     { time: t(60), cat: 'system', level: 'info', msg: 'prism-phone-agent 0ec72d3 监听 :8099', src: 'main.go' },
     { time: t(1500), cat: 'system', level: 'warn', msg: '内存快满了：把最久没用的待机手机转成休眠', src: 'tiering.go' }
@@ -51,7 +51,7 @@ function aiRow(a: AIAction, phoneName: (id: string) => string): Row {
   const phone = typeof a.args?.phone === 'string' ? a.args.phone : undefined
   const what = TOOL_NAMES[a.tool] ?? a.tool
   return {
-    time: a.time, cat: 'ai', level: a.ok ? 'info' : 'error', phone, ip: a.ip,
+    time: a.time, cat: 'ai', level: a.ok ? 'info' : 'error', phone, ip: a.ip, keyId: a.keyId || a.key, keyName: a.key, act: what,
     msg: `${a.key ? `${a.key}：` : ''}${what}${phone ? ` · ${phoneName(phone)}` : ''}${a.ok ? '' : `，失败：${a.error ?? ''}`}`
   }
 }
@@ -70,6 +70,12 @@ export function LogsPage() {
   const [cat, setCat] = usePersisted<Cat | 'all'>('pp.logs.cat', 'all')
   const [level, setLevel] = usePersisted<'all' | 'problem' | 'error'>('pp.logs.level', 'all')
   const [phone, setPhone] = useState('')
+  // 跟着类别变的筛选项（2026-12-11 用户要求：选了哪类就给哪类能用的筛选）
+  const [keyId, setKeyId] = useState('') // AI：哪把钥匙
+  const [act, setAct] = useState('')     // 操作记录 / AI：做了什么
+  const [ip, setIp] = useState('')       // 操作记录 / AI：从哪台电脑
+  const [src, setSrc] = useState('')     // 手机 / 网络 / 系统：哪个模块记的
+  useEffect(() => { setKeyId(''); setAct(''); setIp(''); setSrc('') }, [cat])
   const [query, setQuery] = useState('')
   const [rows, setRows] = useState<Row[]>()
   const [err, setErr] = useState('')
@@ -94,7 +100,7 @@ export function LogsPage() {
   useEffect(() => { void load() }, [load])
   // 开着这页时每 15 秒自动刷新一次
   useEffect(() => { const t = setInterval(() => { if (!document.hidden) void load() }, 15000); return () => clearInterval(t) }, [load])
-  useEffect(() => { setLimit(300) }, [cat, level, phone, query, serverId])
+  useEffect(() => { setLimit(300) }, [cat, level, phone, query, serverId, keyId, act, ip, src])
 
   const count = useMemo(() => {
     const m: Record<string, [number, number]> = { all: [0, 0] }
@@ -114,10 +120,40 @@ export function LogsPage() {
   const pretty = (msg: string) => idToName.reduce((m, [id, name]) => (m.includes(id) ? m.split(id).join(`「${name}」`) : m), msg)
   const mentions = (r: Row, id: string) => r.phone === id || r.msg.includes(id) || r.msg.includes(phoneName(id))
 
+  // 操作记录的「做了什么」：消息是「手机名：开机」或「开机」，后面可能带「，失败：…」
+  const actOf = (r: Row) => r.act ?? (r.cat === 'op' ? r.msg.split('，失败')[0].split('：').pop()?.trim() : undefined)
+  // 下拉选项都从当前类别的记录里收集（删掉的钥匙、手机也在，方便查历史），按次数多少排
+  const inCat = useMemo(() => (rows ?? []).filter((r) => cat === 'all' || r.cat === cat), [rows, cat])
+  const optionsBy = (get: (r: Row) => string | undefined, label?: (v: string, r: Row) => string) => {
+    const m = new Map<string, { label: string; n: number }>()
+    for (const r of inCat) {
+      const v = get(r)
+      if (!v) continue
+      const x = m.get(v)
+      if (x) x.n++
+      else m.set(v, { label: label ? label(v, r) : v, n: 1 })
+    }
+    return [...m.entries()].sort((a, b) => b[1].n - a[1].n).map(([value, x]) => ({ value, label: `${x.label}（${x.n}）` }))
+  }
+  const keyOptions = useMemo(() => optionsBy((r) => r.keyId, (v, r) => r.keyName || v), [inCat])
+  const actOptions = useMemo(() => optionsBy(actOf), [inCat])
+  const ipOptions = useMemo(() => optionsBy((r) => r.ip), [inCat])
+  const srcOptions = useMemo(() => optionsBy((r) => r.src?.replace(/\.go$/, '')), [inCat])
+  const show = {
+    phone: cat !== 'system',
+    key: cat === 'ai',
+    act: cat === 'op' || cat === 'ai',
+    ip: cat === 'op' || cat === 'ai',
+    src: cat === 'phone' || cat === 'net' || cat === 'system'
+  }
   const q = query.trim().toLowerCase()
   const shown = (rows ?? []).filter((r) => (cat === 'all' || r.cat === cat)
     && (level === 'all' || (level === 'error' ? r.level === 'error' : r.level !== 'info'))
     && (!phone || mentions(r, phone))
+    && (!keyId || r.keyId === keyId)
+    && (!act || actOf(r) === act)
+    && (!ip || r.ip === ip)
+    && (!src || r.src?.replace(/\.go$/, '') === src)
     && (!q || pretty(r.msg).toLowerCase().includes(q) || (r.src ?? '').toLowerCase().includes(q) || (r.ip ?? '').includes(q)))
   const page = shown.slice(0, limit)
 
@@ -151,14 +187,25 @@ export function LogsPage() {
       </div>
 
       <div className="pp-log-filters">
-        <Segmented value={level} onChange={(v) => setLevel(v as typeof level)} options={[
+        <Segmented value={cat === 'ai' && level === 'problem' ? 'error' : level} onChange={(v) => setLevel(v as typeof level)} options={cat === 'ai' ? [
+          { value: 'all', label: '全部' },
+          { value: 'error', label: '只看失败' }
+        ] : [
           { value: 'all', label: '全部' },
           { value: 'problem', label: '出错和提醒' },
           { value: 'error', label: '只看出错' }
         ]} />
-        <Select allowClear showSearch optionFilterProp="label" placeholder="只看某台手机" style={{ width: 180 }} value={phone || undefined}
-          onChange={(v?: string) => setPhone(v ?? '')} options={ws.phones.filter((p) => (p.serverId ?? LOCAL) === serverId).map((p) => ({ value: p.id, label: p.name }))} />
-        <Input allowClear prefix={<SearchOutlined />} placeholder="搜内容 / IP" value={query} onChange={(e) => setQuery(e.target.value)} style={{ width: 200 }} />
+        {show.key && <Select allowClear showSearch optionFilterProp="label" placeholder="哪把钥匙" style={{ width: 170 }} value={keyId || undefined}
+          onChange={(v?: string) => setKeyId(v ?? '')} options={keyOptions} notFoundContent="还没有 AI 操作记录" />}
+        {show.phone && <Select allowClear showSearch optionFilterProp="label" placeholder="哪台手机" style={{ width: 170 }} value={phone || undefined}
+          onChange={(v?: string) => setPhone(v ?? '')} options={ws.phones.filter((p) => (p.serverId ?? LOCAL) === serverId).map((p) => ({ value: p.id, label: p.name }))} />}
+        {show.act && <Select allowClear showSearch optionFilterProp="label" placeholder="做了什么" style={{ width: 170 }} value={act || undefined}
+          onChange={(v?: string) => setAct(v ?? '')} options={actOptions} notFoundContent="没有记录" />}
+        {show.ip && <Select allowClear showSearch optionFilterProp="label" placeholder="从哪台电脑（IP）" style={{ width: 190 }} value={ip || undefined}
+          onChange={(v?: string) => setIp(v ?? '')} options={ipOptions} notFoundContent="没有记录" />}
+        {show.src && <Select allowClear showSearch optionFilterProp="label" placeholder="哪个模块记的" style={{ width: 180 }} value={src || undefined}
+          onChange={(v?: string) => setSrc(v ?? '')} options={srcOptions} notFoundContent="没有记录" />}
+        <Input allowClear prefix={<SearchOutlined />} placeholder="搜内容" value={query} onChange={(e) => setQuery(e.target.value)} style={{ width: 180 }} />
         <span className="pp-muted pp-small pp-log-total">共 {shown.length} 条</span>
       </div>
 
