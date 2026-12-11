@@ -19,7 +19,7 @@ img=$1; ver=$2
 B=${PP_BUILD:-/mmc/pp-build}
 log(){ echo "$(date +%T) [selinux] $*"; }
 die(){ echo "[selinux] 错误：$*" >&2; exit 1; }
-SEL_VER=20
+SEL_VER=21
 # 给镜像每一层打标签：在加载了规则（$1/policy）的临时容器里，setfiles 按 $1/file_contexts 打 $2 这个镜像的所有层；
 # $3 = top 只打最上面那层（增量补丁用：下面的层和别的镜像共用，不碰）
 label_layers() {
@@ -317,6 +317,33 @@ for i in range(d[5] // 24):
 sys.exit(1)
 PYEOF
 }
+# libbinder.so：把 IPCThreadState::freeze() 改成空操作（头两条 mov w0,wzr; ret → 返回 0、不下发 BINDER_FREEZE ioctl）。
+# redroid 的安卓 14 框架缓存应用冻结有时序 bug：Chrome 刚启动那一下浏览器主进程被 binder 冻住，渲染子进程的 oneway
+# 回调打到被冻进程 → FAILED_TRANSACTION / DeadObjectException → 渲染进程全挂 → 白屏（安卓 15/16 框架已修）。
+# use_freezer / freeze_binder 两个开关都压不住它（2026-12-11 实测，踩坑 #246）。云手机不需要「冻结缓存应用省电」：
+# 待机走 docker pause（整容器）、休眠走 docker stop、多开走 binder 设备节点，都不依赖这种单个应用的 binder 冻结。
+noop_freeze() { # $1 = libbinder.so（就地改；幂等；找不到符号就报错不动）
+  python3 - "$1" <<'PYEOF'
+import struct, sys
+SYM = b"_ZN7android14IPCThreadState6freezeEibj"   # IPCThreadState::freeze(int,bool,unsigned int)
+STUB = (0x2a1f03e0, 0xd65f03c0)                    # mov w0, wzr ; ret
+b = bytearray(open(sys.argv[1], "rb").read())
+if b[:4] != b"\x7fELF" or b[4] != 2: sys.exit("libbinder 不是 64 位 ELF")
+shoff, = struct.unpack_from("<Q", b, 0x28); shentsize, shnum = struct.unpack_from("<HH", b, 0x3a)
+sh = [struct.unpack_from("<IIQQQQIIQQ", b, shoff + i * shentsize) for i in range(shnum)]
+dyn = [x for x in sh if x[1] == 11]               # SHT_DYNSYM
+if not dyn: sys.exit("libbinder 没有 .dynsym")
+d = dyn[0]; strtab = sh[d[6]]; val = 0
+for i in range(d[5] // 24):
+    name, info, other, shndx, value, size = struct.unpack_from("<IBBHQQ", b, d[4] + i * 24)
+    if b[strtab[4] + name:b.index(b"\0", strtab[4] + name)] == SYM and value: val = value; break
+if not val: sys.exit("libbinder 里没找到 IPCThreadState::freeze，不敢改")
+off = next(x[4] + val - x[3] for x in sh if x[1] == 1 and x[3] <= val < x[3] + x[5])
+if struct.unpack_from("<II", b, off) != STUB:
+    struct.pack_into("<II", b, off, *STUB); open(sys.argv[1], "wb").write(b)
+if struct.unpack_from("<II", bytearray(open(sys.argv[1], "rb").read()), off) != STUB: sys.exit("freeze() 补丁没打上")
+PYEOF
+}
 for f in system/lib64/libselinux.so system/lib64/libbinder.so vendor/lib64/libbinder.so; do
   [ -f "$W/x/$f" ] || continue
   grep -q HACKED "$W/x/$f" || { case $f in *libselinux.so) stubbed "$W/x/$f" setfscreatecon || continue ;; *) continue ;; esac; }
@@ -326,6 +353,7 @@ for f in system/lib64/libselinux.so system/lib64/libbinder.so vendor/lib64/libbi
   case $f in *libselinux.so) stubbed "$src" setfscreatecon && die "$src 的 setfscreatecon 也是空的" ;; esac
   mkdir -p "$O/$(dirname $f)"; cp "$src" "$O/$f"; chmod 644 "$O/$f"
   log "换原版 /$f"
+  case $f in *libbinder.so) noop_freeze "$O/$f" || die "/$f 的 freeze 空操作补丁没打上"; log "  └ /$f：freeze() 改空操作（安卓14 冻结→Chrome 白屏，踩坑 #246）" ;; esac
 done
 
 # ---- 3) init：没写 seclabel 的服务不再用 HACKED（长度 6 → 0） ----
