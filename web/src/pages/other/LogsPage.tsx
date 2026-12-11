@@ -81,6 +81,7 @@ export function LogsPage() {
   const [err, setErr] = useState('')
   const [loading, setLoading] = useState(false)
   const [limit, setLimit] = useState(300)
+  const [liveKeys, setLiveKeys] = useState<Set<string>>()
 
   const phoneName = useCallback((id: string) => ws.phones.find((p) => p.id === id || p.name === id)?.name ?? id, [ws.phones])
   const sid = serverId === LOCAL ? undefined : serverId
@@ -90,6 +91,7 @@ export function LogsPage() {
     setLoading(true)
     return Promise.all([api.events(5000, sid), api.aiLogOn(3000, sid).catch(() => [] as AIAction[])])
       .then(([ev, ai]) => {
+        if (!sid) api.ai().then((info) => setLiveKeys(new Set((info.keys ?? []).flatMap((k) => [k.id, k.name])))).catch(() => setLiveKeys(undefined))
         const list: Row[] = [...ev.events.map((e: AgentEvent) => ({ ...e }) as Row), ...ai.map((a) => aiRow(a, phoneName))]
         list.sort((a, b) => (a.time < b.time ? 1 : a.time > b.time ? -1 : 0))
         setRows(list); setErr('')
@@ -135,16 +137,23 @@ export function LogsPage() {
     }
     return [...m.entries()].sort((a, b) => b[1].n - a[1].n).map(([value, x]) => ({ value, label: `${x.label}（${x.n}）` }))
   }
-  const keyOptions = useMemo(() => optionsBy((r) => r.keyId, (v, r) => r.keyName || v), [inCat])
+  // 钥匙：现在还在的排前面；删掉的钥匙留着记录（查历史用），标「已删除」放最后
+  const keyOptions = useMemo(() => {
+    const opts = optionsBy((r) => r.keyId, (v, r) => r.keyName || v)
+    if (!liveKeys) return opts
+    const alive = (v: string) => liveKeys.has(v) || v === 'admin' || v === '管理口令'
+    return [...opts.filter((o) => alive(o.value)), ...opts.filter((o) => !alive(o.value)).map((o) => ({ ...o, label: `${o.label} · 已删除` }))]
+  }, [inCat, liveKeys])
   const actOptions = useMemo(() => optionsBy(actOf), [inCat])
   const ipOptions = useMemo(() => optionsBy((r) => r.ip), [inCat])
   const srcOptions = useMemo(() => optionsBy((r) => r.src?.replace(/\.go$/, '')), [inCat])
   const show = {
     phone: cat !== 'system',
     key: cat === 'ai',
-    act: cat === 'op' || cat === 'ai',
-    ip: cat === 'op' || cat === 'ai',
-    src: cat === 'phone' || cat === 'net' || cat === 'system'
+    // 用户 12-12：筛选别太啰嗦，原来的「哪台手机」上面只给 AI 操作加一个「哪把钥匙」就够了
+    act: false,
+    ip: false,
+    src: false
   }
   const q = query.trim().toLowerCase()
   const shown = (rows ?? []).filter((r) => (cat === 'all' || r.cat === cat)
