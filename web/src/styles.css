@@ -687,3 +687,9 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 
 /* API 细分权限：管理类分隔（2026-12-11） */
 .pp-ai-perms-sec { grid-column: 1 / -1; margin: 10px 0 2px; padding-top: 10px; border-top: 1px dashed var(--fb-line); font-weight: 600; font-size: calc(13px * var(--pp-fs, 1)); }
+/* 危险权限标红（2026-12-11 用户要求） */
+.pp-perm-danger b { color: var(--fb-danger, #dc2626); }
+.pp-perm-danger.on { background: rgba(220, 38, 38, .07); border-radius: 6px; }
+.pp-perm-danger.on .ant-checkbox-checked { background-color: var(--fb-danger, #dc2626) !important; border-color: var(--fb-danger, #dc2626) !important; }
+.pp-perm-danger-tag { display: inline-block; margin: 0 4px 0 6px; padding: 0 6px; border-radius: 4px; background: rgba(220, 38, 38, .1); color: var(--fb-danger, #dc2626); font-size: calc(11.5px * var(--pp-fs, 1)); line-height: 18px; font-weight: 600; }
+.pp-perm-danger-txt { color: var(--fb-danger, #dc2626); }

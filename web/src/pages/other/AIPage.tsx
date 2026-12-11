@@ -61,7 +61,7 @@ export const TOOL_NAMES: Record<string, string> = {
 const KEY_NAMES: Record<string, string> = { back: '返回', home: '回桌面', recents: '最近任务', volume_up: '音量+', volume_down: '音量-', enter: '回车', delete: '删除', power: '电源' }
 
 /** 细分权限（和后端 aisettings.go 的 act* 一一对应）。AI 接口把所有工具都列出来，钥匙没勾的调用会被拒，所以改权限不用重新加连接器。 */
-const ACTIONS: { key: AIActionKind; label: string; desc: string; admin?: boolean }[] = [
+const ACTIONS: { key: AIActionKind; label: string; desc: string; admin?: boolean; danger?: boolean }[] = [
   { key: 'view', label: '查看', desc: '手机列表和详情、截图、读屏幕、应用列表、读剪贴板' },
   { key: 'control', label: '控制屏幕', desc: '点、滑、打字、按键、打开应用、写剪贴板' },
   { key: 'power', label: '开关机', desc: '开机、关机、重启、待机、休眠' },
@@ -71,8 +71,8 @@ const ACTIONS: { key: AIActionKind; label: string; desc: string; admin?: boolean
   { key: 'proxy', label: '换代理', desc: '看代理列表、给手机换代理' },
   { key: 'edit', label: '改手机信息', desc: '改名字、备注、分组、置顶' },
   { key: 'create', label: '新建手机', desc: '看机型列表、新建手机' },
-  { key: 'reset', label: '重置 / 一键新机', desc: '换身份、清空数据、刷机' },
-  { key: 'delete', label: '删除手机', desc: '删掉手机（数据进回收站）' },
+  { key: 'reset', label: '重置 / 一键新机', desc: '换身份、清空数据、刷机', danger: true },
+  { key: 'delete', label: '删除手机', desc: '删掉手机（数据进回收站）', danger: true },
   { key: 'backup', label: '备份和恢复', desc: '备份手机、从备份恢复' },
   // 管理类（2026-12-11 用户要求：先全接上，默认都不给；「能编辑」也不含）
   { key: 'logs', label: '看日志', desc: '手机系统日志、管家日志', admin: true },
@@ -80,10 +80,10 @@ const ACTIONS: { key: AIActionKind; label: string; desc: string; admin?: boolean
   { key: 'groups', label: '管理分组', desc: '新建、改名、删除分组', admin: true },
   { key: 'params', label: '改机型参数', desc: '看 / 改机型参数、换机型、谷歌服务、ADB、导入真机参数', admin: true },
   { key: 'media', label: '摄像头画面', desc: '给手机摄像头放一张图', admin: true },
-  { key: 'cleanup', label: '删备份和回收站', desc: '删除备份、清回收站（删了找不回）', admin: true },
+  { key: 'cleanup', label: '删备份和回收站', desc: '删除备份、清回收站（删了找不回）', admin: true, danger: true },
   { key: 'models', label: '导入机型', desc: '从网址导入机型包、重新读机型', admin: true },
-  { key: 'system', label: '主机和系统', desc: '主机名、正面小屏、断网冻结、自动下沉、在线升级、接入别的服务器', admin: true },
-  { key: 'ai_admin', label: '管理 API 和钥匙', desc: '开关 AI、外网入口、新建 / 改 / 删钥匙、看 AI 日志——有了它 AI 能改自己的权限', admin: true }
+  { key: 'system', label: '主机和系统', desc: '主机名、正面小屏、断网冻结、自动下沉、在线升级、接入别的服务器', admin: true, danger: true },
+  { key: 'ai_admin', label: '管理 API 和钥匙', desc: '开关 AI、外网入口、新建 / 改 / 删钥匙、看 AI 日志——有了它 AI 能改自己的权限', admin: true, danger: true }
 ]
 const ACTION_LABEL: Record<string, string> = Object.fromEntries(ACTIONS.map((a) => [a.key, a.label]))
 /** 两个预设：只能操作（看、点、开关机、模拟）/ 能编辑（手机相关的 12 项，不含管理类）。 */
@@ -495,7 +495,7 @@ function KeyInline({ k, phones, groups, revealed, onReveal, onCopy, onRevealAdd,
             else if (e.target.value === 'all') void save('actions', { actions: ALL_ACTIONS })
           }}>
             <Radio value="op">只能操作<span className="pp-muted pp-small">（看、点、开关机、模拟；新建、删除、改信息、换代理都会被拒）</span></Radio>
-            <Radio value="all">能编辑<span className="pp-muted pp-small">（手机相关的都能做；管理类不含）</span></Radio>
+            <Radio value="all">能编辑<span className="pp-muted pp-small">（手机相关的都能做，<span className="pp-perm-danger-txt">含删除、重置</span>；管理类不含）</span></Radio>
             {presetOf(k.actions) === 'custom' && <Radio value="custom">自定义</Radio>}
           </Radio.Group>
           <div className={`pp-ai-permbox ${permOpen ? 'open' : ''}`}>
@@ -509,11 +509,11 @@ function KeyInline({ k, phones, groups, revealed, onReveal, onCopy, onRevealAdd,
                   {list.map((a) => {
                     const on = k.actions.includes(a.key)
                     return (
-                      <Checkbox key={a.key} checked={on} disabled={saving === 'actions'} onChange={(e) => {
+                      <Checkbox key={a.key} className={a.danger ? `pp-perm-danger ${on ? 'on' : ''}` : undefined} checked={on} disabled={saving === 'actions'} onChange={(e) => {
                         const next = e.target.checked ? [...k.actions, a.key] : k.actions.filter((x) => x !== a.key)
                         if (!next.length) { message.info('至少留一种'); return }
                         void save('actions', { actions: ACTIONS.map((x) => x.key).filter((x) => next.includes(x)) })
-                      }}><b>{a.label}</b><span className="pp-muted pp-small">（{a.desc}）</span></Checkbox>
+                      }}><b>{a.label}</b>{a.danger && <span className="pp-perm-danger-tag">危险</span>}<span className="pp-muted pp-small">（{a.desc}）</span></Checkbox>
                     )
                   })}
                 </Fragment>
@@ -790,14 +790,14 @@ function KeyEditor({ open, edit, phones, onClose, onSaved }: {
           <Checkbox.Group value={actions} onChange={(v) => setActions(v as AIActionKind[])}>
             <div className="pp-ai-checks">
               {PHONE_ACTS.map((a) => (
-                <Checkbox key={a.key} value={a.key}>
-                  <b>{a.label}</b><span className="pp-muted"> —— {a.desc}</span>
+                <Checkbox key={a.key} value={a.key} className={a.danger ? `pp-perm-danger ${actions.includes(a.key) ? 'on' : ''}` : undefined}>
+                  <b>{a.label}</b>{a.danger && <span className="pp-perm-danger-tag">危险</span>}<span className="pp-muted"> —— {a.desc}</span>
                 </Checkbox>
               ))}
               <div className="pp-ai-perms-sec">管理类<span className="pp-muted pp-small">（默认不给）</span></div>
               {ADMIN_ACTS.map((a) => (
-                <Checkbox key={a.key} value={a.key}>
-                  <b>{a.label}</b><span className="pp-muted"> —— {a.desc}</span>
+                <Checkbox key={a.key} value={a.key} className={a.danger ? `pp-perm-danger ${actions.includes(a.key) ? 'on' : ''}` : undefined}>
+                  <b>{a.label}</b>{a.danger && <span className="pp-perm-danger-tag">危险</span>}<span className="pp-muted"> —— {a.desc}</span>
                 </Checkbox>
               ))}
             </div>

@@ -79,6 +79,9 @@ func init() {
 			desc:  "管家的运行日志和操作记录（就是管理页「日志」页的内容）。cat：op 操作记录 / phone 手机 / net 网络和代理 / system 系统；level：info / warn / error；n 默认 200。",
 			props: map[string]any{"n": num("条数"), "cat": map[string]any{"type": "string", "enum": []string{"op", "phone", "net", "system"}}, "level": map[string]any{"type": "string", "enum": []string{"info", "warn", "error"}}}},
 
+		{name: "clear_agent_events", title: "清空管家日志", cat: actLogs, method: "DELETE", path: "/api/events", danger: true,
+			desc: "清空管家日志（日志页的内容），清了找不回。", props: map[string]any{}},
+
 		// —— 管理代理 ——
 		{name: "add_proxy", title: "新增代理", cat: actProxyAdmin, method: "POST", path: "/api/proxies",
 			desc:  "新增一个代理。address 是代理地址或分享链接（socks5://、http://、vless://、trojan:// 等）。",
@@ -150,12 +153,16 @@ func init() {
 				}
 				return m, nil
 			}},
+		{name: "authorize_adb", title: "授权电脑 ADB", cat: actParams, method: "POST", path: "/api/phones/{phone}/adb-key",
+			desc: "把电脑的 ADB 公钥（adbkey.pub 的内容）加进手机，之后 adb connect 不再提示未授权（要先 set_phone_params 打开 adb）。", props: with(map[string]any{"key": str("adbkey.pub 内容")}), required: []string{"phone", "key"}, body: only("key")},
 		{name: "import_params", title: "导入真机参数", cat: actParams, method: "POST", path: "/api/phones/{phone}/import-params",
 			desc: "把真机导出的参数（getprop 的输出）导进这台手机。", props: with(map[string]any{"dump": str("getprop 输出全文")}), required: []string{"phone", "dump"}, body: only("dump")},
 
 		// —— 同类操作并进原来的权限 ——
 		{name: "pin_phone", title: "置顶 / 常驻", cat: actEdit, method: "POST", path: "/api/phones/{phone}/pin",
 			desc: "置顶这台手机（常驻，不被自动下沉）；pinned=false 取消。", props: with(map[string]any{"pinned": boolean("是否置顶")}), required: []string{"phone", "pinned"}, body: only("pinned")},
+		{name: "get_location", title: "看虚拟定位", cat: actSim, method: "GET", path: "/api/phones/{phone}/location", ro: true,
+			desc: "看这台手机现在的虚拟定位（没开就是空）。", props: ph, required: []string{"phone"}},
 		{name: "phone_hibernate", title: "休眠", cat: actPower, method: "POST", path: "/api/phones/{phone}/hibernate",
 			desc: "让手机休眠（比待机更省：内存也放掉，恢复要多等一会，App 状态保留）。", props: ph, required: []string{"phone"}},
 
@@ -213,6 +220,8 @@ func init() {
 			desc: "给一把钥匙换新口令，旧口令马上失效（返回里有新口令）。", props: map[string]any{"key": pKey}, required: []string{"key"}},
 		{name: "delete_ai_key", title: "删除钥匙", cat: actAIAdmin, method: "DELETE", path: "/api/ai/keys/{key}", danger: true,
 			desc: "删除一把钥匙，用它的 AI 马上连不上。", props: map[string]any{"key": pKey}, required: []string{"key"}},
+		{name: "clear_ai_log", title: "清空 AI 日志", cat: actAIAdmin, method: "DELETE", path: "/api/ai/log", danger: true,
+			desc: "清空 AI 操作日志，清了找不回。", props: map[string]any{}},
 		{name: "ai_log", title: "AI 操作日志", cat: actAIAdmin, method: "GET", path: "/api/ai/log", query: []string{"n", "key"}, ro: true,
 			desc: "看 AI 的操作记录（哪把钥匙、什么时候、做了什么、成没成）。key 给钥匙 ID 只看那把；n 默认 200。", props: map[string]any{"n": num("条数"), "key": str("钥匙 ID")}},
 	}
