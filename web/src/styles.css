@@ -693,9 +693,3 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-perm-danger.on .ant-checkbox-checked { background-color: var(--fb-danger, #dc2626) !important; border-color: var(--fb-danger, #dc2626) !important; }
 .pp-perm-danger-tag { display: inline-block; margin: 0 4px 0 6px; padding: 0 6px; border-radius: 4px; background: rgba(220, 38, 38, .1); color: var(--fb-danger, #dc2626); font-size: calc(11.5px * var(--pp-fs, 1)); line-height: 18px; font-weight: 600; }
 .pp-perm-danger-txt { color: var(--fb-danger, #dc2626); }
-/* API 第一步：外网为主，局域网一行小字（2026-12-11） */
-.pp-ai-mode-main { cursor: default; }
-.pp-ai-lanline { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 10px; padding: 6px 10px; border-radius: 8px; color: var(--fb-text-secondary); font-size: calc(12.5px * var(--pp-fs, 1)); }
-.pp-ai-lanline.on { background: var(--fb-accent-soft); color: var(--fb-text); }
-.pp-ai-lanline-text { flex: 1 1 auto; min-width: 0; }
-.pp-ai-lanline .pp-mono { margin-left: 4px; }

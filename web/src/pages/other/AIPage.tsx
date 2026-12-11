@@ -138,7 +138,7 @@ export function AIPage() {
   const [loadErr, setLoadErr] = useState('')
   const [probing, setProbing] = useState(false)
   const [busy, setBusy] = useState('')
-  const [mode, setMode] = usePersisted<'lan' | 'public'>('pp.aiMode2', 'public') // 12-11 默认改外网（键名换掉，之前选过局域网的也回到外网）
+  const [mode, setMode] = usePersisted<'lan' | 'public'>('pp.aiMode', 'public')
   const [sub, setSub] = usePersisted<Sub>('pp.aiSub', 'guide')
   const [log, setLog] = useState<AIAction[]>()
   const [logLoading, setLogLoading] = useState(false)
@@ -335,34 +335,32 @@ function GuideView({ info, keys, mode, setMode, probing, busy, setBusy, setInfo,
 
   return (
     <div className="pp-ai pp-ai-guide">
-      {/* 第一步：连接地址（2026-12-11 用户定：默认外网；局域网用得少，退成下面一行小字，要用时点「改用局域网」） */}
+      {/* 第一步：连法（2026-12-11 用户定：回到之前的左右两张卡片） */}
       <section className="pp-set-card">
-        <div className="pp-set-card-head"><LinkOutlined /><span>第一步：连接地址</span></div>
-        {hasPublic ? (
-          <div className={`pp-ai-mode pp-ai-mode-main ${useMode === 'public' ? 'on' : ''}`} onClick={() => setMode('public')} role="button">
-            <div className="pp-ai-mode-top"><GlobalOutlined /><b>外网</b>
-              <Tag bordered={false} color={pubState.color} icon={pubState.icon}>{pubState.text}</Tag>
-            </div>
-            <div className="pp-ai-mode-desc"><b>在哪都能用</b>，Claude 网页版、桌面版、手机 App、Claude Code、Cursor 都用这个。</div>
-            <AddrLine url={pubUrl} onCopy={() => copy(pubUrl, '外网地址')} />
-            <div className="pp-ai-mode-ctl" onClick={(e) => e.stopPropagation()}>
-              <span>外网入口</span>
-              <Switch size="small" loading={busy === 'tunnel'} checked={t.running} onChange={setTunnel} />
-              {t.running && <Button size="small" type="link" icon={<ReloadOutlined />} loading={probing} onClick={() => void load(true)}>检测通不通</Button>}
-            </div>
-            {t.running && t.reachable && t.reachable !== 'ok' && <div className="pp-ai-warn">{t.detail || '外网连不上'}。等一分钟再点「检测通不通」；一直不通就把外网入口关了再开。</div>}
+        <div className="pp-set-card-head"><LinkOutlined /><span>第一步：选一种连接方式</span></div>
+        <div className="pp-ai-modes">
+          <div className={`pp-ai-mode ${useMode === 'lan' ? 'on' : ''}`} onClick={() => setMode('lan')} role="button">
+            <div className="pp-ai-mode-top"><HomeOutlined /><b>局域网</b><Tag bordered={false} color="success">随时可用</Tag></div>
+            <div className="pp-ai-mode-desc">电脑和板子在<b>同一个网络</b>（家里 / 办公室）时用。速度快，不经过外网。</div>
+            <div className="pp-ai-mode-fit">适合：电脑上装的 Claude Code、Cursor 等软件</div>
+            <AddrLine url={lanUrl} onCopy={() => copy(lanUrl, '局域网地址')} />
           </div>
-        ) : <div className="pp-ai-warn pp-muted">这台板子没配外网入口（要先在服务器上做一次准备，见使用说明「AI 控制」一节），现在只能用下面的局域网地址。</div>}
-        <div className={`pp-ai-lanline ${useMode === 'lan' ? 'on' : ''}`}>
-          <HomeOutlined />
-          <span className="pp-ai-lanline-text">
-            {useMode === 'lan' ? <b>正在用局域网地址：</b> : '同一网络里的电脑也可以用局域网（更快，网页版用不了）：'}
-            <span className="pp-mono">{lanUrl}</span>
-          </span>
-          <Button size="small" type="text" icon={<CopyOutlined />} onClick={() => copy(lanUrl, '局域网地址')}>复制</Button>
-          {hasPublic && (useMode === 'lan'
-            ? <Button size="small" type="link" onClick={() => setMode('public')}>改回外网</Button>
-            : <Button size="small" type="link" onClick={() => setMode('lan')}>改用局域网</Button>)}
+          <div className={`pp-ai-mode ${useMode === 'public' ? 'on' : ''} ${hasPublic ? '' : 'disabled'}`} onClick={() => hasPublic && setMode('public')} role="button">
+            <div className="pp-ai-mode-top"><GlobalOutlined /><b>外网</b>
+              {hasPublic ? <Tag bordered={false} color={pubState.color} icon={pubState.icon}>{pubState.text}</Tag> : <Tag bordered={false}>没配置</Tag>}
+            </div>
+            <div className="pp-ai-mode-desc"><b>在哪都能用</b>。Claude 网页版、手机 App 只能用这个。</div>
+            <div className="pp-ai-mode-fit">经过服务器转一下，比局域网慢一点</div>
+            {hasPublic ? <>
+              <AddrLine url={pubUrl} onCopy={() => copy(pubUrl, '外网地址')} />
+              <div className="pp-ai-mode-ctl" onClick={(e) => e.stopPropagation()}>
+                <span>外网入口</span>
+                <Switch size="small" loading={busy === 'tunnel'} checked={t.running} onChange={setTunnel} />
+                {t.running && <Button size="small" type="link" icon={<ReloadOutlined />} loading={probing} onClick={() => void load(true)}>检测通不通</Button>}
+              </div>
+              {t.running && t.reachable && t.reachable !== 'ok' && <div className="pp-ai-warn">{t.detail || '外网连不上'}。等一分钟再点「检测通不通」；一直不通就把外网入口关了再开。</div>}
+            </> : <div className="pp-ai-warn pp-muted">这台板子没配外网入口（要先在服务器上做一次准备，见使用说明「AI 控制」一节）。</div>}
+          </div>
         </div>
       </section>
 
