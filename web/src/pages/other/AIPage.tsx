@@ -94,6 +94,10 @@ const ADMIN_ACTS = ACTIONS.filter((a) => a.admin)
 const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x))
 const presetOf = (acts: string[]): 'op' | 'all' | 'custom' => (sameSet(acts, OP_PRESET) ? 'op' : sameSet(acts, ALL_ACTIONS) ? 'all' : 'custom')
 
+/** 钥匙里存的手机已经删了：下拉里显示「已删除的手机」，别露一串 ID。 */
+const withGone = (opts: { value: string; label: string }[], ids?: string[]) =>
+  [...opts, ...(ids ?? []).filter((id) => !opts.some((o) => o.value === id)).map((id) => ({ value: id, label: `已删除的手机（${id.slice(0, 6)}）` }))]
+
 const mask = (t: string) => (t.length > 10 ? `${t.slice(0, 6)}${'•'.repeat(16)}${t.slice(-4)}` : '•'.repeat(12))
 
 /** 一把钥匙现在能不能用（没停用、没过期）。 */
@@ -478,7 +482,7 @@ function KeyInline({ k, phones, groups, revealed, onReveal, onCopy, onRevealAdd,
           </Radio.Group>
           {some && <>
             <Select mode="multiple" allowClear showSearch optionFilterProp="label" placeholder="手机" style={{ width: '100%', maxWidth: 420 }}
-              loading={saving === 'phones'} value={k.phones ?? []} options={phones}
+              loading={saving === 'phones'} value={k.phones ?? []} options={withGone(phones, k.phones)}
               onChange={(ids: string[]) => { if (ids.length || k.groups?.length) void save('phones', { phones: ids }); else message.info('手机和分组至少选一个；不想限制就选「全部手机」') }} />
             <Select mode="multiple" allowClear showSearch optionFilterProp="label" placeholder="分组（分组里以后新加的手机也算）" style={{ width: '100%', maxWidth: 420 }}
               loading={saving === 'groups'} value={k.groups ?? []} options={groups} notFoundContent="还没有分组"
@@ -780,7 +784,7 @@ function KeyEditor({ open, edit, phones, onClose, onSaved }: {
           </Radio.Group>
           {scope === 'some' && (
             <Select mode="multiple" style={{ width: '100%', marginTop: 8 }} placeholder="挑能操作的手机" value={pickPhones} onChange={setPickPhones}
-              options={phones} optionFilterProp="label" showSearch
+              options={withGone(phones, pickPhones)} optionFilterProp="label" showSearch
               notFoundContent="还没有手机" />
           )}
         </div>

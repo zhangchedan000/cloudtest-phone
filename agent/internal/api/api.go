@@ -488,6 +488,7 @@ func (s *Server) deletePhone(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	s.pruneGonePhones()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

@@ -413,6 +413,7 @@ func (s *Server) MCPHandler() http.Handler {
 // GET /api/ai[?probe=1]
 func (s *Server) aiGet(w http.ResponseWriter, r *http.Request) {
 	off := s.aiOffNow()
+	s.pruneGonePhones()
 	keys := s.keysCopy()
 	if keys == nil {
 		keys = []aiKey{}
@@ -785,4 +786,40 @@ func (s *Server) aiClearLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// pruneGonePhones 手机删掉后，从各把钥匙的「能用的手机」里去掉它（2026-12-11：删掉的临时手机 ID 还挂在钥匙上）。
+// 去掉后这把钥匙一台手机、一个分组都不剩时不去：空列表 = 全部手机，那样限了范围的钥匙反而变成能管全部。
+// 留着那个 ID 也不匹配任何手机，等于这把钥匙暂时管不到手机，管理页显示「已删除的手机」。
+func (s *Server) pruneGonePhones() {
+	if s.store == nil {
+		return
+	}
+	exists := map[string]bool{}
+	for _, p := range s.store.Snapshot().Phones {
+		exists[p.ID] = true
+	}
+	changed := false
+	s.aiMu.Lock()
+	for i := range s.aiKeys {
+		k := &s.aiKeys[i]
+		if len(k.Phones) == 0 {
+			continue
+		}
+		var keep []string
+		for _, id := range k.Phones {
+			if exists[id] {
+				keep = append(keep, id)
+			}
+		}
+		if len(keep) == len(k.Phones) || (len(keep) == 0 && len(k.Groups) == 0) {
+			continue
+		}
+		k.Phones = keep
+		changed = true
+	}
+	s.aiMu.Unlock()
+	if changed {
+		_ = s.saveAISettings()
+	}
 }

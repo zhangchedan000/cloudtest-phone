@@ -95,3 +95,24 @@ func TestActionSets(t *testing.T) {
 		}
 	}
 }
+
+// 删掉的手机从钥匙范围里去掉；去掉后范围会变空的不去（空 = 全部手机，会放大权限）。
+func TestPruneGonePhones(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Update(func(s *store.State) error { s.Phones = append(s.Phones, store.Phone{ID: "keep1"}); return nil })
+	s := New(nil, st, nil, "admin-token-0123456789", nil)
+	s.aiDirOverride = t.TempDir()
+	seedKey(s, aiKey{ID: "k1", Name: "a", Secret: "aaaaaaaaaaaaaaaaaaaa", Phones: []string{"keep1", "gone1"}})
+	seedKey(s, aiKey{ID: "k2", Name: "b", Secret: "bbbbbbbbbbbbbbbbbbbb", Phones: []string{"gone2"}})
+	s.pruneGonePhones()
+	ks := s.keysCopy()
+	if len(ks[0].Phones) != 1 || ks[0].Phones[0] != "keep1" {
+		t.Fatalf("k1 应只剩 keep1：%v", ks[0].Phones)
+	}
+	if len(ks[1].Phones) != 1 || ks[1].Phones[0] != "gone2" {
+		t.Fatalf("k2 不该被清成空（会变成全部手机）：%v", ks[1].Phones)
+	}
+}

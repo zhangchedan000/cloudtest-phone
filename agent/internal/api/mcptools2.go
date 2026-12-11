@@ -387,6 +387,7 @@ func (s *Server) mcpExtra(ctx context.Context, k aiKey, name string, a map[strin
 		if err := s.svc.Delete(ctx, id); err != nil {
 			return nil, true, err
 		}
+		s.pruneGonePhones()
 		return done(fmt.Sprintf("「%s」已删除（数据在服务器回收站）", p.Name))
 	case "backup_phone":
 		if err := s.svc.StartBackup(id, str("note")); err != nil {
