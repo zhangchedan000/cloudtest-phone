@@ -1,7 +1,6 @@
 import { CaretRightOutlined, DeleteOutlined, EditOutlined, EyeOutlined, FolderOutlined, MobileOutlined, PlusOutlined, PoweroffOutlined, RedoOutlined, ReloadOutlined, SearchOutlined, UnorderedListOutlined, UploadOutlined } from '@ant-design/icons'
-import { App, Badge, Button, Checkbox, Drawer, Dropdown, Empty, Input, Modal, Select, Slider, Space, Table, Tabs, Tag, Tooltip } from 'antd'
+import { App, Badge, Button, Checkbox, Drawer, Dropdown, Empty, Input, Select, Slider, Space, Table, Tabs, Tag, Tooltip } from 'antd'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { batchUpload } from '@/data/api'
 import { usePersisted } from '@/data/persist'
 import { PhoneScreen } from '@/components/PhoneScreen'
 import { IssueBadge, ProxyCell, StatusDot } from '@/components/bits'
@@ -9,6 +8,7 @@ import { blocksStart } from '@/data/consistency'
 import { useWorkspace } from '@/data/store'
 import type { Phone } from '@/data/types'
 import { GroupsModal } from './GroupsModal'
+import { usePhoneActions } from '@/actions/phones'
 import { NewPhoneModal } from './NewPhoneModal'
 import { PhoneDrawer } from './PhoneDrawer'
 import { openPhoneView } from './phoneWindow'
@@ -81,12 +81,11 @@ export function ConsolePage() {
     }
   }
 
-  const startable = (ids: string[]) => ids.filter((id) => { const p = ws.phones.find((x) => x.id === id); return p && !blocksStart(ws.issuesOf(p)) })
-  const running = (ids: string[]) => ids.filter((id) => ws.phones.find((x) => x.id === id)?.status === 'running')
-
-  const batchStart = (ids: string[]) => { const ok = startable(ids); if (ok.length < ids.length) message.warning(`${ids.length - ok.length} 台有错误，跳过`); void runTask('批量开机', ok, () => ws.setStatus(ok, 'running')) }
-  const batchStop = (ids: string[]) => void runTask('批量关机', ids, () => ws.setStatus(ids, 'stopped'))
-  const batchRestart = (ids: string[]) => void runTask('批量重启', running(ids), async () => { const r = running(ids); await ws.setStatus(r, 'stopped'); await ws.setStatus(r, 'running') })
+  // 开机、关机、重启、新机、重置、删除、装 APK / 传文件接 actions/phones.tsx（全软件同一份），这里只把它们记进任务列表
+  const pa = usePhoneActions({ track: runTask })
+  const batchStart = pa.start
+  const batchStop = pa.stop
+  const batchRestart = pa.restart
   const batchScreen = (ids: string[]) => {
     const r = ws.phones.filter((p) => ids.includes(p.id) && p.status === 'running')
     if (!r.length) { message.warning('选中的手机没有在运行的'); return }
@@ -95,19 +94,9 @@ export function ConsolePage() {
     if (blocked) message.warning('浏览器拦住了弹出窗口：在地址栏右边选「始终允许」后再点一次')
     setTasks((t) => [{ id: nextId.current++, at: new Date(), what: '批量投屏', count: r.length, state: 'done' as const } as Task, ...t])
   }
-  /** 危险操作先做一道算术题（仿魔云腾客户端的「算术校验」，防手滑）。 */
-  const mathConfirm = (title: string, content: string, onOk: () => void) => {
-    const a = 2 + Math.floor(Math.random() * 18), b = 2 + Math.floor(Math.random() * 18)
-    let answer = ''
-    Modal.confirm({
-      title, okButtonProps: { danger: true },
-      content: <div><p>{content}</p><p>防误操作，请算一下：<b>{a} + {b} = ?</b></p><Input autoFocus onChange={(e) => { answer = e.target.value }} /></div>,
-      onOk: () => { if (Number(answer.trim()) !== a + b) { message.error('算错了，没有执行'); return } onOk() }
-    })
-  }
-  const batchDelete = (ids: string[]) => { if (!ids.length) { message.warning('先勾选手机'); return } mathConfirm(`删除 ${ids.length} 台云手机？`, '数据会先挪到服务器回收站，误删还能找回。', () => { void runTask('批量删除', ids, () => ws.removePhones(ids)); setSelected([]) }) }
-  const batchReset = (ids: string[]) => { if (!ids.length) { message.warning('先勾选手机'); return } mathConfirm(`重置 ${ids.length} 台云手机？`, '手机里的 App、账号、相册全部清空，旧数据挪到回收站。参数和代理不变。', () => void runTask('批量重置', ids, () => ws.resetPhones(ids))) }
-  const batchRenew = (ids: string[]) => void runTask('一键新机', ids, () => ws.renewPhones(ids))
+  const batchDelete = (ids: string[]) => pa.remove(ids, () => setSelected([]))
+  const batchReset = (ids: string[]) => pa.reset(ids)
+  const batchRenew = (ids: string[]) => pa.renew(ids)
 
   /** 云机右键菜单：常用的放前面。 */
   const contextMenu = (p: Phone) => ({
@@ -136,16 +125,7 @@ export function ConsolePage() {
       else if (key === 'delete') batchDelete([p.id])
     }
   })
-  const batchUploadFile = async (kind: 'apk' | 'file', file?: File) => {
-    if (!file) return
-    const ids = running(selected)
-    if (!ids.length) { message.warning('选中的手机没有在运行的，先开机'); return }
-    await runTask(kind === 'apk' ? `批量安装 ${file.name}` : `批量上传 ${file.name}`, ids, async () => {
-      const res = await batchUpload(kind, ids, file)
-      const bad = res.filter((r) => !r.ok)
-      if (bad.length) throw new Error(`${bad.length} 台失败：${bad.map((r) => r.error).join('；')}`)
-    })
-  }
+  const batchUploadFile = (kind: 'apk' | 'file', file?: File) => pa.send(kind, file, selected)
 
   const allIds = list.map((p) => p.id)
   const allChecked = allIds.length > 0 && allIds.every((id) => selected.includes(id))

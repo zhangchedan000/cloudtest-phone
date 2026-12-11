@@ -5,7 +5,8 @@ import {
 } from '@ant-design/icons'
 import { App, Button, Radio, Slider, Space, Switch, Tag } from 'antd'
 import { PageHeader } from '@/components/bits'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
+import { useAgentUpgrade } from '@/actions/update'
 import { api } from '@/data/api'
 import { usePersisted } from '@/data/persist'
 import { applyTheme, useTheme } from '@/theme'
@@ -43,9 +44,8 @@ export function SettingsPage() {
 
   const [ver, setVer] = useState('')
   const [latest, setLatest] = useState<{ canUpdate: boolean; latest?: string; note?: string }>()
-  const [upgrading, setUpgrading] = useState(false)
-  const pollTimer = useRef<number | undefined>(undefined)
-  useEffect(() => () => window.clearInterval(pollTimer.current), []) // 离开页面就停止轮询
+  const up = useAgentUpgrade() // 在线升级接 actions/update.ts（和左栏「升级」按钮同一份）
+  const upgrading = up.upgrading
   const [checking, setChecking] = useState(false)
   const checkUpdate = () => {
     setChecking(true)
@@ -56,23 +56,7 @@ export function SettingsPage() {
   useEffect(checkUpdate, [])
   // 连不上更新服务器 / 查不到版本时不能说「已是最新」（2026-12-07 板子一时连不上 GitHub，页面却显示已是最新）
   const checkFailed = !!latest && !latest.canUpdate && !!latest.note && /^(连不上|查不到)/.test(latest.note)
-  const upgrade = () => {
-    setUpgrading(true)
-    void api.startUpdate().then((r) => {
-      message.success(`开始升级：${r.from || '当前'} → ${r.to}`)
-      // 最多等 5 分钟（和「升级」弹窗一样）：升级失败自动退回旧版时，版本号永远等不到新的，不能一直转圈
-      const deadline = Date.now() + 5 * 60_000
-      window.clearInterval(pollTimer.current)
-      pollTimer.current = window.setInterval(() => {
-        if (Date.now() > deadline) {
-          window.clearInterval(pollTimer.current); setUpgrading(false)
-          message.warning('5 分钟还没等到新版本，可能升级失败已退回旧版；刷新页面看当前版本')
-          return
-        }
-        void api.updateStatus().then((s) => { if (s.current && s.current === r.to) { window.clearInterval(pollTimer.current); message.success('升级完成，正在刷新…'); setTimeout(() => window.location.reload(), 1200) } }).catch(() => {})
-      }, 3000)
-    }).catch((e: Error) => { message.error(e.message); setUpgrading(false) })
-  }
+  const upgrade = () => void up.start()
 
   const resetAll = () => modal.confirm({
     title: '恢复默认设置？',

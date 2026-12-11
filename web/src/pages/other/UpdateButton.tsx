@@ -1,6 +1,7 @@
 import { CloudDownloadOutlined, DesktopOutlined, HddOutlined, LoadingOutlined } from '@ant-design/icons'
-import { App, Button, Modal, Progress } from 'antd'
-import { useEffect, useRef, useState } from 'react'
+import { Button, Modal, Progress } from 'antd'
+import { useEffect, useState } from 'react'
+import { useAgentUpgrade } from '@/actions/update'
 import { api } from '@/data/api'
 import { useWorkspace } from '@/data/store'
 
@@ -25,16 +26,15 @@ type BoardStatus = { current: string; latest?: string; canUpdate: boolean; note?
  */
 export function UpdateButton() {
   const ws = useWorkspace()
-  const { message } = App.useApp()
   const [open, setOpen] = useState(false)
   const live = ws.mode === 'live'
 
   // ---- 板子（管家程序）----
   const [board, setBoard] = useState<BoardStatus | null>(null)
   const [boardLoading, setBoardLoading] = useState(false)
-  const [boardPhase, setBoardPhase] = useState<'idle' | 'upgrading'>('idle')
+  const up = useAgentUpgrade() // 板子升级接 actions/update.ts（和「设置」页同一份）
+  const boardPhase: 'idle' | 'upgrading' = up.upgrading ? 'upgrading' : 'idle'
   const [boardNew, setBoardNew] = useState(false)
-  const poll = useRef<number | undefined>(undefined)
 
   // ---- 电脑客户端 ----
   const pp = bridge()
@@ -53,13 +53,12 @@ export function UpdateButton() {
     return () => { dead = true }
   }, [live]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => () => { if (poll.current) window.clearInterval(poll.current) }, [])
   useEffect(() => pp?.onClientUpdateProgress?.((p) => setClientProgress(p)), []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const refreshBoard = () => {
     if (!live) return
     setBoardLoading(true)
-    void api.updateStatus().then((r) => { setBoard(r); setBoardNew(!!r.canUpdate); if (r.upgrading) setBoardPhase('upgrading') })
+    void api.updateStatus().then((r) => { setBoard(r); setBoardNew(!!r.canUpdate); if (r.upgrading) up.markUpgrading() })
       .catch((e: Error) => setBoard({ current: '?', canUpdate: false, note: e.message }))
       .finally(() => setBoardLoading(false))
   }
@@ -77,27 +76,7 @@ export function UpdateButton() {
   // 板子升级：下发后管家会重启；这边每 3 秒问一次版本，等新版本起来就刷新页面（最多等 5 分钟）。
   const startBoard = () => {
     setBoardLoading(true)
-    void api.startUpdate().then((r) => {
-      message.success(`板子开始升级：${r.from || '当前'} → ${r.to}`)
-      setBoardPhase('upgrading')
-      const target = r.to
-      const deadline = Date.now() + 5 * 60_000
-      poll.current = window.setInterval(() => {
-        if (Date.now() > deadline) {
-          window.clearInterval(poll.current)
-          setBoardPhase('idle')
-          message.warning('5 分钟了新版本还没起来，可能已自动换回旧版。点「重新检查」看看当前版本。')
-          return
-        }
-        void api.updateStatus().then((s) => {
-          if (s.current && s.current === target) {
-            window.clearInterval(poll.current)
-            message.success('板子升级完成，正在刷新…')
-            setTimeout(() => window.location.reload(), 1200)
-          }
-        }).catch(() => { /* 管家重启中，连不上是正常的 */ })
-      }, 3000)
-    }).catch((e: Error) => { message.error(e.message); setBoardPhase('idle') }).finally(() => setBoardLoading(false))
+    void up.start().finally(() => setBoardLoading(false))
   }
 
   // 客户端升级：下载安装包 → 静默安装 → 客户端自己关掉重开。

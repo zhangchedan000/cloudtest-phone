@@ -18,6 +18,7 @@ import { BackupDialog } from './BackupDialog'
 import { ProxyListEditor, ProxySwitcher } from './ProxySwitcher'
 import { LogsPanel } from './LogsPanel'
 import { ParamPanel } from './ParamPanel'
+import { usePhoneActions } from '@/actions/phones'
 
 /**
  * 单台设备的窗口，两种样子（2026-11-15 用户要求分开）：
@@ -26,6 +27,7 @@ import { ParamPanel } from './ParamPanel'
  */
 export function PhoneDrawer({ phone, mode = 'view', onClose, onEdit, bare = false }: { phone?: Phone; mode?: 'view' | 'edit'; onClose: () => void; onEdit?: () => void; bare?: boolean }) {
   const ws = useWorkspace()
+  const pa = usePhoneActions()
   const { message } = App.useApp()
   // hooks 要在 return 之前
   const apkInput = useRef<HTMLInputElement>(null)
@@ -73,21 +75,8 @@ export function PhoneDrawer({ phone, mode = 'view', onClose, onEdit, bare = fals
   const host = ws.hostOf(live)
   const running = live.status === 'running'
   const liveMode = ws.mode === 'live'
-  const sendFile = async (kind: 'apk' | 'file', file: File | undefined) => {
-    if (!file) return
-    // 图片、视频放进相册（DCIM），其他文件放下载目录
-    const dir = /^(image|video)\//.test(file.type) ? 'DCIM' : 'Download'
-    const path = kind === 'apk' ? `/phones/${live.id}/apk` : `/phones/${live.id}/files?dir=${dir}`
-    try {
-      setUploading(`${file.name} 0%`)
-      const result = await upload(path, file, (p) => setUploading(`${file.name} ${p}%${p === 100 ? (kind === 'apk' ? '，安装中…' : '，处理中…') : ''}`))
-      message.success(kind === 'apk' ? `已安装 ${file.name}` : `已上传到 ${result.path}`)
-    } catch (error) {
-      message.error((error as Error).message)
-    } finally {
-      setUploading('')
-    }
-  }
+  // 装 APK / 传文件接 actions/phones.tsx（全软件同一份；也按手机所在的服务器传，以前这里没认服务器）
+  const sendFile = (kind: 'apk' | 'file', file: File | undefined) => pa.send(kind, file, [live.id], setUploading)
   // 录屏：直接录浏览器里正在播的实时画面（不占服务器，不影响实时画面），停下后下载成视频文件
   const toggleRecord = () => {
     if (recorder.current) { recorder.current.stop(); return }
@@ -190,20 +179,14 @@ export function PhoneDrawer({ phone, mode = 'view', onClose, onEdit, bare = fals
                 ...(host?.androidVersions ?? []).filter((v) => v !== live.androidVersion).map((v) => ({ key: `flash-${v}`, label: `刷机：换成 Android ${v}（清空数据）` }))
               ],
               onClick: ({ key }: { key: string }) => {
-                if (key === 'stop') { void ws.setStatus([live.id], 'stopped'); return }
-                if (key === 'start') { if (!blocked) void ws.setStatus([live.id], 'running'); return }
+                if (key === 'stop') { pa.stop([live.id]); return }
+                if (key === 'start') { pa.start([live.id]); return }
                 if (key === 'proxy') { setProxyModal(true); return }
                 if (key === 'group') { setGroupModal(true); return }
                 if (key === 'backup' || key === 'restore') { setBackupMode(key); return }
-                if (key === 'restart') { void ws.setStatus([live.id], 'stopped').then(() => ws.setStatus([live.id], 'running')); return }
-                if (key === 'renew') { Modal.confirm({ title: `一键新机 ${live.name}？`, content: '序列号、WiFi/蓝牙 MAC、Android ID、广告 ID 等「随机」身份重新生成一遍，机型、App 数据、代理都保留。重启后生效。', onOk: () => ws.renewPhones([live.id]) }); return }
-                const version = key.startsWith('flash-') ? Number(key.slice(6)) : undefined
-                Modal.confirm({
-                  title: version ? `把 ${live.name} 刷成 Android ${version}？` : `重置 ${live.name}？`,
-                  content: '手机里的 App、账号登录、相册全部清空。旧数据挪到服务器回收站，误操作还能找回。参数和代理不变。',
-                  okButtonProps: { danger: true },
-                  onOk: () => ws.resetPhones([live.id], version)
-                })
+                if (key === 'restart') { pa.restart([live.id]); return }
+                if (key === 'renew') { pa.renew([live.id]); return }
+                pa.reset([live.id], key.startsWith('flash-') ? Number(key.slice(6)) : undefined)
               }
   }
   const extra = (<Space size={6}>

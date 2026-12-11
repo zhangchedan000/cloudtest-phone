@@ -1,7 +1,6 @@
 import { AppstoreAddOutlined, AppstoreOutlined, CaretRightOutlined, ClearOutlined, ControlOutlined, DeleteOutlined, EditOutlined, LockOutlined, MoreOutlined, PauseOutlined, PlusOutlined, PoweroffOutlined, ReloadOutlined, SearchOutlined, SettingOutlined, SwapOutlined, TeamOutlined, UnlockOutlined, UnorderedListOutlined, UpOutlined, UploadOutlined } from '@ant-design/icons'
-import { Alert, App, Button, Checkbox, Dropdown, Empty, Input, Modal, Popover, Segmented, Select, Slider, Space, Table, Tag, Tooltip } from 'antd'
+import { Alert, App, Button, Checkbox, Dropdown, Empty, Input, Modal, Popover, Segmented, Select, Slider, Space, Tooltip } from 'antd'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { batchUpload, type BatchResult } from '@/data/api'
 import { usePersisted } from '@/data/persist'
 import { DataTable, type DataColumn } from '@/components/DataTable'
 import { PhoneScreen } from '@/components/PhoneScreen'
@@ -15,6 +14,7 @@ import { NewPhoneModal } from './NewPhoneModal'
 import { FloatWindow, FLOAT_PCT_MAX, FLOAT_PCT_MIN, floatPct, setFloatPct } from './FloatWindow'
 import { PhoneDrawer } from './PhoneDrawer'
 import { proxyOptions } from './ProxySwitcher'
+import { usePhoneActions } from '@/actions/phones'
 import { ConsolePage } from './ConsolePage'
 
 /** 状态筛选标签各自的判断（「有问题」= 异常、上不了网、或检查出错误）。 */
@@ -27,6 +27,7 @@ const STATUS_TESTS: Record<string, (p: Phone, issues: Issue[]) => boolean> = {
 
 export function PhonesPage() {
   const ws = useWorkspace()
+  const pa = usePhoneActions()
   const { message } = App.useApp()
   // 这些「偏好」存本地，关了重开保持（usePersisted）：视图、分组筛选、搜索、隐藏空坑位、窗口 / 投屏大小
   const [view, setView] = usePersisted<'cards' | 'list' | 'console'>('pp.phones.view', 'cards')
@@ -63,8 +64,7 @@ export function PhonesPage() {
   // 想看画面等开好后再点一下卡片）；开着的点一下放大（打开大屏）。
   const clickScreen = (p: Phone) => {
     if (p.status === 'stopped' || p.status === 'error' || p.status === 'hibernated') {
-      if (blocksStart(ws.issuesOf(p))) { message.warning('这台有错误没解决，禁止开机：点「编辑」看「检查」'); return }
-      start([p.id]) // 休眠的点一下冷开（约45秒，造假成一直在线）
+      pa.start([p.id]) // 有错误没解决的由 pa.start 拦下并提示；休眠的点一下冷开（约45秒，造假成一直在线）
     } else if (p.status === 'suspended') {
       void ws.resume([p.id]) // 待机中点一下画面就恢复
     } else view_(p)
@@ -78,25 +78,13 @@ export function PhonesPage() {
   const apkInput = useRef<HTMLInputElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const [batchBusy, setBatchBusy] = useState('')
-  const [batchDone, setBatchDone] = useState<{ title: string; results: BatchResult[] }>()
   // 批量换代理 / 移分组：菜单里只放一项，点了弹小窗选（代理多了菜单会很长，把「删除」挤到看不见）
   const [pick, setPick] = useState<'proxy' | 'group'>()
   const [pickValue, setPickValue] = useState<string>()
   // 单台换代理（卡片 / 列表上点代理，或「···」第一项）：用同一个小窗，只改这一台
   const [pickFor, setPickFor] = useState<Phone>()
   const pickProxyFor = (p: Phone) => { setPickFor(p); setPickValue(p.proxyId || undefined); setPick('proxy') }
-  const rename = (p: Phone) => {
-    let v = p.name
-    Modal.confirm({
-      title: `重命名「${p.name}」`, icon: null, okText: '保存', cancelText: '取消',
-      content: <Input autoFocus defaultValue={p.name} maxLength={40} onChange={(e) => { v = e.target.value }} />,
-      onOk: () => {
-        const n = v.trim()
-        if (!n) { message.warning('名字不能空'); return Promise.reject(new Error('empty')) }
-        if (n !== p.name) return ws.assign([p.id], { name: n })
-      }
-    })
-  }
+  const rename = pa.rename
 
   // 「只显示运行中」开关（设置页里开）
   const [onlyRunning] = usePersisted('pp.onlyRunning', false)
@@ -110,29 +98,9 @@ export function PhonesPage() {
   // 上网健康检查：运行中但连不上外网的手机（管家程序每 2 分钟查一次）
   const offline = ws.phones.filter((p) => p.status === 'running' && p.net && !p.net.ok)
 
-  const start = (ids: string[]) => {
-    const ok = ids.filter((id) => !blocksStart(ws.issuesOf(ws.phones.find((p) => p.id === id)!)))
-    const skipped = ids.length - ok.length
-    ws.setStatus(ok, 'running')
-    message[skipped ? 'warning' : 'success'](skipped ? `开机 ${ok.length} 台，${skipped} 台有错误被跳过` : `开机 ${ok.length} 台（一台一台开，不会同时启动）`)
-  }
-
-  const runBatch = async (kind: 'apk' | 'file', file: File | undefined) => {
-    if (!file) return
-    const ids = selected.filter((id) => ws.phones.find((p) => p.id === id)?.status === 'running')
-    const skipped = selected.length - ids.length
-    if (!ids.length) { message.warning('选中的手机都没在运行，先开机'); return }
-    const what = kind === 'apk' ? '安装' : '上传'
-    try {
-      setBatchBusy(`${file.name} 上传中 0%`)
-      const results = await batchUpload(kind, ids, file, (pct) => setBatchBusy(pct < 100 ? `${file.name} 上传中 ${pct}%` : `上传完了，正在${what}到 ${ids.length} 台手机…`))
-      setBatchDone({ title: `${what} ${file.name}：成功 ${results.filter((r) => r.ok).length} / ${results.length} 台${skipped ? `（另有 ${skipped} 台没开机，跳过）` : ''}`, results })
-    } catch (error) {
-      message.error((error as Error).message)
-    } finally {
-      setBatchBusy('')
-    }
-  }
+  // 开机、关机、新机、重置、删除、装 APK / 传文件都接 actions/phones.tsx（全软件同一份）
+  const start = pa.start
+  const runBatch = (kind: 'apk' | 'file', file: File | undefined) => pa.send(kind, file, selected, setBatchBusy)
 
   // 选中的手机在不在同一台服务器上（代理、分组每台服务器各一份，跨服务器不能一起换）
   const selServers = [...new Set(selected.map((id) => ws.phones.find((p) => p.id === id)?.serverId ?? 'local'))]
@@ -140,9 +108,9 @@ export function PhonesPage() {
   const sameSel = <T extends { serverId?: string }>(x: T) => selSid !== undefined && (x.serverId ?? 'local') === selSid
   const batch = [
     { key: 'start', label: '开机', icon: <PoweroffOutlined />, onClick: () => start(selected) },
-    { key: 'stop', label: '关机', icon: <PoweroffOutlined />, onClick: () => ws.setStatus(selected, 'stopped') },
-    { key: 'renew', label: '一键新机（重新随机身份，保留机型和数据）', icon: <ReloadOutlined />, onClick: () => Modal.confirm({ title: `一键新机 ${selected.length} 台？`, content: '把序列号、WiFi/蓝牙 MAC、Android ID、广告 ID 等「随机」身份重新生成一遍（锁定的字段不变），机型、App 数据、代理都保留。重启这些手机后生效。', onOk: () => ws.renewPhones(selected) }) },
-    { key: 'reset', label: '一键重置（清空数据，恢复出厂）', icon: <ReloadOutlined />, onClick: () => Modal.confirm({ title: `重置 ${selected.length} 台云手机？`, content: '手机里的 App、账号登录、相册全部清空，恢复成刚创建的样子。旧数据挪到服务器的回收站，误操作还能找回。参数和代理不变。', okButtonProps: { danger: true }, onOk: () => ws.resetPhones(selected) }) },
+    { key: 'stop', label: '关机', icon: <PoweroffOutlined />, onClick: () => pa.stop(selected) },
+    { key: 'renew', label: '一键新机（重新随机身份，保留机型和数据）', icon: <ReloadOutlined />, onClick: () => pa.renew(selected) },
+    { key: 'reset', label: '一键重置（清空数据，恢复出厂）', icon: <ReloadOutlined />, onClick: () => pa.reset(selected) },
     { type: 'divider' as const },
     { key: 'apk', label: '安装 APK（选中的每台，只上传一次）', icon: <AppstoreAddOutlined />, onClick: () => apkInput.current?.click() },
     { key: 'files', label: '上传文件（图片视频进相册，其他进下载目录）', icon: <UploadOutlined />, onClick: () => fileInput.current?.click() },
@@ -151,7 +119,7 @@ export function PhonesPage() {
     { key: 'group', label: '移到分组…', icon: <TeamOutlined />, disabled: selSid === undefined, onClick: () => { setPickFor(undefined); setPickValue(undefined); setPick('group') } },
     ...(selSid === undefined && selected.length ? [{ key: 'mixed', label: '选中的手机在不同服务器上：换分组、换代理要分开选', disabled: true }] : []),
     { type: 'divider' as const },
-    { key: 'delete', label: '删除', danger: true, icon: <DeleteOutlined />, onClick: () => Modal.confirm({ title: `删除 ${selected.length} 台云手机？`, content: '数据（账号登录状态、App、相册）会一起删除；服务器上会先挪到回收站，误删还能找回。', okButtonProps: { danger: true }, onOk: () => { ws.removePhones(selected); setSelected([]) } }) }
+    { key: 'delete', label: '删除', danger: true, icon: <DeleteOutlined />, onClick: () => pa.remove(selected, () => setSelected([])) }
   ]
 
   const toggle = (id: string, on: boolean) => setSelected((s) => (on ? [...s, id] : s.filter((x) => x !== id)))
@@ -186,10 +154,10 @@ export function PhonesPage() {
       else if (key === 'suspend') void ws.suspend([p.id])
       else if (key === 'hibernate') void ws.hibernate([p.id])
       else if (key === 'pin') void ws.pin(p.id, !p.pinned)
-      else if (key === 'stop') void ws.setStatus([p.id], 'stopped')
-      else if (key === 'renew') Modal.confirm({ title: `一键新机「${p.name}」？`, content: '重新随机序列号、MAC、Android ID 等身份（锁定的字段不变），机型、App 数据、代理都保留。重启后生效。', onOk: () => ws.renewPhones([p.id]) })
-      else if (key === 'reset') Modal.confirm({ title: `重置「${p.name}」？`, content: '手机里的 App、账号、相册全部清空，旧数据挪到回收站。参数和代理不变。', okButtonProps: { danger: true }, onOk: () => ws.resetPhones([p.id]) })
-      else if (key === 'delete') Modal.confirm({ title: `删除「${p.name}」？`, content: '数据会先挪到服务器回收站，误删还能找回。', okButtonProps: { danger: true }, onOk: () => { ws.removePhones([p.id]); setSelected((s) => s.filter((x) => x !== p.id)) } })
+      else if (key === 'stop') pa.stop([p.id])
+      else if (key === 'renew') pa.renew([p.id])
+      else if (key === 'reset') pa.reset([p.id])
+      else if (key === 'delete') pa.remove([p.id], () => setSelected((s) => s.filter((x) => x !== p.id)))
     }
     return { items, onClick }
   }
@@ -201,9 +169,9 @@ export function PhonesPage() {
   const mainActions = (p: Phone) => {
     const blocked = blocksStart(ws.issuesOf(p))
     switch (p.status) {
-      case 'running': return { shown: ['open', 'stop'], el: <><Button size="small" type="primary" onClick={() => view_(p)}>打开</Button><Button size="small" onClick={() => ws.setStatus([p.id], 'stopped')}>关机</Button></> }
-      case 'suspended': return { shown: ['stop'], el: <><Button size="small" type="primary" icon={<CaretRightOutlined />} onClick={() => ws.resume([p.id])}>恢复</Button><Button size="small" onClick={() => ws.setStatus([p.id], 'stopped')}>关机</Button></> }
-      case 'starting': return { shown: ['stop', 'edit'], el: <><Button size="small" onClick={() => ws.setStatus([p.id], 'stopped')}>关机</Button><Button size="small" onClick={() => edit(p)}>编辑</Button></> }
+      case 'running': return { shown: ['open', 'stop'], el: <><Button size="small" type="primary" onClick={() => view_(p)}>打开</Button><Button size="small" onClick={() => pa.stop([p.id])}>关机</Button></> }
+      case 'suspended': return { shown: ['stop'], el: <><Button size="small" type="primary" icon={<CaretRightOutlined />} onClick={() => ws.resume([p.id])}>恢复</Button><Button size="small" onClick={() => pa.stop([p.id])}>关机</Button></> }
+      case 'starting': return { shown: ['stop', 'edit'], el: <><Button size="small" onClick={() => pa.stop([p.id])}>关机</Button><Button size="small" onClick={() => edit(p)}>编辑</Button></> }
       default: return { shown: ['edit'], el: <><Tooltip title={blocked ? '有错误没解决，不能开机：点「编辑」看检查结果' : ''}><Button size="small" type="primary" disabled={blocked} onClick={() => start([p.id])}>开机</Button></Tooltip><Button size="small" onClick={() => edit(p)}>编辑</Button></> }
     }
   }
@@ -238,7 +206,7 @@ export function PhonesPage() {
           </div>
           {/* 2026-12-11 用户要求：卡片底下固定两个按钮「关机」「参数」（打开 / 开机 / 恢复都是点画面）；「···」挪到右上角 */}
           <div className="pp-pcard-actions">
-            <Button size="small" disabled={!(p.status === 'running' || p.status === 'suspended' || p.status === 'starting')} onClick={() => ws.setStatus([p.id], 'stopped')}>关机</Button>
+            <Button size="small" disabled={!(p.status === 'running' || p.status === 'suspended' || p.status === 'starting')} onClick={() => pa.stop([p.id])}>关机</Button>
             <Button size="small" onClick={() => edit(p)}>参数</Button>
           </div>
         </div>
@@ -396,7 +364,7 @@ export function PhonesPage() {
           <span className="pp-selbar-gap" />
           {batchBusy && <span className="pp-muted pp-small">{batchBusy}</span>}
           <Button icon={<PoweroffOutlined />} onClick={() => start(selected)}>开机</Button>
-          <Button onClick={() => ws.setStatus(selected, 'stopped')}>关机</Button>
+          <Button onClick={() => pa.stop(selected)}>关机</Button>
           <Button icon={<AppstoreAddOutlined />} loading={!!batchBusy} onClick={() => apkInput.current?.click()}>装 APK</Button>
           <Button icon={<UploadOutlined />} disabled={!!batchBusy} onClick={() => fileInput.current?.click()}>传文件</Button>
           <Dropdown menu={{ items: batch.filter((b) => !['start', 'stop', 'apk', 'files'].includes(('key' in b && b.key) || '')) }} placement="topRight"><Button>更多 <UpOutlined /></Button></Dropdown>
@@ -434,13 +402,6 @@ export function PhonesPage() {
           options={pick === 'proxy' ? proxyOptions(ws.proxies.filter(pickFor ? (x) => (x.serverId ?? 'local') === (pickFor.serverId ?? 'local') : sameSel)) : ws.groups.filter(pickFor ? (x) => (x.serverId ?? 'local') === (pickFor.serverId ?? 'local') : sameSel).map((x) => ({ value: x.id, label: x.name }))}
         />
         {pick === 'proxy' && <p className="pp-muted pp-small" style={{ marginTop: 10 }}>换了之后，开着的手机时区会马上跟着换{pickFor?.netFrozen ? '；这台是「断网待机」，新代理通了会自动恢复' : ''}。</p>}
-      </Modal>
-      <Modal open={!!batchDone} title={batchDone?.title} footer={null} onCancel={() => setBatchDone(undefined)}>
-        <Table size="small" pagination={false} rowKey="id" dataSource={batchDone?.results ?? []} columns={[
-          { title: '手机', render: (_, r: BatchResult) => ws.phones.find((p) => p.id === r.id)?.name ?? r.id },
-          { title: '结果', render: (_, r: BatchResult) => (r.ok ? <Tag color="success">成功</Tag> : <Tag color="error">失败</Tag>) },
-          { title: '说明', render: (_, r: BatchResult) => r.error ?? r.path ?? '' }
-        ]} />
       </Modal>
       <PhoneDrawer phone={open} mode={openMode} onEdit={() => setOpenMode('edit')} onClose={() => setOpen(undefined)} />
       {floatIds.map((fid, i) => {
