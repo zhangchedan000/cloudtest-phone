@@ -24,7 +24,7 @@ const out = process.argv[2] || 'e2e/shots'
   await page.keyboard.press('Escape'); await page.waitForTimeout(400)
   await page.getByText('列表', { exact: true }).click(); await page.waitForSelector('.ant-table-row')
   await page.screenshot({ path: `${out}/4-list.png` })
-  for (const [hash, sel, n] of [['proxies', '.ant-table-row', 5], ['models', '.ant-table-row', 6], ['hosts', '.ant-card', 7]]) {
+  for (const [hash, sel, n] of [['proxies', '.ant-table-row', 5], ['models', '.ant-table-row', 6], ['hosts', '.pp-hcard', 7]]) {
     await page.goto(base + '#' + hash); await page.reload()
     if (hash === 'proxies') { await page.locator('.ant-table-row-expand-icon').first().click() } // 代理按组折叠，点 + 展开第一组
     await page.waitForSelector(sel)

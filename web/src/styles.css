@@ -559,3 +559,47 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-set-font-a { color: var(--fb-text-muted); font-weight: 600; line-height: 1; }
 .pp-set-font-a.small { font-size: 12px; }
 .pp-set-font-a.big { font-size: 18px; }
+
+/* ===== 2026-12-11 细节改版（云机网格页不动，只修其他页） ===== */
+/* 左侧导航：选中项用浅色底块，一眼看出在哪页 */
+.pp-rail-item.on { background: var(--fb-accent-soft); }
+.pp-rail-item.on::before { display: none; }
+.pp-rail-item { transition: background .15s, color .15s; }
+
+/* 统计数字：原来四张大卡片占一大块，改成一条横排（数字照样大、颜色照样分） */
+.pp-stats { display: flex; gap: 0; background: var(--fb-surface); border: 1px solid var(--fb-line); border-radius: 12px; overflow: hidden; }
+.pp-stat { flex: 1; min-width: 0; flex-direction: row-reverse; align-items: baseline; justify-content: flex-end; gap: 12px; padding: 12px 20px; border: 0; border-radius: 0; background: transparent; }
+.pp-stat + .pp-stat { border-left: 1px solid var(--fb-line-soft); }
+.pp-stat b { font-size: calc(22px * var(--pp-fs, 1)); line-height: 1; font-weight: 600; }
+@media (max-width: 760px) { .pp-stats { flex-wrap: wrap; } .pp-stat { flex: 1 1 45%; } }
+
+/* 主机卡片：先看「几台手机、开着几台、内存硬盘够不够」，技术参数放底下小字 */
+.pp-hcard { display: flex; flex-direction: column; gap: 14px; padding: 16px 18px; background: var(--fb-surface); border: 1px solid var(--fb-line); border-radius: 14px; box-shadow: 0 1px 2px rgba(0,0,0,.04), 0 2px 10px rgba(0,0,0,.03); }
+.pp-hcard-off { border-color: var(--fb-danger-soft); }
+.pp-hcard .pp-alert, .pp-hcard .pp-host-note { margin: 0; }
+.pp-hcard-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.pp-hcard-ico { flex: none; width: 40px; height: 40px; border-radius: 11px; background: var(--fb-accent-soft); color: var(--fb-accent); display: flex; align-items: center; justify-content: center; font-size: calc(19px * var(--pp-fs, 1)); }
+.pp-hcard-off .pp-hcard-ico { background: var(--fb-danger-soft); color: var(--fb-danger); }
+.pp-hcard-title { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.pp-hcard-title b { font-size: calc(15px * var(--pp-fs, 1)); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-hcard-title span { font-size: calc(12px * var(--pp-fs, 1)); color: var(--fb-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-hcard-tag { margin-left: 6px; vertical-align: middle; }
+.pp-hcard-tools .ant-btn { color: var(--fb-text-faint); }
+.pp-hcard-nums { display: grid; grid-template-columns: repeat(3, 1fr); background: var(--fb-surface-muted); border-radius: 10px; padding: 10px 0; }
+.pp-hcard-nums > div { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.pp-hcard-nums > div + div { border-left: 1px solid var(--fb-line); }
+.pp-hcard-nums b { font-size: calc(22px * var(--pp-fs, 1)); line-height: 1; font-weight: 600; }
+.pp-hcard-nums .pp-hcard-run { color: var(--fb-success); }
+.pp-hcard-nums span { font-size: calc(12px * var(--pp-fs, 1)); color: var(--fb-text-muted); }
+.pp-hcard-meters { display: flex; flex-direction: column; gap: 8px; }
+.pp-hmeter-top { display: flex; justify-content: space-between; font-size: calc(12.5px * var(--pp-fs, 1)); color: var(--fb-text-secondary); }
+.pp-hmeter-top span:last-child { color: var(--fb-text-muted); }
+.pp-hmeter .ant-progress { margin: 2px 0 0; }
+.pp-hcard-specs { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; padding-top: 12px; border-top: 1px solid var(--fb-line-soft); font-size: calc(12.5px * var(--pp-fs, 1)); align-items: center; }
+.pp-hcard-specs dt { color: var(--fb-text-muted); }
+.pp-hcard-specs dd { margin: 0; min-width: 0; color: var(--fb-text-secondary); overflow-wrap: anywhere; }
+/* 表格：外面一圈细边框 + 圆角，和设置页的卡片一个样子（嵌套的子表格不加） */
+.pp-page .ant-table:not(.ant-table-wrapper .ant-table-wrapper .ant-table) { border: 1px solid var(--fb-line); border-radius: 12px; overflow: hidden; }
+.pp-page .ant-table-thead > tr > th { font-weight: 500; }
+/* 灰掉的按钮（比如没勾选时的「检测所选」）：只淡化文字，不再是一块灰底，不抢眼 */
+.ant-btn-variant-outlined:disabled, .ant-btn-variant-dashed:disabled { background: transparent; border-color: var(--fb-line); }

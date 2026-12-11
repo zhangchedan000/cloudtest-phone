@@ -1,5 +1,5 @@
 import { CloudServerOutlined, DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons'
-import { Alert, App, Button, Card, Descriptions, Input, Modal, Progress, Space, Switch, Tabs, Tag } from 'antd'
+import { Alert, App, Button, Input, Modal, Progress, Space, Switch, Tabs, Tag } from 'antd'
 import { PageHeader, StatusTag } from '@/components/bits'
 import { useState } from 'react'
 import { usePersisted } from '@/data/persist'
@@ -57,32 +57,42 @@ export function HostsPage() {
           const running = phones.filter((p) => p.status === 'running').length
           const sid = h.serverId ?? LOCAL
           const remote = sid !== LOCAL
+          const memPct = Math.round((h.memUsedGb / h.memGb) * 100)
+          const diskPct = Math.round((h.diskUsedGb / h.diskGb) * 100)
           return (
-            <Card
-              key={h.id}
-              size="small"
-              title={<Space><CloudServerOutlined />{h.name}{!remote && ws.servers.length > 0 && <Tag>本机</Tag>}</Space>}
-              extra={<Space size={4}>
+            <section key={h.id} className={`pp-hcard ${h.online ? '' : 'pp-hcard-off'}`}>
+              <header className="pp-hcard-head">
+                <div className="pp-hcard-ico"><CloudServerOutlined /></div>
+                <div className="pp-hcard-title">
+                  <b title={h.name}>{h.name}{!remote && ws.servers.length > 0 && <Tag className="pp-hcard-tag">本机</Tag>}</b>
+                  <span>{remote ? h.url : h.location}</span>
+                </div>
                 {h.online ? <StatusTag tone="ok" text="在线" /> : <StatusTag tone="bad" text="连不上" />}
-                <Button size="small" type="text" icon={<EditOutlined />} title="改名" disabled={!live || (!remote && !h.online)} onClick={() => rename(sid, h.name, remote)} />
-                {remote && <Button size="small" type="text" danger icon={<DeleteOutlined />} title="从列表去掉" onClick={() => remove(sid, h.name)} />}
-              </Space>}
-            >
+                <Space size={0} className="pp-hcard-tools">
+                  <Button size="small" type="text" icon={<EditOutlined />} title="改名" disabled={!live || (!remote && !h.online)} onClick={() => rename(sid, h.name, remote)} />
+                  {remote && <Button size="small" type="text" danger icon={<DeleteOutlined />} title="从列表去掉" onClick={() => remove(sid, h.name)} />}
+                </Space>
+              </header>
               {!h.online && <Alert type="error" showIcon className="pp-alert" title="连不上这台服务器" description={`${h.url ?? ''}：${h.error ?? ''}。检查地址、口令（服务器上 /etc/prism-phone/agent.env 的 PP_TOKEN），以及那台的管家程序在不在运行。`} />}
               {h.online && h.gpuFamily === 'software' && <div className="pp-host-note">开发机：没有显卡（软件渲染），只用于开发测试，不要登录真实账号。</div>}
               {h.online && <>
-                <Descriptions column={1} size="small" items={[
-                  ...(remote ? [{ label: '地址', children: h.url }] : []),
-                  { label: '位置', children: h.location },
-                  { label: '架构 / 内核', children: `${h.arch} · ${h.kernel}` },
-                  { label: '显卡', children: h.gpu },
-                  { label: '云手机', children: `${phones.length} 台，运行中 ${running} / 同时最多 ${h.maxRunning}` },
-                  ...(h.oled ? [{ label: '正面小屏', children: <OledSwitch sid={sid} on={h.oledOn ?? false} /> }] : [])
-                ]} />
-                <div className="pp-meter"><span>内存</span><Progress percent={Math.round((h.memUsedGb / h.memGb) * 100)} format={() => `${h.memUsedGb} / ${h.memGb} GB`} /></div>
-                <div className="pp-meter"><span>硬盘</span><Progress percent={Math.round((h.diskUsedGb / h.diskGb) * 100)} format={() => `${h.diskUsedGb} / ${h.diskGb} GB`} /></div>
+                <div className="pp-hcard-nums">
+                  <div><b>{phones.length}</b><span>台云手机</span></div>
+                  <div><b className="pp-hcard-run">{running}</b><span>运行中</span></div>
+                  <div><b>{h.maxRunning}</b><span>同时最多</span></div>
+                </div>
+                <div className="pp-hcard-meters">
+                  <div className="pp-hmeter"><div className="pp-hmeter-top"><span>内存</span><span>{h.memUsedGb} / {h.memGb} GB</span></div><Progress percent={memPct} showInfo={false} size="small" status={memPct >= 90 ? 'exception' : 'normal'} /></div>
+                  <div className="pp-hmeter"><div className="pp-hmeter-top"><span>硬盘</span><span>{h.diskUsedGb} / {h.diskGb} GB</span></div><Progress percent={diskPct} showInfo={false} size="small" status={diskPct >= 90 ? 'exception' : 'normal'} /></div>
+                </div>
+                <dl className="pp-hcard-specs">
+                  {remote && <><dt>位置</dt><dd>{h.location}</dd></>}
+                  <dt>显卡</dt><dd>{h.gpu}</dd>
+                  <dt>架构 / 内核</dt><dd>{h.arch} · {h.kernel}</dd>
+                  {h.oled && <><dt>正面小屏</dt><dd><OledSwitch sid={sid} on={h.oledOn ?? false} /></dd></>}
+                </dl>
               </>}
-            </Card>
+            </section>
           )
         })}
       </div>}
