@@ -1,7 +1,7 @@
 import {
   CheckCircleFilled, CloseCircleFilled, CopyOutlined, DeleteOutlined, EditOutlined, EyeInvisibleOutlined, EyeOutlined,
   FileSearchOutlined, GlobalOutlined, KeyOutlined, LoadingOutlined, PlusOutlined, ReloadOutlined, StopOutlined,
-  SyncOutlined, UnorderedListOutlined, RightOutlined, CodeOutlined, AppstoreOutlined
+  SyncOutlined, UnorderedListOutlined, RightOutlined, LinkOutlined, HomeOutlined, RobotOutlined
 } from '@ant-design/icons'
 import { App, Button, Checkbox, Empty, Input, InputNumber, Modal, Radio, Select, Space, Switch, Tabs, Tag, Tooltip } from 'antd'
 import { PageHeader } from '@/components/bits'
@@ -243,7 +243,7 @@ export function AIPage() {
 type Msg = ReturnType<typeof App.useApp>['message']
 type Mdl = ReturnType<typeof App.useApp>['modal']
 
-/** 接入说明（2026-12-11 重排）：① 用哪个 AI、从哪里连 → ② 钥匙、手机和权限（就在这里改，马上生效）→ ③ 复制粘到 AI 里。 */
+/** 接入说明（2026-12-11 用户定：整体回到之前的两步）：第一步 局域网 / 外网两张卡片 → 第二步 钥匙、手机和权限（就在这里改，马上生效）+ 按 AI 软件分标签照着填。 */
 function GuideView({ info, keys, mode, setMode, probing, busy, setBusy, setInfo, load, copy, revealed, onReveal, onRevealAdd, client, setClient, phones, groups, onGoKeys, modal, message }: {
   info: AIInfo; keys: AIKey[]; mode: 'lan' | 'public'; setMode: (m: 'lan' | 'public') => void; probing: boolean; busy: string; setBusy: (b: string) => void
   setInfo: (f: (p?: AIInfo) => AIInfo | undefined) => void; load: (probe: boolean) => Promise<void>; copy: (t: string, w: string) => void
@@ -255,9 +255,7 @@ function GuideView({ info, keys, mode, setMode, probing, busy, setBusy, setInfo,
   const hasPublic = t.configured && !!info.publicUrl
   const lanUrl = info.lanUrl || 'http://板子IP:8099/mcp'
   const pubUrl = info.publicUrl || ''
-  const isWeb = client === 'web'
-  // Claude 网页版在云端，只能走外网
-  const useMode: 'lan' | 'public' = isWeb ? 'public' : hasPublic ? mode : 'lan'
+  const useMode: 'lan' | 'public' = hasPublic ? mode : 'lan'
   const url = useMode === 'public' ? pubUrl : lanUrl
   // 第二步的钥匙：还没被 AI 用过的那把；AI 用它连上一次之后，管家给一把新的（用过的留在「钥匙管理」里一直能用）
   const [nextId, setNextId] = useState('')
@@ -302,90 +300,82 @@ function GuideView({ info, keys, mode, setMode, probing, busy, setBusy, setInfo,
   const curRevealed = currentKey ? revealed.has(currentKey.id) : false
   const shown = curRevealed || !secret ? real : build(mask(secret))
 
-  const clients: { key: 'web' | 'code' | 'json'; icon: ReactNode; name: string; hint: string }[] = [
-    { key: 'web', icon: <GlobalOutlined />, name: 'Claude 网页版 / App', hint: '浏览器、桌面版、手机 App' },
-    { key: 'code', icon: <CodeOutlined />, name: 'Claude Code', hint: '电脑上的命令行' },
-    { key: 'json', icon: <AppstoreOutlined />, name: '其它软件', hint: 'Cursor 等支持 MCP 的' }
-  ]
-
   return (
     <div className="pp-ai pp-ai-guide">
-      {/* ① 用哪个 AI、从哪里连 */}
-      <section className="pp-set-card pp-ai-stepcard">
-        <div className="pp-ai-step-title"><span className="pp-ai-step-num">1</span>你用的是哪个 AI？从哪里连？</div>
-        <div className="pp-ai-clients">
-          {clients.map((c) => (
-            <button key={c.key} type="button" className={`pp-ai-client ${client === c.key ? 'on' : ''}`} onClick={() => setClient(c.key)}>
-              <span className="pp-ai-client-ico">{c.icon}</span>
-              <span className="pp-ai-client-text"><b>{c.name}</b><small>{c.hint}</small></span>
-              {client === c.key && <CheckCircleFilled className="pp-ai-client-check" />}
-            </button>
-          ))}
-        </div>
-        <div className="pp-ai-row">
-          <label>连接方式</label>
-          <div className="pp-ai-row-main">
-            <Radio.Group value={useMode} onChange={(e) => setMode(e.target.value)}>
-              <Radio value="public" disabled={!hasPublic}>外网<span className="pp-muted pp-small">（在哪都能用）</span></Radio>
-              <Radio value="lan" disabled={isWeb}>局域网<span className="pp-muted pp-small">（电脑和板子在同一个网络，更快）</span></Radio>
-            </Radio.Group>
-            {isWeb && <div className="pp-ai-note">Claude 网页版和 App 在云端，连不到你家里的网络，只能走外网。</div>}
-            <AddrLine url={useMode === 'public' ? (pubUrl || '还没配外网入口') : lanUrl} onCopy={() => copy(url, useMode === 'public' ? '外网地址' : '局域网地址')} />
-            {hasPublic && useMode === 'public' && (
-              <div className="pp-ai-mode-ctl">
+      {/* 第一步：连法（2026-12-11 用户定：回到之前的左右两张卡片） */}
+      <section className="pp-set-card">
+        <div className="pp-set-card-head"><LinkOutlined /><span>第一步：选一种连接方式</span></div>
+        <div className="pp-ai-modes">
+          <div className={`pp-ai-mode ${useMode === 'lan' ? 'on' : ''}`} onClick={() => setMode('lan')} role="button">
+            <div className="pp-ai-mode-top"><HomeOutlined /><b>局域网</b><Tag bordered={false} color="success">随时可用</Tag></div>
+            <div className="pp-ai-mode-desc">电脑和板子在<b>同一个网络</b>（家里 / 办公室）时用。速度快，不经过外网。</div>
+            <div className="pp-ai-mode-fit">适合：电脑上装的 Claude Code、Cursor 等软件</div>
+            <AddrLine url={lanUrl} onCopy={() => copy(lanUrl, '局域网地址')} />
+          </div>
+          <div className={`pp-ai-mode ${useMode === 'public' ? 'on' : ''} ${hasPublic ? '' : 'disabled'}`} onClick={() => hasPublic && setMode('public')} role="button">
+            <div className="pp-ai-mode-top"><GlobalOutlined /><b>外网</b>
+              {hasPublic ? <Tag bordered={false} color={pubState.color} icon={pubState.icon}>{pubState.text}</Tag> : <Tag bordered={false}>没配置</Tag>}
+            </div>
+            <div className="pp-ai-mode-desc"><b>在哪都能用</b>。Claude 网页版、手机 App 只能用这个。</div>
+            <div className="pp-ai-mode-fit">经过服务器转一下，比局域网慢一点</div>
+            {hasPublic ? <>
+              <AddrLine url={pubUrl} onCopy={() => copy(pubUrl, '外网地址')} />
+              <div className="pp-ai-mode-ctl" onClick={(e) => e.stopPropagation()}>
                 <span>外网入口</span>
                 <Switch size="small" loading={busy === 'tunnel'} checked={t.running} onChange={setTunnel} />
-                <Tag bordered={false} color={pubState.color} icon={pubState.icon}>{pubState.text}</Tag>
                 {t.running && <Button size="small" type="link" icon={<ReloadOutlined />} loading={probing} onClick={() => void load(true)}>检测通不通</Button>}
               </div>
-            )}
-            {hasPublic && useMode === 'public' && t.running && t.reachable && t.reachable !== 'ok' && <div className="pp-ai-warn">{t.detail || '外网连不上'}。等一分钟再点「检测通不通」；一直不通就把外网入口关了再开。</div>}
-            {!hasPublic && <div className="pp-ai-warn pp-muted">这台板子没配外网入口（要先在服务器上做一次准备，见使用说明「AI 控制」一节）。</div>}
+              {t.running && t.reachable && t.reachable !== 'ok' && <div className="pp-ai-warn">{t.detail || '外网连不上'}。等一分钟再点「检测通不通」；一直不通就把外网入口关了再开。</div>}
+            </> : <div className="pp-ai-warn pp-muted">这台板子没配外网入口（要先在服务器上做一次准备，见使用说明「AI 控制」一节）。</div>}
           </div>
         </div>
       </section>
 
-      {/* ② 钥匙、手机和权限：直接在这里改 */}
-      <section className="pp-set-card pp-ai-stepcard">
-        <div className="pp-ai-step-title"><span className="pp-ai-step-num">2</span>钥匙、手机和权限</div>
-        <div className="pp-ai-sub pp-muted">这把钥匙只能用这里选的手机和权限，改了<b>马上生效</b>，不用重新复制。AI 用它连上一次之后，这里会自动换一把新的（每个连接一把，日志里分得清）；用过的钥匙留在「钥匙管理」里，一直能用。</div>
+      {/* 第二步：钥匙、手机和权限（直接在这里改）+ 填到 AI 里 */}
+      <section className="pp-set-card">
+        <div className="pp-set-card-head"><RobotOutlined /><span>第二步：填到 AI 里（照着做就行）</span></div>
+        <div className="pp-ai-sub pp-muted">这把钥匙只能用下面选的手机和权限，改了<b>马上生效</b>，不用重新复制。AI 用它连上一次之后，这里会自动换一把新的（每个连接一把，日志里分得清）；用过的钥匙留在「钥匙管理」里，一直能用。</div>
         {nextErr ? <div className="pp-ai-warn">{nextErr}</div>
           : !currentKey ? <div className="pp-muted pp-small">正在准备钥匙…</div>
             : <KeyInline k={currentKey} phones={phones} groups={groups} revealed={curRevealed} onReveal={() => onReveal(currentKey.id)}
               onCopy={() => copy(currentKey.secret, '钥匙')} onRevealAdd={onRevealAdd} onGoKeys={onGoKeys} onChanged={() => load(false)} />}
-      </section>
-
-      {/* ③ 复制粘到 AI 里 */}
-      <section className="pp-set-card pp-ai-stepcard">
-        <div className="pp-ai-step-title"><span className="pp-ai-step-num">3</span>复制下面这段，粘到 AI 里</div>
-        {!currentKey ? <div className="pp-ai-warn pp-muted">钥匙准备好后，这里会生成要填的内容。</div>
-          : isWeb && !hasPublic ? <div className="pp-ai-warn">Claude 网页版 / App 在云端，连不到你家局域网，要先配好外网入口才能用。</div>
-            : isWeb ? (<>
-              <Snippet text={shown.urlWithToken} onCopy={() => copy(real.urlWithToken, '连接器地址')} />
-              <div className="pp-ai-note">这一行里带着钥匙，<b>别发给别人</b>。屏幕上藏着口令，点「复制」拿到的是完整的。</div>
-              <ol className="pp-ai-steps">
-                <li>打开 Claude，点左下角头像 →「设置」→「连接器」（Connectors）</li>
-                <li>点「添加自定义连接器」（Add custom connector）</li>
-                <li>名字随便填，比如「云测机」；地址粘贴刚才复制的那一行，保存</li>
-                <li>在对话框下方的工具里打开「云测机」，说一句「帮我看看有哪些手机」试试</li>
-              </ol>
-            </>) : client === 'code' ? (<>
-              <Snippet text={shown.cmd} onCopy={() => copy(real.cmd, '命令')} />
-              <div className="pp-ai-note">屏幕上藏着口令，点「复制」拿到的是完整的。</div>
-              <ol className="pp-ai-steps">
-                <li>在装了 Claude Code 的电脑上，打开终端（Windows 是 PowerShell）</li>
-                <li>粘贴刚才复制的那一行，回车</li>
-                <li>运行 <span className="pp-mono">claude</span>，输入 <span className="pp-mono">/mcp</span> 能看到 yuncs 显示已连接，就好了</li>
-              </ol>
-            </>) : (<>
-              <Snippet text={shown.json} block onCopy={() => copy(real.json, '配置')} />
-              <div className="pp-ai-note">屏幕上藏着口令，点「复制」拿到的是完整的。</div>
-              <ol className="pp-ai-steps">
-                <li>在软件里找到 MCP 设置（一般叫「MCP Servers」，是一个 JSON 配置文件）</li>
-                <li>把刚才复制的那段放进去（已经有别的就只把 yuncs 那一段加进 mcpServers 里）</li>
-                <li>保存后重启这个软件</li>
-              </ol>
-            </>)}
+        {currentKey && <>
+          <div className="pp-ai-sub pp-muted" style={{ marginTop: 18 }}>下面已经按你选的「{useMode === 'public' ? '外网' : '局域网'}」和「{currentKey.name}」填好了，点「复制」就是完整的（屏幕上藏着口令）。</div>
+          <Tabs size="small" activeKey={client} onChange={(k) => setClient(k as 'web' | 'code' | 'json')} items={[
+            {
+              key: 'web', label: 'Claude 网页版 / 桌面版 / 手机 App',
+              children: hasPublic ? (
+                <ol className="pp-ai-steps">
+                  <li>打开 Claude，点左下角头像 →「设置」→「连接器」（Connectors）</li>
+                  <li>点「添加自定义连接器」（Add custom connector）</li>
+                  <li>名字随便填，比如「云测机」；地址填下面这一行：<Snippet text={shown.urlWithToken} onCopy={() => copy(real.urlWithToken, '连接器地址')} />
+                    <div className="pp-ai-note">这一行里已经带着钥匙，所以<b>别发给别人</b>。Claude 网页版在云端，只能走外网，选「局域网」也用这个地址。</div></li>
+                  <li>保存，然后在对话框下方的工具里打开「云测机」，就能说「帮我看看有哪些手机」试试</li>
+                </ol>
+              ) : <div className="pp-ai-warn">Claude 网页版 / App 在云端，连不到你家局域网，要先配好外网入口才能用。</div>
+            },
+            {
+              key: 'code', label: 'Claude Code（命令行）',
+              children: (
+                <ol className="pp-ai-steps">
+                  <li>在装了 Claude Code 的电脑上，打开终端（Windows 是 PowerShell）</li>
+                  <li>粘贴这一行，回车：<Snippet text={shown.cmd} onCopy={() => copy(real.cmd, '命令')} /></li>
+                  <li>运行 <span className="pp-mono">claude</span>，输入 <span className="pp-mono">/mcp</span> 能看到 yuncs 显示已连接，就好了</li>
+                </ol>
+              )
+            },
+            {
+              key: 'json', label: '其它软件（Cursor 等）',
+              children: (
+                <ol className="pp-ai-steps">
+                  <li>在软件里找到 MCP 设置（一般叫「MCP Servers」，是一个 JSON 配置文件）</li>
+                  <li>把下面这段放进去（已经有别的就只把 yuncs 那一段加进 mcpServers 里）：<Snippet text={shown.json} block onCopy={() => copy(real.json, '配置')} /></li>
+                  <li>保存后重启这个软件</li>
+                </ol>
+              )
+            }
+          ]} />
+        </>}
       </section>
     </div>
   )
