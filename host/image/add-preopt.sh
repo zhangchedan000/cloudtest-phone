@@ -20,6 +20,7 @@
 set -eu
 img=$1; src=$2
 B=${PP_BUILD:-/mmc/pp-build}
+PROXY=${PP_PROXY:-http://127.0.0.1:7897}
 DATA=${PP_DATA:-/mmc/pp-data}
 log(){ echo "$(date +%T) [preopt] $*"; }
 die(){ echo "[preopt] 错误：$*" >&2; exit 1; }
@@ -39,8 +40,15 @@ label_top_layer() {
   lw=$1; li=$2
   docker image inspect -f '{{.GraphDriver.Data.UpperDir}}' "$li" > "$lw/layers"
   DR=$(docker info -f '{{.DockerRootDir}}')
-  docker run --rm --privileged --platform linux/arm64 -v "$lw:/w" -v "$DR:$DR" -v "$B/kmod/aptcache:/aptc" debian:12-slim bash -ec '
-    apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq --no-install-recommends -o Dir::Cache::Archives=/aptc policycoreutils python3 >/dev/null 2>&1
+  # 装 setfiles：板子直连 Debian 源会被墙卡死（2026-12-11 实测 apt-get update 挂住），走板子自己的出网代理
+  # pp-out（127.0.0.1:7897，先直连、不通走节点），所以容器用宿主机网络；已经下过的 deb 在 aptcache 里复用。
+  docker run --rm --privileged --platform linux/arm64 --network host \
+    -e http_proxy="$PROXY" -e https_proxy="$PROXY" \
+    -v "$lw:/w" -v "$DR:$DR" -v "$B/kmod/aptcache:/aptc" debian:12-slim bash -ec '
+    A="-o Acquire::http::Timeout=30 -o Acquire::Retries=2 -o Dir::Cache::Archives=/aptc"
+    timeout 300 apt-get $A update -qq >/dev/null 2>&1 || true
+    timeout 300 apt-get $A install -y -qq --no-install-recommends policycoreutils python3 >/dev/null 2>&1 || true
+    command -v setfiles >/dev/null && command -v python3 >/dev/null || { echo "装不上 setfiles（apt 不通）" >&2; exit 3; }
     mount -t selinuxfs selinuxfs /sys/fs/selinux
     python3 -c "
 import os
@@ -89,13 +97,28 @@ done
 find "$W/ctx" -type d -exec chmod 755 {} +; find "$W/ctx" -type f -exec chmod 644 {} +
 log "收集到 $n 个文件，$(echo $apps | wc -w) 个应用：$apps（共 $(du -sh "$W/ctx" | cut -f1)）"
 
-docker image inspect "$img-prepreopt" >/dev/null 2>&1 || docker tag "$img" "$img-prepreopt"
+# 先用临时名字建新镜像、打标签、逐个文件核对；全部通过才把正式名字换过去（中途任何一步失败，正式镜像都没动过）
+new="$img-preopt-new"
 printf 'FROM %s\nCOPY ctx/ /\nLABEL prism.preopt=1\n' "$img" > "$W/Dockerfile"
-docker build -q -t "$img" "$W" >/dev/null || die "新层没建成（原镜像没动：$img-prepreopt）"
-label_inputs "$img" "$W"
-label_top_layer "$W" "$img"
-up=$(docker image inspect -f '{{.GraphDriver.Data.UpperDir}}' "$img")
-one=$(cd "$up" && find system -name '*.vdex' | head -1)
-lab=$(python3 -c "import os,sys; print(os.getxattr(sys.argv[1], 'security.selinux').decode().strip(chr(0)))" "$up/$one" 2>/dev/null) \
-  || { docker tag "$img-prepreopt" "$img"; die "新层没打上 SELinux 标签，已换回原镜像"; }
-log "✓ $img：补了 $n 个预编译文件（标签示例 /$one → $lab）；原镜像在 $img-prepreopt"
+docker build -q -t "$new" "$W" >/dev/null || die "新层没建成（正式镜像没动）"
+label_inputs "$new" "$W"
+label_top_layer "$W" "$new" || die "打 SELinux 标签失败（正式镜像没动，临时镜像 $new 可删）"
+up=$(docker image inspect -f '{{.GraphDriver.Data.UpperDir}}' "$new")
+python3 - "$up" <<'PY' || die "新层有文件没打上 SELinux 标签（正式镜像没动，临时镜像 $new 可删）"
+import os, sys
+up = sys.argv[1]; bad = []; n = 0; labs = set()
+for root, dirs, files in os.walk(os.path.join(up, "system")):
+    for f in files:
+        if not f.endswith((".odex", ".vdex", ".art")):
+            continue
+        n += 1
+        try:
+            labs.add(os.getxattr(os.path.join(root, f), "security.selinux").decode().strip("\0"))
+        except OSError:
+            bad.append(f)
+print("核对 %d 个文件，标签：%s" % (n, " ".join(sorted(labs))))
+sys.exit(1 if bad or n == 0 else 0)
+PY
+docker image inspect "$img-prepreopt" >/dev/null 2>&1 || docker tag "$img" "$img-prepreopt"
+docker tag "$new" "$img" && docker rmi "$new" >/dev/null
+log "✓ $img：补了 $n 个预编译文件；原镜像在 $img-prepreopt（回滚：docker tag $img-prepreopt $img）"
