@@ -47,6 +47,12 @@ export function NewPhoneModal({ open, onClose, presetHostId, presetName }: { ope
     const mv = (vs ?? []).filter((v) => availVers.includes(v))
     return (mv.length ? mv : availVers).slice().sort((a, b) => b - a)[0]
   }
+  // 默认机型：优先选「显卡和板子一致、且原生版本里有现成镜像」的（一打开就不报显卡对不上、也不报升级后）；
+  // 没有就退回只要显卡一致的；再没有才用列表第一个。避免默认落到显卡不符或原生版本已退役的机型（如 Pixel/14 机型）。
+  const defaultModel =
+    ws.models.find((m) => boardGpus.has(m.gpuFamily) && (m.androidVersions ?? []).some((v) => availVers.includes(v)))
+    ?? ws.models.find((m) => boardGpus.has(m.gpuFamily))
+    ?? ws.models[0]
   const verOffModel = !!(model?.androidVersions?.length && androidVersion && !model.androidVersions.includes(androidVersion))
 
   // 右边坑位图：这台机器已有的手机占满前面的坑，接下来 count 个高亮成「新建」。
@@ -88,7 +94,7 @@ export function NewPhoneModal({ open, onClose, presetHostId, presetName }: { ope
       <Form form={form} layout="vertical" onFinish={create} onValuesChange={(changed) => {
         if ('hostId' in changed) form.setFieldsValue({ proxyId: undefined, groupId: undefined })
         if ('modelId' in changed) { const v = bestVer(ws.models.find((m) => m.id === changed.modelId)?.androidVersions); if (v) form.setFieldValue('androidVersion', v) }
-      }} initialValues={{ name: presetName ?? '手机-', count: 1, hostId: presetHostId ?? ws.hosts.find((h) => h.online)?.id ?? ws.hosts[0]?.id, modelId: ws.models[0]?.id, androidVersion: bestVer(ws.models[0]?.androidVersions) ?? allHostVers[0] ?? 16, gapps: true, groupId: ws.groups.filter(same)[0]?.id }}>
+      }} initialValues={{ name: presetName ?? '手机-', count: 1, hostId: presetHostId ?? ws.hosts.find((h) => h.online)?.id ?? ws.hosts[0]?.id, modelId: defaultModel?.id, androidVersion: bestVer(defaultModel?.androidVersions) ?? allHostVers[0] ?? 16, gapps: true, groupId: ws.groups.filter(same)[0]?.id }}>
         <section className="pp-formblock">
           <div className="pp-formblock-title">1 · 放在哪</div>
           <div className="pp-form-3col">
