@@ -705,6 +705,9 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-gcard-head { display: flex; align-items: center; gap: 8px; }
 .pp-gcard-dot { width: 20px; height: 20px; border-radius: 6px; background: var(--fb-line); }
 .pp-gcard-name { flex: 0 1 180px; font-weight: 600; font-size: calc(15px * var(--pp-fs, 1)); padding-inline: 4px; }
+.pp-gcard-edit { color: var(--pp-text-3, #98a2b3); cursor: text; font-size: 13px; }
+.pp-gcard-name:hover .pp-gcard-edit, .pp-gcard-name.ant-input-affix-wrapper-focused .pp-gcard-edit { color: var(--ant-color-primary, #2f6bff); }
+.pp-gcard-name:hover { background: rgba(0,0,0,.03); }
 .pp-gcard-count { color: var(--fb-text-secondary); font-size: calc(12.5px * var(--pp-fs, 1)); white-space: nowrap; }
 .pp-gcard-count b { color: var(--fb-text); }
 .pp-gcard-count b.ok { color: var(--fb-success); }
@@ -721,3 +724,4 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 /* 手机卡片：「···」挪到右上角（2026-12-11 用户要求） */
 .pp-pcard-head .pp-pcard-menu { margin-left: auto; flex: none; width: 24px; height: 24px; min-width: 24px; color: var(--fb-text-secondary); }
 .pp-pcard-actions > .ant-btn { flex: 1; }
+.pp-scroll-spacer { flex: none; height: 0; pointer-events: none; }

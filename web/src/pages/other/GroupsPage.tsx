@@ -1,4 +1,4 @@
-import { CaretRightOutlined, DeleteOutlined, EyeOutlined, PauseOutlined, PlusOutlined, TeamOutlined } from '@ant-design/icons'
+import { CaretRightOutlined, DeleteOutlined, EditOutlined, EyeOutlined, PauseOutlined, PlusOutlined, TeamOutlined } from '@ant-design/icons'
 import { App, Button, ColorPicker, Empty, Input, Select, Space, Tooltip } from 'antd'
 import { useState } from 'react'
 import { PageHeader } from '@/components/bits'
@@ -53,7 +53,8 @@ export function GroupsPage() {
         <div className="pp-gcard-head">
           {g ? <ColorPicker size="small" value={g.color} onChangeComplete={(c) => void ws.saveGroup({ ...g, color: c.toHexString() })} />
             : <span className="pp-gcard-dot" />}
-          {g ? <Input className="pp-gcard-name" variant="borderless" defaultValue={g.name} key={g.name} maxLength={30}
+          {g ? <Input className="pp-gcard-name" variant="borderless" defaultValue={g.name} key={g.name} maxLength={30} title="点这里改分组名"
+            suffix={<EditOutlined className="pp-gcard-edit" onMouseDown={(e) => { e.preventDefault(); (e.currentTarget.closest('.ant-input-affix-wrapper')?.querySelector('input') as HTMLInputElement | null)?.focus() }} />}
             onBlur={(e) => { const v = e.target.value.trim(); if (!v) { message.warning('分组名不能空'); e.target.value = g.name } else if (v !== g.name) void ws.saveGroup({ ...g, name: v }) }}
             onPressEnter={(e) => (e.target as HTMLInputElement).blur()} />
             : <b className="pp-gcard-name">未分组</b>}
