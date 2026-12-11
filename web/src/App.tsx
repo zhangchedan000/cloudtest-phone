@@ -59,46 +59,65 @@ export function App() {
 }
 
 /**
- * 收起 / 删掉东西时页面不许跳（2026-12-11 用户：在页面底部把「细分权限」收起来，整页往下挪，刚点的那行跑到下面去了）。
- * 页面在底部时内容一变短，浏览器只能把滚动位置往回拉（clamp），看起来就是跳。这里在全局兜底：
- * 发现滚动位置被拉回了，就在页面最下面垫一块空白、把位置放回原处（在画面刷新之前做完，看不到跳）；
- * 往上滚时空白跟着收回，换页面时清掉。展开时的跳动另由 CSS overflow-anchor: none 管。
+ * 收起 / 删掉东西时页面不许跳（2026-12-11 用户：把「细分权限」收起来，整页往下挪，刚点的那行跑到下面去了）。
+ * 收起后下面的内容不够一屏，浏览器只能把滚动位置往回拉，看起来就是跳。做法：记住刚点的那个东西在屏幕上的位置，
+ * 之后一秒内（收起动画期间）它一挪动，就马上把页面滚回去让它回到原处（画面刷新前做完）；下面不够的地方垫空白，
+ * 往上滚时空白跟着收回，换页面时清掉。用户自己滚轮 / 拖动 / 按键时立刻放手，不跟用户抢。
  */
 function useNoScrollJump(contentRef: RefObject<HTMLDivElement | null>, spacerRef: RefObject<HTMLDivElement | null>, page: string) {
   const extraRef = useRef(0)
-  const lastRef = useRef(0)
   useEffect(() => {
     const sc = contentRef.current
     const spacer = spacerRef.current
     if (!sc || !spacer) return
     const setExtra = (v: number) => { extraRef.current = Math.max(0, Math.round(v)); spacer.style.height = `${extraRef.current}px` }
-    const onScroll = () => {
-      if (extraRef.current) {
-        // 垫的空白现在露出来多少：往上滚了，露出的少了，就把看不见的那部分收回去
-        const shown = sc.scrollTop + sc.clientHeight - (sc.scrollHeight - extraRef.current)
-        if (shown < extraRef.current) setExtra(shown)
-      }
-      lastRef.current = sc.scrollTop
+    let pin: { el: Element; top: number; until: number } | null = null
+    let raf = 0
+    const correct = () => {
+      if (!pin) return
+      if (performance.now() > pin.until || !pin.el.isConnected) { pin = null; return }
+      const dy = pin.el.getBoundingClientRect().top - pin.top
+      if (Math.abs(dy) < 0.5) return
+      const want = sc.scrollTop + dy
+      const max = sc.scrollHeight - sc.clientHeight
+      if (want > max) setExtra(extraRef.current + (want - max))
+      sc.scrollTop = want
     }
-    const ro = new ResizeObserver(() => {
-      if (sc.scrollTop < lastRef.current - 1) {
-        setExtra(extraRef.current + (lastRef.current - sc.scrollTop))
-        sc.scrollTop = lastRef.current
-      } else lastRef.current = sc.scrollTop
-    })
+    const loop = () => { correct(); raf = pin ? requestAnimationFrame(loop) : 0 }
+    const onDown = (e: PointerEvent) => {
+      const el = e.target instanceof Element ? e.target : null
+      if (!el) return
+      pin = { el, top: el.getBoundingClientRect().top, until: performance.now() + 1200 }
+      if (!raf) raf = requestAnimationFrame(loop)
+    }
+    const release = () => { pin = null }
+    const onScroll = () => {
+      if (!extraRef.current) return
+      // 垫的空白现在露出来多少：往上滚了，看不见的那部分就收回去
+      const shown = sc.scrollTop + sc.clientHeight - (sc.scrollHeight - extraRef.current)
+      if (shown < extraRef.current) setExtra(shown)
+    }
+    const ro = new ResizeObserver(correct)
     const watch = () => { ro.disconnect(); for (const el of Array.from(sc.children)) if (el !== spacer) ro.observe(el) }
     const mo = new MutationObserver(watch)
     watch()
     mo.observe(sc, { childList: true })
+    sc.addEventListener('pointerdown', onDown, true)
+    sc.addEventListener('wheel', release, { passive: true })
+    sc.addEventListener('touchmove', release, { passive: true })
+    sc.addEventListener('keydown', release)
     sc.addEventListener('scroll', onScroll, { passive: true })
-    return () => { ro.disconnect(); mo.disconnect(); sc.removeEventListener('scroll', onScroll) }
+    return () => {
+      ro.disconnect(); mo.disconnect(); cancelAnimationFrame(raf)
+      sc.removeEventListener('pointerdown', onDown, true); sc.removeEventListener('wheel', release)
+      sc.removeEventListener('touchmove', release); sc.removeEventListener('keydown', release); sc.removeEventListener('scroll', onScroll)
+    }
   }, [contentRef, spacerRef])
   // 换页面：空白清掉
   useEffect(() => {
     extraRef.current = 0
     if (spacerRef.current) spacerRef.current.style.height = '0px'
-    lastRef.current = contentRef.current?.scrollTop ?? 0
-  }, [page, contentRef, spacerRef])
+  }, [page, spacerRef])
 }
 
 function MainApp() {
