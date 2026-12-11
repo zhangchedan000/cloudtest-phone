@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/zhangchedan000/prism-phone/agent/internal/events"
 	"github.com/zhangchedan000/prism-phone/agent/internal/hostguard"
 	"io/fs"
 	"log"
@@ -141,6 +142,11 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	// 「日志」页：运行日志照旧打到 stderr，同时记进 数据目录/events.log（internal/events）
+	if err := events.Default.Open(*dataDir); err != nil {
+		log.Printf("日志文件打不开（只记内存）：%v", err)
+	}
+	events.CaptureStdLog(os.Stderr)
 	dc := docker.New(*dockerSock)
 	cfg := phones.Config{
 		HostID: *hostID, HostName: firstNonEmpty(*hostName, *hostID), GPUFamily: *gpuFamily, GPUMode: *gpuMode,

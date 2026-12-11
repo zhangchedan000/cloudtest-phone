@@ -199,12 +199,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/ai/tunnel", s.aiTunnel)
 	mux.HandleFunc("GET /api/ai/log", s.aiLog)
 	mux.HandleFunc("DELETE /api/ai/log", s.aiClearLog)
+	mux.HandleFunc("GET /api/events", s.listEvents)
+	mux.HandleFunc("DELETE /api/events", s.clearEvents)
 	mux.HandleFunc("/mcp", s.mcpHandler)
 	mux.HandleFunc("/mcp/{token}", s.mcpHandler)
 	if s.web != nil {
 		mux.Handle("/", newStaticHandler(s.web)) // gzip + 缓存（static.go）
 	}
-	return s.cors(s.auth(mux))
+	return s.cors(s.auth(s.logOps(mux)))
 }
 
 // auth：设置了 token 就要求 /api/* 带上（请求头 Authorization: Bearer xxx，或 cookie pp_token）。

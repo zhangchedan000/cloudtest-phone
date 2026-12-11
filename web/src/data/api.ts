@@ -128,6 +128,9 @@ export interface AIInfo {
   publicUrl?: string
   tunnel: { configured: boolean; running: boolean; reachable?: 'ok' | 'offline' | 'error'; detail?: string }
 }
+/** 「日志」页的一条（管家 internal/events）：op 管理页操作 / phone 手机 / net 网络和代理 / system 系统。 */
+export type EventCat = 'op' | 'phone' | 'net' | 'system'
+export interface AgentEvent { time: string; cat: EventCat; level: 'info' | 'warn' | 'error'; msg: string; phone?: string; src?: string; ip?: string }
 export interface AIAction { time: string; ip: string; tool: string; args?: Record<string, unknown>; ms?: number; ok: boolean; error?: string; key?: string; keyId?: string }
 
 /** 新建 / 修改钥匙的入参：days 给固定天数（0=永久），expiresAt 给自选到期日（YYYY-MM-DD 或 ISO）。 */
@@ -147,6 +150,11 @@ export const api = {
   deleteAIKey: (id: string) => call<{ ok: boolean }>('DELETE', `/ai/keys/${id}`),
   setAITunnel: (on: boolean) => call<AIInfo['tunnel']>('POST', '/ai/tunnel', { on }),
   /** AI 操作记录；给 keyId 就只看这把钥匙的。 */
+  /** 「日志」页：管家记的事件（新的在前），附每类条数 [总数, 错误数]。 */
+  events: (n = 2000, serverId?: string) => call<{ events: AgentEvent[]; counts: Record<string, [number, number]> }>('GET', `/events?n=${n}`, undefined, serverId),
+  clearEvents: (serverId?: string) => call<{ ok: boolean }>('DELETE', '/events', undefined, serverId),
+  /** 「日志」页里的 AI 操作（可指定服务器）。 */
+  aiLogOn: (n: number, serverId?: string) => call<AIAction[]>('GET', `/ai/log?n=${n}`, undefined, serverId),
   aiLog: (n = 100, keyId?: string) => call<AIAction[]>('GET', `/ai/log?n=${n}${keyId ? `&key=${encodeURIComponent(keyId)}` : ''}`),
   clearAILog: () => call<{ ok: boolean }>('DELETE', '/ai/log'),
   host: (sid?: string) => call<HostInfo>('GET', '/host', undefined, sid),

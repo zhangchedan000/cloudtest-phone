@@ -603,3 +603,78 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-page .ant-table-thead > tr > th { font-weight: 500; }
 /* 灰掉的按钮（比如没勾选时的「检测所选」）：只淡化文字，不再是一块灰底，不抢眼 */
 .ant-btn-variant-outlined:disabled, .ant-btn-variant-dashed:disabled { background: transparent; border-color: var(--fb-line); }
+
+/* ===== API 页（2026-12-11 重排）：菜单改顶部标签，和别的页一样；接入说明三步，第二步直接管钥匙 ===== */
+.pp-ai-wrap { display: flex; flex-direction: column; gap: 16px; }
+.pp-ai-wrap > .ant-tabs { margin-bottom: -8px; }
+.pp-ai-wrap > .ant-tabs > .ant-tabs-nav { margin: 0; }
+.pp-ai { display: flex; flex-direction: column; gap: 16px; }
+.pp-ai-master2 { display: inline-flex; align-items: center; gap: 10px; height: 36px; padding: 0 6px 0 14px; border-radius: 999px; border: 1px solid var(--fb-line); background: var(--fb-surface); font-size: calc(13px * var(--pp-fs, 1)); font-weight: 500; }
+.pp-ai-master2.on { border-color: var(--fb-accent-soft-border); background: var(--fb-accent-soft); color: var(--fb-accent-text); }
+.pp-ai-master2.off { border-color: var(--fb-danger-soft); color: var(--fb-danger); }
+.pp-ai-offbar { background: var(--fb-danger-soft); color: var(--fb-danger); border-radius: 10px; padding: 8px 14px; }
+.pp-ai-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; font-size: calc(13px * var(--pp-fs, 1)); line-height: 1.6; }
+.pp-ai-bar-sub { margin-left: 10px; }
+.pp-ai-logchips { margin-left: 0; }
+.pp-fchip-off { opacity: .6; }
+
+.pp-ai-stepcard { padding: 18px 22px 18px !important; display: flex; flex-direction: column; gap: 14px; }
+.pp-ai-step-title { display: flex; align-items: center; gap: 10px; font-size: calc(15px * var(--pp-fs, 1)); font-weight: 600; }
+.pp-ai-step-num { flex: none; width: 24px; height: 24px; border-radius: 50%; background: var(--fb-accent); color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: calc(13px * var(--pp-fs, 1)); font-weight: 600; }
+.pp-ai-stepcard .pp-ai-sub { margin: -6px 0 0 34px; }
+
+.pp-ai-clients { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 760px) { .pp-ai-clients { grid-template-columns: 1fr; } }
+.pp-ai-client { position: relative; display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1.5px solid var(--fb-line); border-radius: 12px; background: var(--fb-surface); color: var(--fb-text); cursor: pointer; text-align: left; font: inherit; transition: border-color .15s, background .15s; }
+.pp-ai-client:hover { border-color: var(--fb-accent-soft-border); }
+.pp-ai-client.on { border-color: var(--fb-accent); background: var(--fb-accent-soft); }
+.pp-ai-client-ico { flex: none; width: 36px; height: 36px; border-radius: 10px; background: var(--fb-surface-muted); color: var(--fb-accent); display: flex; align-items: center; justify-content: center; font-size: calc(18px * var(--pp-fs, 1)); }
+.pp-ai-client.on .pp-ai-client-ico { background: var(--fb-surface); }
+.pp-ai-client-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pp-ai-client-text b { font-weight: 600; font-size: calc(14px * var(--pp-fs, 1)); }
+.pp-ai-client-text small { font-size: calc(12px * var(--pp-fs, 1)); color: var(--fb-text-muted); }
+.pp-ai-client-check { position: absolute; top: 8px; right: 10px; color: var(--fb-accent); }
+
+/* 表单行：左边标签，右边内容（照用户给的参考图） */
+.pp-ai-row { display: grid; grid-template-columns: calc(96px * var(--pp-fs, 1)) minmax(0, 1fr); gap: 16px; align-items: start; padding: 2px 0; }
+.pp-ai-row > label { padding-top: 6px; color: var(--fb-text-secondary); font-size: calc(13.5px * var(--pp-fs, 1)); }
+.pp-ai-row-main { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.pp-ai-row-main .ant-radio-wrapper, .pp-ai-row-main .ant-checkbox-wrapper { padding-top: 4px; }
+.pp-ai-keyform { display: flex; flex-direction: column; gap: 14px; }
+.pp-ai-keyline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex-direction: row; }
+.pp-ai-keyname { font-size: calc(14px * var(--pp-fs, 1)); }
+.pp-ai-secret { flex: 0 1 380px; min-width: 200px; height: 32px; line-height: 32px; padding: 0 12px; border-radius: 8px; background: var(--fb-surface-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: all; }
+.pp-ai-perms { display: flex; flex-direction: column; gap: 4px; }
+.pp-ai-perms .ant-checkbox-wrapper { margin-inline-start: 0; }
+.pp-ai-guide .pp-ai-addr { max-width: 640px; }
+.pp-ai-guide .pp-ai-steps { margin-top: 0; }
+@media (max-width: 760px) { .pp-ai-row { grid-template-columns: 1fr; gap: 6px; } .pp-ai-row > label { padding-top: 0; } }
+
+/* ===== 日志页（2026-12-11） ===== */
+.pp-log-cats { margin-left: 0; }
+.pp-log-badcount { font-style: normal; font-size: calc(11px * var(--pp-fs, 1)); font-weight: 600; color: var(--fb-danger); background: var(--fb-danger-soft); border-radius: 999px; padding: 1px 6px; }
+.pp-log-filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pp-log-total { margin-left: auto; }
+.pp-log-list { background: var(--fb-surface); border: 1px solid var(--fb-line); border-radius: 12px; overflow: hidden; }
+.pp-log-empty { padding: 32px 16px; text-align: center; }
+.pp-log-day { position: sticky; top: 0; z-index: 1; padding: 8px 16px; font-size: calc(12px * var(--pp-fs, 1)); font-weight: 600; color: var(--fb-text-muted); background: var(--fb-surface-muted); border-bottom: 1px solid var(--fb-line-soft); }
+.pp-log-row { display: grid; grid-template-columns: calc(70px * var(--pp-fs, 1)) 18px calc(44px * var(--pp-fs, 1)) minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 9px 16px; border-bottom: 1px solid var(--fb-line-soft); font-size: calc(13px * var(--pp-fs, 1)); }
+.pp-log-row:hover { background: var(--fb-surface-muted); }
+.pp-log-row.error { background: var(--fb-danger-row); }
+.pp-log-time { font-variant-numeric: tabular-nums; color: var(--fb-text-muted); font-size: calc(12.5px * var(--pp-fs, 1)); }
+.pp-log-ico { font-size: calc(14px * var(--pp-fs, 1)); }
+.pp-log-ico.error { color: var(--fb-danger); }
+.pp-log-ico.warn { color: var(--fb-warning-strong); }
+.pp-log-ico.info { color: var(--fb-idle); }
+.pp-log-cat { justify-self: start; font-size: calc(11.5px * var(--pp-fs, 1)); padding: 1px 7px; border-radius: 6px; background: var(--fb-chip); color: var(--fb-text-secondary); white-space: nowrap; }
+.pp-log-cat.cat-op { background: var(--fb-accent-soft); color: var(--fb-accent-text); }
+.pp-log-cat.cat-net { background: var(--fb-success-soft); color: var(--fb-success); }
+.pp-log-cat.cat-ai { background: var(--fb-warning-soft); color: var(--fb-warning); }
+.pp-log-msg { min-width: 0; overflow-wrap: anywhere; line-height: 1.5; }
+.pp-log-row.error .pp-log-msg { color: var(--fb-danger); }
+.pp-log-meta { font-size: calc(12px * var(--pp-fs, 1)); color: var(--fb-text-faint); white-space: nowrap; }
+.pp-log-more { display: flex; justify-content: center; padding: 12px; }
+@media (max-width: 760px) { .pp-log-row { grid-template-columns: auto 18px 1fr; } .pp-log-cat, .pp-log-meta { display: none; } }
+.pp-ai-row-main > .ant-btn { align-self: flex-start; }
+/* AI 操作日志：钥匙那一列固定宽，后面的「做了什么」才对得齐 */
+.pp-ai-log-row { grid-template-columns: calc(118px * var(--pp-fs, 1)) 18px calc(120px * var(--pp-fs, 1)) minmax(56px, 110px) 1fr auto; }

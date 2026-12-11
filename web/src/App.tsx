@@ -1,10 +1,11 @@
-import { ApiOutlined, CloseOutlined, DesktopOutlined, MobileOutlined, ProfileOutlined, RobotOutlined, SettingOutlined } from '@ant-design/icons'
+import { ApiOutlined, CloseOutlined, FileTextOutlined, DesktopOutlined, MobileOutlined, ProfileOutlined, RobotOutlined, SettingOutlined } from '@ant-design/icons'
 import { Input, Spin } from 'antd'
 import { useEffect, type ReactNode } from 'react'
 import { HostsPage } from '@/pages/other/HostsPage'
 import { ModelsPage } from '@/pages/other/ModelsPage'
 import { ProxiesPage } from '@/pages/other/ProxiesPage'
 import { AIPage } from '@/pages/other/AIPage'
+import { LogsPage } from '@/pages/other/LogsPage'
 import { PhonesPage } from '@/pages/phones/PhonesPage'
 import { useWorkspace } from '@/data/store'
 import { PhoneDrawer } from '@/pages/phones/PhoneDrawer'
@@ -20,7 +21,9 @@ const PAGES: { key: string; label: string; icon: ReactNode; render: () => ReactN
   { key: 'models', label: '机型', icon: <ProfileOutlined />, render: () => <ModelsPage /> },
   { key: 'proxies', label: '代理', icon: <ApiOutlined />, render: () => <ProxiesPage /> },
   // AI 接入（2026-12-04 用户要求放侧边栏「代理」下面）
-  { key: 'api', label: 'API', icon: <RobotOutlined />, render: () => <AIPage /> }
+  { key: 'api', label: 'API', icon: <RobotOutlined />, render: () => <AIPage /> },
+  // 日志（2026-12-11 用户要求：单独一页、分类，排查问题用）
+  { key: 'logs', label: '日志', icon: <FileTextOutlined />, render: () => <LogsPage /> }
 ]
 
 /**
