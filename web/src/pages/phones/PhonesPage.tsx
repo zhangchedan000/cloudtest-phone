@@ -1,4 +1,4 @@
-import { AppstoreAddOutlined, AppstoreOutlined, CaretRightOutlined, ControlOutlined, DeleteOutlined, EditOutlined, LockOutlined, MoreOutlined, PauseOutlined, PlusOutlined, PoweroffOutlined, ReloadOutlined, SearchOutlined, SettingOutlined, SwapOutlined, TeamOutlined, UnlockOutlined, UnorderedListOutlined, UpOutlined, UploadOutlined } from '@ant-design/icons'
+import { AppstoreAddOutlined, AppstoreOutlined, CaretRightOutlined, ClearOutlined, ControlOutlined, DeleteOutlined, EditOutlined, LockOutlined, MoreOutlined, PauseOutlined, PlusOutlined, PoweroffOutlined, ReloadOutlined, SearchOutlined, SettingOutlined, SwapOutlined, TeamOutlined, UnlockOutlined, UnorderedListOutlined, UpOutlined, UploadOutlined } from '@ant-design/icons'
 import { Alert, App, Button, Checkbox, Dropdown, Empty, Input, Modal, Popover, Segmented, Select, Slider, Space, Table, Tag, Tooltip } from 'antd'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { batchUpload, type BatchResult } from '@/data/api'
@@ -172,9 +172,11 @@ export function PhonesPage() {
       !shown.includes('stop') && (on || p.status === 'starting') && { key: 'stop', label: '关机', icon: <PoweroffOutlined /> },
       { type: 'divider' as const },
       { key: 'renew', label: '一键新机（换身份，保留数据）', icon: <ReloadOutlined /> },
-      { key: 'reset', label: '一键重置（清空数据）', danger: true },
+      { key: 'reset', label: '一键重置（清空数据）', danger: true, icon: <ClearOutlined /> },
       { key: 'delete', label: '删除', danger: true, icon: <DeleteOutlined /> }
-    ].filter(Boolean) as NonNullable<Parameters<typeof Dropdown>[0]['menu']>['items']
+    ].filter(Boolean)
+      // 中间一段都不显示时（比如关着的手机），两条分隔线会挨在一起：去掉重复的
+      .filter((it, i, a) => !(it && 'type' in it && it.type === 'divider' && a[i - 1] && 'type' in (a[i - 1] as object) && (a[i - 1] as { type?: string }).type === 'divider')) as NonNullable<Parameters<typeof Dropdown>[0]['menu']>['items']
     const onClick = ({ key }: { key: string }) => {
       if (key === 'proxy') pickProxyFor(p)
       else if (key === 'group') { setPickFor(p); setPickValue(p.groupId || undefined); setPick('group') }
@@ -222,7 +224,7 @@ export function PhonesPage() {
           <StatusPip status={p.status} extra={p.usage ? usageText(p.usage) : undefined} />
           <b className="pp-card-name" title={p.name}>{p.name}</b>
           {p.netFrozen ? <NetFrozenTag /> : noNet ? <Tooltip title={p.net?.error}><span className="pp-stag pp-stag-bad"><i />断网</span></Tooltip> : <IssueDot issues={issues} />}
-          <Dropdown menu={moreMenu(p, CARD_SHOWN)} trigger={['click']} placement="bottomRight"><Button size="small" type="text" className="pp-pcard-menu" aria-label="更多操作" icon={<MoreOutlined />} /></Dropdown>
+          <Dropdown menu={moreMenu(p, CARD_SHOWN)} trigger={['click']} placement="bottomLeft"><Button size="small" type="text" className="pp-pcard-menu" aria-label="更多操作" icon={<MoreOutlined />} /></Dropdown>
         </div>
         <Tooltip title={p.status === 'running' ? '点击打开' : p.status === 'suspended' ? '点击恢复' : p.status === 'hibernated' ? '点击开机（约45秒）' : p.status === 'stopped' || p.status === 'error' ? '点击开机' : ''}>
           <div className="pp-card-screen" style={{ ['--screen-ar' as string]: `${scr.w} / ${scr.h}` }} onClick={() => clickScreen(p)} role="button" tabIndex={0}>
