@@ -53,7 +53,10 @@ export function ConsolePage() {
 
   const keyOf = (p: { serverId?: string; groupId?: string }) => `${p.serverId ?? 'local'}|${p.groupId ?? ''}`
   const matches = (p: Phone) => !query || `${p.name} ${String(ws.modelOf(p)?.values.marketName ?? '')}`.toLowerCase().includes(query.toLowerCase())
-  const list = useMemo(() => ws.phones.filter((p) => (groupKey === 'all' || keyOf(p) === groupKey) && matches(p)), [ws.phones, groupKey, query])
+  // 「未分组」节点的 key 是 'none'：没分组、或者分组已经不在了的手机（2026-12-11 修：以前拿 'none' 去比，点了一台都筛不出来）
+  const knownGroups = useMemo(() => new Set(ws.groups.map((g) => keyOf({ serverId: g.serverId, groupId: g.id }))), [ws.groups])
+  const inNode = (p: Phone, key: string) => key === 'all' || (key === 'none' ? !knownGroups.has(keyOf(p)) : keyOf(p) === key)
+  const list = useMemo(() => ws.phones.filter((p) => inNode(p, groupKey) && matches(p)), [ws.phones, groupKey, query, knownGroups])
 
   // 树：每个分组下挂它的手机；没分组的单独一组
   const tree = useMemo(() => {
