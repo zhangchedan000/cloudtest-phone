@@ -405,7 +405,7 @@ function KeyInline({ k, phones, groups, revealed, onReveal, onCopy, onRevealAdd,
 
   const save = (what: string, req: AIKeyInput) => {
     setSaving(what)
-    return api.updateAIKey(k.id, req).then(() => { message.success('已保存，马上生效'); return onChanged() })
+    return api.updateAIKey(k.id, req).then(() => onChanged())
       .catch((e: Error) => message.error(e.message)).finally(() => setSaving(''))
   }
   const rotate = () => modal.confirm({
