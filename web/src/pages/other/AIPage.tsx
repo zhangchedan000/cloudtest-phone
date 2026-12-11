@@ -6,7 +6,7 @@ import {
 import { App, Button, Checkbox, Empty, Input, InputNumber, Modal, Radio, Select, Space, Switch, Tabs, Tag, Tooltip } from 'antd'
 import { PageHeader } from '@/components/bits'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { api, type AIAction, type AIActionKind, type AIInfo, type AIKey, type AIKeyInput } from '@/data/api'
+import { api, LOCAL, type AIAction, type AIActionKind, type AIInfo, type AIKey, type AIKeyInput } from '@/data/api'
 import { usePersisted } from '@/data/persist'
 import { useWorkspace } from '@/data/store'
 
@@ -98,6 +98,9 @@ const LOG_N = 3000
 export function AIPage() {
   const { message, modal } = App.useApp()
   const ws = useWorkspace()
+  // 只列本机的手机 / 分组（本机的 serverId 是 LOCAL，不是空）
+  const localPhones = ws.phones.filter((p) => (p.serverId ?? LOCAL) === LOCAL).map((p) => ({ value: p.id, label: p.name }))
+  const localGroups = ws.groups.filter((g) => (g.serverId ?? LOCAL) === LOCAL).map((g) => ({ value: g.id, label: g.name }))
   const [info, setInfo] = useState<AIInfo>()
   const [loadErr, setLoadErr] = useState('')
   const [probing, setProbing] = useState(false)
@@ -205,8 +208,8 @@ export function AIPage() {
     body = <GuideView info={info} keys={keys} mode={mode} setMode={setMode} probing={probing} busy={busy} setBusy={setBusy}
       setInfo={setInfo} load={load} copy={copy} revealed={revealed} onReveal={toggleReveal} onRevealAdd={(id) => setRevealed((p) => new Set(p).add(id))}
       client={client} setClient={setClient}
-      phones={ws.phones.filter((p) => !p.serverId).map((p) => ({ value: p.id, label: p.name }))}
-      groups={ws.groups.filter((g) => !g.serverId).map((g) => ({ value: g.id, label: g.name }))} onGoKeys={() => go('keys')}
+      phones={localPhones}
+      groups={localGroups} onGoKeys={() => go('keys')}
       modal={modal} message={message} />
   }
 
@@ -229,7 +232,7 @@ export function AIPage() {
       <KeyEditor
         open={editor.open}
         edit={editor.key}
-        phones={ws.phones.map((p) => ({ value: p.id, label: p.name }))}
+        phones={localPhones}
         onClose={() => setEditor({ open: false })}
         onSaved={() => { setEditor({ open: false }); void load(false) }}
       />
