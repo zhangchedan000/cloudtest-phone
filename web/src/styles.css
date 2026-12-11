@@ -16,6 +16,9 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-header { display: flex; justify-content: space-between; align-items: center; padding: 14px 24px; background: var(--fb-surface); border-bottom: 1px solid var(--fb-line); }
 .pp-header h1 { margin: 0; font-size: calc(18px * var(--pp-fs, 1)); }
 .pp-content { flex: 1; overflow: auto; padding: 24px; }
+/* 展开 / 收起东西时页面不许自己跳（2026-12-11 用户：点「细分权限」页面会跳，全局都不能跳）。
+   浏览器默认「滚动锚定」：上面插进内容时会自动滚一段让下面某块保持不动，看起来就是整页跳了一下。全局关掉。 */
+*, *::before, *::after { overflow-anchor: none; }
 .pp-content-flush { padding: 0; }
 
 /* 魔云腾风格：设备列表栏贴着导航栏、整列到底；右边主区自己留边距（2026-11-27 改版） */
