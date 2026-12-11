@@ -445,6 +445,15 @@ func (s *Service) bootTimeout() time.Duration {
 	return 4 * time.Minute
 }
 
+// bootPollEvery 等开机完成（waitBooted）的检查间隔：默认 1 秒（以前跟 pollEvery 一样 3 秒，开机完成后平均多等 1.5 秒）。
+// 每次只是 docker inspect + 一次 getprop（实测约 50ms），1 秒一次很轻。测试里配了 PollEvery 的照旧用它。
+func (s *Service) bootPollEvery() time.Duration {
+	if s.cfg.PollEvery > 0 {
+		return s.cfg.PollEvery
+	}
+	return time.Second
+}
+
 func (s *Service) pollEvery() time.Duration {
 	if s.cfg.PollEvery > 0 {
 		return s.cfg.PollEvery

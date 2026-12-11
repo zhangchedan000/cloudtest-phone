@@ -174,6 +174,19 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     const timer = setInterval(() => { void load().catch(() => undefined) }, 5000)
     return () => clearInterval(timer)
   }, [mode, load])
+  // 有手机在开机中时多刷几次（1.5 秒一次）：开机完成后早点显示「运行中」、能点开投屏（以前最多要等 5 秒）。
+  // 上一次还没回来就跳过这一拍，不叠请求；没有开机中的手机就停，平时还是 5 秒。
+  const anyStarting = phones.some((p) => p.status === 'starting')
+  useEffect(() => {
+    if (mode !== 'live' || !anyStarting) return
+    let busy = false
+    const timer = setInterval(() => {
+      if (busy) return
+      busy = true
+      void load().catch(() => undefined).finally(() => { busy = false })
+    }, 1500)
+    return () => clearInterval(timer)
+  }, [mode, anyStarting, load])
 
   const modelOf = useCallback((phone: Phone) => models.find((m) => m.id === phone.modelId), [models])
   const same = (a?: string, b?: string) => (a ?? LOCAL) === (b ?? LOCAL)

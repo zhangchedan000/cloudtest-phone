@@ -144,7 +144,7 @@ func (s *Service) waitBooted(ctx context.Context, id string) bool {
 		if time.Now().After(deadline) || ctx.Err() != nil {
 			return false
 		}
-		time.Sleep(s.pollEvery())
+		time.Sleep(s.bootPollEvery())
 	}
 }
 

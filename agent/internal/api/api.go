@@ -599,6 +599,23 @@ func (s *Server) createGroup(w http.ResponseWriter, r *http.Request) {
 // screen 截图。不带参数 = 原图 PNG；带 ?w=540 = 缩到这个宽度以内的 JPEG（小很多，页面预览用）。
 // 都会在响应头 X-Screen-Width / X-Screen-Height 给出手机真实分辨率（页面换算点击坐标要用）。
 func (s *Server) screen(w http.ResponseWriter, r *http.Request) {
+	maxW, _ := strconv.Atoi(r.URL.Query().Get("w"))
+	// 要缩小图（管理页都要）：先走原始像素这条快路（省掉手机里压 PNG、这边再解 PNG），任何一步不对就退回下面原来的 PNG 路。
+	if maxW >= 64 {
+		if raw, err := s.svc.ScreenshotRaw(r.Context(), r.PathValue("id")); err == nil {
+			if jpg, sw, sh, err := rawToJPEG(raw, maxW, 75); err == nil {
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Access-Control-Expose-Headers", "X-Screen-Width, X-Screen-Height")
+				w.Header().Set("X-Screen-Width", strconv.Itoa(sw))
+				w.Header().Set("X-Screen-Height", strconv.Itoa(sh))
+				w.Header().Set("Content-Type", "image/jpeg")
+				_, _ = w.Write(jpg)
+				return
+			}
+		} else if r.Context().Err() != nil {
+			return // 页面已经不要这张了
+		}
+	}
 	png, err := s.svc.Screenshot(r.Context(), r.PathValue("id"))
 	if err != nil {
 		fail(w, err)
@@ -606,7 +623,7 @@ func (s *Server) screen(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Access-Control-Expose-Headers", "X-Screen-Width, X-Screen-Height")
-	if maxW, _ := strconv.Atoi(r.URL.Query().Get("w")); maxW >= 64 {
+	if maxW >= 64 {
 		if jpg, sw, sh, err := shrinkToJPEG(png, maxW, 75); err == nil {
 			w.Header().Set("X-Screen-Width", strconv.Itoa(sw))
 			w.Header().Set("X-Screen-Height", strconv.Itoa(sh))

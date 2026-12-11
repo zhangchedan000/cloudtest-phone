@@ -23,6 +23,23 @@ function savedQuality(): Quality {
 // 实机验证（手机-3）：忠实流 + 按下后先按住 DRAG_HOLD_MS（手指停在图标上触发长按拾取）再开始跟手，
 // 能把 App 从抽屉拎到桌面。按住期间不送移动，手指就停在起点，和真手机「长按拎起再拖」一个道理。
 const LIVE_DRAG = true
+
+type Size = { w: number; h: number }
+// 每台手机截图拿到的真实分辨率（这次打开页面期间记着）：再打开同一台时不用等截图就知道，点击坐标、视频尺寸马上能用。
+const knownDevice = new Map<string, Size>()
+/** 视频尺寸的「预估」：截图还没回来时先用它开视频（只影响视频清晰度，不影响点击坐标）。先用记下的真实值，再用机型分辨率。 */
+function sizeHint(id: string, values: Record<string, unknown> | undefined): Size | undefined {
+  const known = knownDevice.get(id)
+  if (known) return known
+  const r = values?.resolution as { w?: unknown; h?: unknown } | undefined
+  const w = Number(r?.w), h = Number(r?.h)
+  return w > 0 && h > 0 ? { w, h } : undefined
+}
+/** 两个尺寸是不是基本一样（不管横竖）：一样就不为了它重连视频。 */
+function sameSize(a: Size, b: Size): boolean {
+  const la = Math.max(a.w, a.h), sa = Math.min(a.w, a.h), lb = Math.max(b.w, b.h), sb = Math.min(b.w, b.h)
+  return Math.abs(sa / la - sb / lb) < 0.01 && Math.abs(la - lb) / lb < 0.05
+}
 const DRAG_HOLD_MS = 480 // 按住多久算拎起（实测 0.5s 稳；小于桌面长按阈值拎不起来）
 
 /**
@@ -39,7 +56,8 @@ export function LiveScreen({ id, size }: { id: string; size: 'thumb' | 'large' }
   const [tick, setTick] = useState(0)
   const [loaded, setLoaded] = useState(false)
   const [failed, setFailed] = useState(false)
-  const [device, setDevice] = useState<{ w: number; h: number }>()
+  // 手机真实分辨率（点击坐标按它算）：只认截图给的真实值；这次打开页面期间截过图的手机直接用记下的值
+  const [device, setDevice] = useState<Size | undefined>(() => knownDevice.get(id))
   const [video, setVideo] = useState<VideoState>(size === 'large' && videoSupported() ? 'connecting' : 'off')
   const [videoError, setVideoError] = useState('')
   // 同一台手机的画面在别的窗口也开着：两边会互相顶掉，这边退回截图，不再反复抢
@@ -66,7 +84,8 @@ export function LiveScreen({ id, size }: { id: string; size: 'thumb' | 'large' }
   const [shot, setShot] = useState<string>()
   const shotRef = useRef<string | undefined>(undefined)
   useEffect(() => {
-    if (video === 'playing' && gotFrame) return
+    // 视频出来以后不再截图；但真实分辨率还没拿到时这张截图不能停（点击坐标要靠它，视频现在不等截图、可能先出来）
+    if (video === 'playing' && gotFrame && device) return
     const abort = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
     void screenshot(id, tick, size === 'large' ? 540 : 270, abort.signal)
@@ -76,22 +95,39 @@ export function LiveScreen({ id, size }: { id: string; size: 'thumb' | 'large' }
         setShot(url)
         setLoaded(true)
         setFailed(false)
-        if (d) setDevice((prev) => prev ?? d)
+        if (d) { knownDevice.set(id, d); setDevice((prev) => prev ?? d) }
       })
       .catch(() => { if (!abort.signal.aborted) setFailed(true) })
       .finally(() => { if (!abort.signal.aborted) timer = setTimeout(() => setTick((t) => t + 1), size === 'large' ? 1000 : 5000) })
     return () => { abort.abort(); if (timer) clearTimeout(timer) }
-  }, [id, tick, size, video, gotFrame])
+  }, [id, tick, size, video, gotFrame, device])
   useEffect(() => () => { if (shotRef.current) URL.revokeObjectURL(shotRef.current) }, [])
 
-  // 视频流：先靠一张截图知道手机分辨率，再按画质档位要视频；180 秒到时间自动重连，换档位立即重连。
+  // 视频尺寸：以前要等第一张截图回来（知道分辨率）才开视频，白等 0.3~1 秒；现在先按预估尺寸（上次记下的真实值 / 机型分辨率）
+  // 和截图同时开。截图回来发现预估差得多（手机改过分辨率）才按真实值重开一次。
+  const phone = ws.phones.find((p) => p.id === id)
+  const hint = sizeHint(id, phone ? ws.modelOf(phone)?.values : undefined)
+  const [streamDims, setStreamDims] = useState<{ id: string; size: Size }>()
   useEffect(() => {
-    if (!wantVideo || !device || !canvas.current) return
+    const want = device ?? hint
+    if (!want) return
+    setStreamDims((prev) => {
+      if (!prev || prev.id !== id) return { id, size: want }
+      if (!device || sameSize(prev.size, device)) return prev
+      return { id, size: device }
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, device, hint?.w, hint?.h])
+  const dims = streamDims && streamDims.id === id ? streamDims.size : undefined
+
+  // 视频流：按画质档位要视频；180 秒到时间自动重连，换档位立即重连。
+  useEffect(() => {
+    if (!wantVideo || !dims || !canvas.current) return
     const abort = new AbortController()
     const el = canvas.current
     const q = QUALITIES[quality]
-    const w = Math.round(device.w * q.scale)
-    const h = Math.round(device.h * q.scale)
+    const w = Math.round(dims.w * q.scale)
+    const h = Math.round(dims.h * q.scale)
     setVideoBusy(false)
     void (async () => {
       let short = 0 // 连续几次「刚连上就断」
@@ -125,7 +161,7 @@ export function LiveScreen({ id, size }: { id: string; size: 'thumb' | 'large' }
       }
     })()
     return () => abort.abort()
-  }, [id, device, wantVideo, quality])
+  }, [id, dims, wantVideo, quality])
 
   // 画面实际是横的还是竖的（转屏以后视频 / 截图是横的，见管家 rotate.go）
   const [landscape, setLandscape] = useState(false)

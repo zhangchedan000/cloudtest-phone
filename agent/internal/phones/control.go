@@ -148,6 +148,20 @@ func (s *Service) Screenshot(ctx context.Context, id string) ([]byte, error) {
 	return png, nil
 }
 
+// ScreenshotRaw 返回设备当前画面的原始像素（screencap 不加 -p：头 12/16 字节 + 每像素 4 字节，格式见 api/thumb.go 的 rawToJPEG）。
+// 给「缩小成 JPEG」的截图用（管理页卡片小图、投屏前的第一张）：省掉手机里压 PNG（实测 Q1 1080×2460：PNG 约 340ms，
+// 原始约 180ms）和管家这边再解 PNG。调用方解不开就退回 Screenshot（PNG），功能不变。
+func (s *Service) ScreenshotRaw(ctx context.Context, id string) ([]byte, error) {
+	if err := s.requireRunning(ctx, id, false); err != nil {
+		return nil, err
+	}
+	raw, err := s.raw.Output(ctx, "docker", "exec", containerName(id), "screencap")
+	if err != nil {
+		return nil, fmt.Errorf("截屏失败：%w", err)
+	}
+	return raw, nil
+}
+
 // InputRequest 一次操作。坐标是安卓屏幕上的像素。
 type InputRequest struct {
 	Kind     string `json:"kind"` // tap / swipe / text / key / rotate（rotate 由 API 直接调 Rotate）
