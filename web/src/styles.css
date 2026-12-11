@@ -693,3 +693,25 @@ body { background: var(--fb-bg); color: var(--fb-text); font-family: Inter, ui-s
 .pp-perm-danger.on .ant-checkbox-checked { background-color: var(--fb-danger, #dc2626) !important; border-color: var(--fb-danger, #dc2626) !important; }
 .pp-perm-danger-tag { display: inline-block; margin: 0 4px 0 6px; padding: 0 6px; border-radius: 4px; background: rgba(220, 38, 38, .1); color: var(--fb-danger, #dc2626); font-size: calc(11.5px * var(--pp-fs, 1)); line-height: 18px; font-weight: 600; }
 .pp-perm-danger-txt { color: var(--fb-danger, #dc2626); }
+
+/* 分组页（2026-12-11） */
+.pp-groups-new { margin: 4px 0 16px; }
+.pp-groups-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 14px; }
+.pp-gcard { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; background: var(--fb-surface); border: 1px solid var(--fb-line); border-radius: 14px; }
+.pp-gcard-none { background: var(--fb-surface-muted); border-style: dashed; }
+.pp-gcard-head { display: flex; align-items: center; gap: 8px; }
+.pp-gcard-dot { width: 20px; height: 20px; border-radius: 6px; background: var(--fb-line); }
+.pp-gcard-name { flex: 0 1 180px; font-weight: 600; font-size: calc(15px * var(--pp-fs, 1)); padding-inline: 4px; }
+.pp-gcard-count { color: var(--fb-text-secondary); font-size: calc(12.5px * var(--pp-fs, 1)); white-space: nowrap; }
+.pp-gcard-count b { color: var(--fb-text); }
+.pp-gcard-count b.ok { color: var(--fb-success); }
+.pp-gcard-gap { flex: 1; }
+.pp-gcard-phones { display: flex; flex-wrap: wrap; gap: 6px; min-height: 26px; align-items: center; }
+.pp-gchip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px 2px 8px; border-radius: 999px; background: var(--fb-chip); font-size: calc(12.5px * var(--pp-fs, 1)); }
+.pp-gchip i { width: 7px; height: 7px; border-radius: 50%; background: var(--fb-idle); }
+.pp-gchip.st-running i { background: var(--fb-success); }
+.pp-gchip.st-starting i, .pp-gchip.st-suspended i, .pp-gchip.st-hibernated i { background: var(--fb-warning-strong); }
+.pp-gchip.st-error i { background: var(--fb-danger); }
+.pp-gchip button { border: 0; background: none; cursor: pointer; color: var(--fb-text-muted); padding: 0 4px; font-size: 14px; line-height: 1; border-radius: 50%; }
+.pp-gchip button:hover { color: var(--fb-danger); }
+.pp-gcard-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 10px; border-top: 1px solid var(--fb-line-soft); }

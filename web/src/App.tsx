@@ -1,10 +1,11 @@
-import { ApiOutlined, CloseOutlined, FileTextOutlined, DesktopOutlined, MobileOutlined, ProfileOutlined, RobotOutlined, SettingOutlined } from '@ant-design/icons'
+import { ApiOutlined, CloseOutlined, FileTextOutlined, DesktopOutlined, MobileOutlined, ProfileOutlined, RobotOutlined, SettingOutlined, TeamOutlined } from '@ant-design/icons'
 import { Input, Spin } from 'antd'
 import { useEffect, type ReactNode } from 'react'
 import { HostsPage } from '@/pages/other/HostsPage'
 import { ModelsPage } from '@/pages/other/ModelsPage'
 import { ProxiesPage } from '@/pages/other/ProxiesPage'
 import { AIPage } from '@/pages/other/AIPage'
+import { GroupsPage } from '@/pages/other/GroupsPage'
 import { LogsPage } from '@/pages/other/LogsPage'
 import { PhonesPage } from '@/pages/phones/PhonesPage'
 import { useWorkspace } from '@/data/store'
@@ -17,6 +18,7 @@ import { usePersisted } from '@/data/persist'
 /** 页面登记表：侧边栏和标题都从这里读（同 Prism 的 registry）。 */
 const PAGES: { key: string; label: string; icon: ReactNode; render: () => ReactNode }[] = [
   { key: 'phones', label: '云机', icon: <MobileOutlined />, render: () => <PhonesPage /> },
+  { key: 'groups', label: '分组', icon: <TeamOutlined />, render: () => <GroupsPage /> },
   { key: 'hosts', label: '主机', icon: <DesktopOutlined />, render: () => <HostsPage /> },
   { key: 'models', label: '机型', icon: <ProfileOutlined />, render: () => <ModelsPage /> },
   { key: 'proxies', label: '代理', icon: <ApiOutlined />, render: () => <ProxiesPage /> },

@@ -11,7 +11,6 @@ import { screenOf } from '@/data/groupControl'
 import { useWorkspace } from '@/data/store'
 import type { Host, Phone } from '@/data/types'
 import { AddServerModal } from '../other/AddServerModal'
-import { GroupsModal } from './GroupsModal'
 import { NewPhoneModal } from './NewPhoneModal'
 import { FloatWindow, FLOAT_PCT_MAX, FLOAT_PCT_MIN, floatPct, setFloatPct } from './FloatWindow'
 import { PhoneDrawer } from './PhoneDrawer'
@@ -37,7 +36,6 @@ export function PhonesPage() {
   const [hostId, setHostId] = usePersisted<string>('pp.phones.host', 'all')
   const [query, setQuery] = usePersisted('pp.phones.query', '')
   const [selected, setSelected] = useState<string[]>([])
-  const [managingGroups, setManagingGroups] = useState(false)
   const [slotW, setSlotW] = usePersisted('pp.phones.slotW2', 168)
   // 单台投屏大小：客户端（exe）里点「打开」是独立系统窗口，由客户端按屏幕高度百分比定大小；浏览器里是网页内浮窗
   const clientWin = (window as unknown as { pp?: { getPhoneSize?: () => Promise<number>; setPhoneSize?: (pct: number) => void } }).pp
@@ -304,7 +302,6 @@ export function PhonesPage() {
         title="云机"
         sub={`共 ${ws.phones.length} 台，运行中 ${runningCount} 台`}
         actions={<>
-          <Button icon={<TeamOutlined />} onClick={() => setManagingGroups(true)}>分组管理</Button>
           <Button type="primary" icon={<PlusOutlined />} onClick={newPhone}>新建云机</Button>
         </>}
       />
@@ -434,7 +431,6 @@ export function PhonesPage() {
           </FloatWindow>
         )
       })}
-      <GroupsModal open={managingGroups} onClose={() => setManagingGroups(false)} />
       <NewPhoneModal open={creating} presetHostId={presetHost} presetName={presetName} onClose={() => setCreating(false)} />
       <AddServerModal open={addingDevice} onClose={() => setAddingDevice(false)} />
     </div>
