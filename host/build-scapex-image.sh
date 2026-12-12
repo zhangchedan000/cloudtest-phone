@@ -114,7 +114,28 @@ java -jar "$APKSIGNER_JAR" sign --key "$K/com.android.safetycenter.resources.pk8
   --v1-signing-enabled false --v2-signing-enabled false --v3-signing-enabled true \
   --out new.apk new-unsigned.apk >sign.log 2>&1 || { tail -5 sign.log >&2; die "apk 重签失败"; }
 [ "$(fpof new.apk)" = "$SC_FP" ] || die "重签后 apk 证书不对"
-os=$(stat -c %s orig.apk); ns=$(stat -c %s new.apk)
+os=$(stat -c %s orig.apk)
+# 板子上的 apksigner 签名块不按 4096 补齐，比原包短。用签名格式里专门的「补齐」条目（ID 0x42726577，
+# 校验时会跳过，签名不覆盖签名块本身）把签名块撑到原来的大小，再改 EOCD 里的中央目录偏移。
+python3 - new.apk "$os" <<'PY'
+import struct, sys
+f, want = sys.argv[1], int(sys.argv[2])
+d = open(f, 'rb').read()
+e = d.rfind(b'PK\x05\x06'); cd, = struct.unpack('<I', d[e+16:e+20])
+assert d[cd-16:cd] == b'APK Sig Block 42'
+sz, = struct.unpack('<Q', d[cd-24:cd-16]); start = cd - 8 - sz
+need = want - len(d)
+if need == 0: sys.exit(0)
+assert need >= 12, '新 apk 比原来大或只差 %d 字节，没法补' % need
+pairs = d[start+8:cd-24]
+pair = struct.pack('<QI', need - 8, 0x42726577) + b'\x00' * (need - 12)
+nsz = sz + need
+blk = struct.pack('<Q', nsz) + pairs + pair + struct.pack('<Q', nsz) + b'APK Sig Block 42'
+eocd = bytearray(d[e:]); eocd[16:20] = struct.pack('<I', cd + need)
+open(f, 'wb').write(d[:start] + blk + d[cd:e] + bytes(eocd))
+PY
+java -jar "$APKSIGNER_JAR" verify new.apk >/dev/null 2>&1 || die "补齐签名块后 apk 校验不过"
+ns=$(stat -c %s new.apk)
 [ "$os" = "$ns" ] || die "新 apk 大小 $ns ≠ 原来 $os（改配置时控制一下长度）"
 log "新 apk 重签 OK，大小和原来一样（$ns 字节）"
 
