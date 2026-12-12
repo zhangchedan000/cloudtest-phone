@@ -89,14 +89,18 @@ for _ in range(n):
     if d[p+46:p+46+fnl] == name:
         lh, = struct.unpack('<I', d[p+42:p+46]); ocs, = struct.unpack('<I', d[p+20:p+24])
         lfn, lex = struct.unpack('<HH', d[lh+26:lh+30])
-        assert struct.unpack('<H', d[lh+8:lh+10])[0] == 8 and not (struct.unpack('<H', d[lh+6:lh+8])[0] & 8)
+        fl, meth = struct.unpack('<HH', d[lh+6:lh+10]); assert meth == 8
+        dd = 16 if fl & 8 else 0                           # 有数据描述符（PK0708 + crc + 两个长度）
+        if dd: assert d[lh+30+lfn+lex+ocs:lh+30+lfn+lex+ocs+4] == b'PK\x07\x08'
         room = lex + ocs                                   # 原 extra + 原数据 的总长
         assert len(comp) <= room, '新配置压缩后 %d 字节，超出可用 %d' % (len(comp), room)
         nex = room - len(comp)
         assert nex <= 0xffff
-        blob = struct.pack('<IHHHHHIIIHH', 0x04034b50, *struct.unpack('<HHHHH', d[lh+4:lh+14]), crc, len(comp), len(raw), lfn, nex)
-        blob += bytes(d[lh+30:lh+30+lfn]) + b'\x00' * nex + comp
-        assert len(blob) == 30 + lfn + lex + ocs
+        hdr = bytearray(d[lh:lh+30]); hdr[28:30] = struct.pack('<H', nex)
+        if not dd: hdr[14:26] = struct.pack('<III', crc, len(comp), len(raw))
+        blob = bytes(hdr) + bytes(d[lh+30:lh+30+lfn]) + b'\x00' * nex + comp
+        if dd: blob += struct.pack('<IIII', 0x08074b50, crc, len(comp), len(raw))
+        assert len(blob) == 30 + lfn + lex + ocs + dd
         d[lh:lh+len(blob)] = blob
         d[p+16:p+28] = struct.pack('<III', crc, len(comp), len(raw)); hit = 1
     p += 46 + fnl + exl + cml
