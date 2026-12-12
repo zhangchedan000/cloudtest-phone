@@ -167,29 +167,46 @@ cmp -s check.apk new.apk || die "写回后读出来的 apk 不一致"
 
 # ---- 4) 重做哈希树 + vbmeta ----
 avbtool erase_footer --image apex_payload.img
-avbtool add_hashtree_footer --image apex_payload.img --dynamic_partition_size --partition_name "" \
+data_size=$(stat -c %s apex_payload.img); P=$part_size
+# 板子上的 avbtool 没有 --dynamic_partition_size：自己从原大小往上找，直到装得下（多出的是 4096 的整数倍）
+while :; do
+  mx=$(avbtool add_hashtree_footer --partition_size "$P" --calc_max_image_size --do_not_generate_fec --hash_algorithm sha256)
+  [ "$mx" -ge "$data_size" ] && break; P=$((P + 4096))
+done
+log "payload 分区大小 $part_size → $P"
+avbtool add_hashtree_footer --image apex_payload.img --partition_size "$P" --partition_name "" \
   --algorithm SHA256_RSA4096 --key "$K/com.android.permission.pem" --salt "$salt" --hash_algorithm sha256 \
   --prop apex.key:com.android.permission --do_not_generate_fec
-[ "$(stat -c %s apex_payload.img)" = "$part_size" ] || die "payload 大小变了"
+[ "$(stat -c %s apex_payload.img)" = "$P" ] || die "payload 大小不对"
 avbtool verify_image --image apex_payload.img --key "$K/com.android.permission.pem" >/dev/null 2>&1 || die "payload 校验失败"
 log "payload 哈希树重做 OK"
 
 # ---- 5) 写回 apex、外层重签 ----
 python3 - orig.apex apex_payload.img new-unsigned.apex <<'PY'
-import sys, struct
-a = bytearray(open(sys.argv[1], 'rb').read()); p = open(sys.argv[2], 'rb').read()
+# 换第一个条目 apex_payload.img（原样存放）；大小变了就把后面的条目整体后移同样字节数（4096 的倍数，对齐不变）。
+import sys, struct, zlib
+a = bytes(open(sys.argv[1], 'rb').read()); p = open(sys.argv[2], 'rb').read()
 assert a[:4] == b'PK\x03\x04' and a[30:30+16] == b'apex_payload.img', 'apex_payload.img 不是第一个条目'
 fnl, exl = struct.unpack('<HH', a[26:30]); off = 30 + fnl + exl
-assert struct.unpack('<H', a[8:10])[0] == 0 and struct.unpack('<I', a[22:26])[0] == len(p), 'payload 条目不是原样存放或大小不符'
-import zlib; crc = zlib.crc32(p) & 0xffffffff
-a[off:off+len(p)] = p; a[14:18] = struct.pack('<I', crc)
-e = a.rfind(b'PK\x05\x06'); cd = struct.unpack('<I', a[e+16:e+20])[0]
-q = cd
-while a[q:q+4] == b'PK\x01\x02':
-    fl, el, cl = struct.unpack('<HHH', a[q+28:q+34])
-    if a[q+46:q+46+fl] == b'apex_payload.img': a[q+16:q+20] = struct.pack('<I', crc)
-    q += 46 + fl + el + cl
-open(sys.argv[3], 'wb').write(a)
+fl, meth = struct.unpack('<HH', a[6:10]); osz, = struct.unpack('<I', a[22:26])
+assert meth == 0 and not (fl & 8), 'payload 条目不是原样存放'
+delta = len(p) - osz; assert delta % 4096 == 0
+crc = zlib.crc32(p) & 0xffffffff
+hdr = bytearray(a[:off]); hdr[14:26] = struct.pack('<III', crc, len(p), len(p))
+e = a.rfind(b'PK\x05\x06'); cd, = struct.unpack('<I', a[e+16:e+20])
+if a[cd-16:cd] == b'APK Sig Block 42':      # 去掉旧签名块，重签会重新加
+    sb = cd - 8 - struct.unpack('<Q', a[cd-24:cd-16])[0]
+else:
+    sb = cd
+body = bytes(hdr) + p + a[off+osz:sb]
+c = bytearray(a[cd:e]); q = 0
+while q < len(c) and c[q:q+4] == b'PK\x01\x02':
+    fl2, el, cl = struct.unpack('<HHH', c[q+28:q+34]); lho, = struct.unpack('<I', c[q+42:q+46])
+    if c[q+46:q+46+fl2] == b'apex_payload.img': c[q+16:q+28] = struct.pack('<III', crc, len(p), len(p))
+    elif lho > 0: c[q+42:q+46] = struct.pack('<I', lho + delta)
+    q += 46 + fl2 + el + cl
+eo = bytearray(a[e:]); eo[16:20] = struct.pack('<I', len(body))
+open(sys.argv[3], 'wb').write(body + bytes(c) + bytes(eo))
 PY
 java -jar "$APKSIGNER_JAR" sign --key "$K/com.android.permission.pk8" --cert "$K/com.android.permission.x509.pem" \
   --out new.apex new-unsigned.apex >sign.log 2>&1 || { tail -5 sign.log >&2; die "apex 外层重签失败"; }
@@ -197,7 +214,9 @@ java -jar "$APKSIGNER_JAR" sign --key "$K/com.android.permission.pk8" --cert "$K
 python3 -c "
 import zipfile,sys
 o=zipfile.ZipFile('orig.apex').getinfo('apex_payload.img'); n=zipfile.ZipFile('new.apex').getinfo('apex_payload.img')
-sys.exit(0 if (o.header_offset,o.compress_type,o.file_size)==(n.header_offset,n.compress_type,n.file_size) else 1)" || die "重签后 apex_payload.img 位置/存法变了"
+z=zipfile.ZipFile('new.apex'); z.testzip(); n=z.getinfo('apex_payload.img'); hdr=open('new.apex','rb').read(30+16+65535)
+import struct; ex=struct.unpack('<H',hdr[28:30])[0]
+sys.exit(0 if (n.header_offset==0 and n.compress_type==0 and (30+16+ex)%4096==0) else 1)" || die "重签后 apex_payload.img 位置/对齐不对"
 log "apex 重签 OK"
 
 # ---- 6) 打进镜像 + SELinux 标签 ----
