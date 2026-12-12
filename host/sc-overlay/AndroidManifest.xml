@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 安全中心配置补丁（只对安卓 16 生效：资源放在 raw-v36）。见 host/build-scoverlay-image.sh 和踩坑 #260。 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.android.safetycenter.config.overlay"
+    android:versionCode="1" android:versionName="1">
+    <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36"/>
+    <application android:hasCode="false"/>
+    <overlay android:targetPackage="com.android.safetycenter.resources"
+        android:isStatic="true" android:priority="1"/>
+</manifest>
