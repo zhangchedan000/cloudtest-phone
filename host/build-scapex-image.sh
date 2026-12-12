@@ -167,7 +167,7 @@ cmp -s check.apk new.apk || die "写回后读出来的 apk 不一致"
 
 # ---- 4) 重做哈希树 + vbmeta ----
 avbtool erase_footer --image apex_payload.img
-avbtool add_hashtree_footer --image apex_payload.img --partition_size "$part_size" --partition_name "" \
+avbtool add_hashtree_footer --image apex_payload.img --dynamic_partition_size --partition_name "" \
   --algorithm SHA256_RSA4096 --key "$K/com.android.permission.pem" --salt "$salt" --hash_algorithm sha256 \
   --prop apex.key:com.android.permission --do_not_generate_fec
 [ "$(stat -c %s apex_payload.img)" = "$part_size" ] || die "payload 大小变了"
