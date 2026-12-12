@@ -25,11 +25,13 @@ var ppMsaAPK []byte
 //go:embed pp-ime.apk
 var ppImeAPK []byte
 
+var _ = ppImeAPK // 暂不预装（见 builtinPreinstalls），留着以后要用
+
 // builtinPreinstalls 内置 APK 的文件名 → 内容。写进 preinstall 目录，让 preinstall() 统一处理。
 func builtinPreinstalls() map[string][]byte {
 	return map[string][]byte{
 		"pp-msa.apk": ppMsaAPK,
-		"pp-ime.apk": ppImeAPK,
+		// pp-ime.apk（自己的输入法）不再预装：用户 2026-12-12 定打字用系统自带输入法。ppImeAPK 留着备用。
 	}
 }
 
