@@ -112,7 +112,7 @@ print('新配置 %d 字节（压缩 %d），原条目可用 %d' % (len(raw), len
 PY
 java -jar "$APKSIGNER_JAR" sign --key "$K/com.android.safetycenter.resources.pk8" --cert "$K/com.android.safetycenter.resources.x509.pem" \
   --v1-signing-enabled false --v2-signing-enabled false --v3-signing-enabled true \
-  --alignment-preserved true --out new.apk new-unsigned.apk >/dev/null 2>&1 || die "apk 重签失败"
+  --alignment-preserved true --out new.apk new-unsigned.apk >sign.log 2>&1 || { tail -5 sign.log >&2; die "apk 重签失败"; }
 [ "$(fpof new.apk)" = "$SC_FP" ] || die "重签后 apk 证书不对"
 os=$(stat -c %s orig.apk); ns=$(stat -c %s new.apk)
 [ "$os" = "$ns" ] || die "新 apk 大小 $ns ≠ 原来 $os（改配置时控制一下长度）"
@@ -171,7 +171,7 @@ while a[q:q+4] == b'PK\x01\x02':
 open(sys.argv[3], 'wb').write(a)
 PY
 java -jar "$APKSIGNER_JAR" sign --key "$K/com.android.permission.pk8" --cert "$K/com.android.permission.x509.pem" \
-  --alignment-preserved true --out new.apex new-unsigned.apex >/dev/null 2>&1 || die "apex 外层重签失败"
+  --alignment-preserved true --out new.apex new-unsigned.apex >sign.log 2>&1 || { tail -5 sign.log >&2; die "apex 外层重签失败"; }
 [ "$(fpof new.apex)" = "$APEX_FP" ] || die "apex 外层证书和原来不一致"
 log "apex 重签 OK"
 
