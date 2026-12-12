@@ -385,12 +385,16 @@ func humanTypeScript(text string, r *rand.Rand) string {
 	return strings.TrimSuffix(b.String(), "; ")
 }
 
-// 极简输入法（host/ime，见 build-ime.sh）：把文字交给它用 commitText 提交进当前输入框，
-// 和真人按手机软键盘走同一条路（editor-facing 的 InputConnection），比 adb `input text` 注入更真实。
+// 原生 AOSP 键盘（com.android.inputmethod.latin）：每台手机镜像里本来就有、本来就是默认输入法，
+// App 查「当前默认输入法」只会看到这个真·系统键盘，不留自定义输入法的痕迹（旧的 PpIme 空壳已删）。
+// 我们把一个「隐蔽喂字接收器」烤进它的 dex 里（见 host/build-ime-image.sh）：开机时 LatinIME 在
+// onCreate 里动态 registerReceiver（动态注册，不进 manifest、PackageManager 枚举组件时看不到），
+// 收到广播就用输入法框架的 commitText / sendKeyEvent 把文字喂进当前输入框，和真人按软键盘同一条路
+// （editor-facing 的 InputConnection），比 adb `input text` 注入更真实。
 const (
-	imePkg        = "com.android.inputmethod.service"
-	imeActionText = imePkg + ".TEXT"
-	imeID         = imePkg + "/.PpIme" // 输入法组件名（ime enable/set 要用这个）
+	imePkg        = "com.android.inputmethod.latin"
+	imeActionText = imePkg + ".SYNC"      // 喂字广播动作（接收器读 --es b64 解 base64 后 commitText）
+	imeID         = imePkg + "/.LatinIME" // 输入法组件名（ime enable/set 要用这个）
 )
 
 // imeReadyEntry 「这台手机默认输入法是不是我们的」缓存项（带过期时间，省得每次打字都进手机问一遍）。
@@ -399,7 +403,7 @@ type imeReadyEntry struct {
 	exp time.Time
 }
 
-// imeReady 这台手机当前默认输入法是不是我们的极简输入法——是才能用 commitText 提交文字，
+// imeReady 这台手机当前默认输入法是不是原生键盘（带我们的喂字接收器）——是才能用 commitText 提交文字，
 // 不是就退回老路（input text / 剪贴板粘贴）。结果缓存：是缓存 60 秒，不是缓存 15 秒（设完默认能较快生效）。
 func (s *Service) imeReady(ctx context.Context, id string) bool {
 	if v, ok := s.imeDefault.Load(id); ok {
@@ -417,20 +421,28 @@ func (s *Service) imeReady(ctx context.Context, id string) bool {
 	return ok
 }
 
-// ensureDefaultIME 开机后（预装把 pp-ime.apk 装上之后）把我们的极简输入法设成默认输入法，
-// 之后电脑键盘打的字就走输入法 commitText（见 Input）。幂等、尽力而为：
-//   - 没装上（预装还没跑完或装失败）就跳过，下次开机装上了再设；
-//   - 已经是默认就只刷新缓存不动系统；
-//   - ime set 会一并写 secure/default_input_method，设成功就把 imeReady 缓存标成「就绪」，省得刚开机那下打字还走老路。
+// ensureDefaultIME 开机后确保默认输入法是原生键盘（带我们烤进去的隐蔽喂字接收器），
+// 之后电脑键盘打的字就走 commitText（见 Input）。幂等、尽力而为、且不越界：
+//   - 已经是原生键盘（全新镜像出厂就是）：只刷新缓存，不动系统；
+//   - 当前没设默认（空/null/none）：enable + set 成原生键盘；
+//   - 当前默认是别的输入法（例如还没重建、留着旧 PpIme 的老机器）：不去抢，保持原样——
+//     打字自动退回 input text / 剪贴板兜底（imeReady 认不出就不走 SYNC 广播），免得把老机器打字弄坏。
 func (s *Service) ensureDefaultIME(ctx context.Context, id string) {
 	name := containerName(id)
-	// 装上了没？pm list packages 按子串匹配，我们这个包名独一份，不会误匹配系统自带的 latin 输入法。
+	// 原生键盘是系统应用，正常都在；拿不到包列表或真没有就跳过。
 	if pkgs, err := s.run.Run(ctx, "docker", "exec", name, "pm", "list", "packages", imePkg); err != nil || !strings.Contains(pkgs, "package:"+imePkg) {
 		return
 	}
-	if cur, _ := s.run.Run(ctx, "docker", "exec", name, "settings", "get", "secure", "default_input_method"); strings.TrimSpace(cur) == imeID {
+	cur, _ := s.run.Run(ctx, "docker", "exec", name, "settings", "get", "secure", "default_input_method")
+	cur = strings.TrimSpace(cur)
+	switch {
+	case strings.HasPrefix(cur, imePkg+"/"):
 		s.imeDefault.Store(id, imeReadyEntry{ok: true, exp: time.Now().Add(60 * time.Second)})
 		return
+	case cur == "" || cur == "null" || cur == "none":
+		// 没设默认：设成原生键盘
+	default:
+		return // 当前是别的输入法（老机器），不抢
 	}
 	_, _ = s.run.Run(ctx, "docker", "exec", name, "ime", "enable", imeID)
 	if _, err := s.run.Run(ctx, "docker", "exec", name, "ime", "set", imeID); err == nil {
@@ -438,7 +450,7 @@ func (s *Service) ensureDefaultIME(ctx context.Context, id string) {
 	}
 }
 
-// imeBroadcastCmd 一条广播：把整段文字（UTF-8 转 base64，避开 am 的空格/utf-8 坑）交给输入法一次提交。
+// imeBroadcastCmd 一条广播：把整段文字（UTF-8 转 base64，避开 am 的空格/utf-8 坑）交给键盘里的接收器一次提交。
 // 中文整串一次提交，正好像选词把一个词一次上屏；英文长串（粘贴式）也一次提交。
 func imeBroadcastCmd(text string) string {
 	b64 := base64.StdEncoding.EncodeToString([]byte(text))

@@ -209,7 +209,7 @@ func TestIMEBroadcastCmd(t *testing.T) {
 	// 中文走 base64（避开 am broadcast 的 utf-8 问题），命令里带 b64 extra 和动作名。
 	got := imeBroadcastCmd("你好a")
 	for _, want := range []string{
-		"am broadcast -a com.android.inputmethod.service.TEXT",
+		"am broadcast -a com.android.inputmethod.latin.SYNC",
 		"--es b64 ",
 		base64.StdEncoding.EncodeToString([]byte("你好a")),
 	} {
