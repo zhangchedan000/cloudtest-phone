@@ -13,6 +13,7 @@ pp_sha() {
     platform.pk8) echo 1ad8ef556870edb70f69a9d3c112544c07de5162ba440d84d33f8bb0c5962875 ;;
     platform.x509.pem) echo 9837de028f460c35cc8d3fa45f14eecce30f6fbfe4b93d399aef1acb80c20d14 ;;
     lpunpack.py) echo 600d1cab2fc7de5127fb287f4e2791718db54efb1102d0f365db0d3ec1ccf62e ;;
+    apktool_2.10.0.jar) echo c0350abbab5314248dfe2ee0c907def4edd14f6faef1f5d372d3d4abd28f0431 ;;
     *) echo "" ;;
   esac
 }
