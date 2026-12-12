@@ -63,6 +63,8 @@
 
     if-lez v2, :cond_done
 
+    invoke-interface {v1}, Landroid/view/inputmethod/InputConnection;->finishComposingText()Z
+
     new-instance v3, Landroid/view/KeyEvent;
 
     const/4 v4, 0x0
@@ -113,6 +115,10 @@
 
     :cond_commit
     if-eqz v4, :cond_done
+
+    # 先结束原生键盘自己的「组词区」再提交（2026-12-12 修丢字：不结束的话，键盘把刚上屏的字母标成组词区，
+    # 下一个 commitText 会把组词区整段替换掉，"Ab12" 逐字喂成 "b12"）
+    invoke-interface {v1}, Landroid/view/inputmethod/InputConnection;->finishComposingText()Z
 
     const/4 v2, 0x1
 
