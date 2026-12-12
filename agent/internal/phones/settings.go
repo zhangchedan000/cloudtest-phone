@@ -155,7 +155,7 @@ func (s *Service) watchRadioProps(ctx context.Context, id string, radio map[stri
 	want := map[string]string{}
 	for _, k := range []string{"gsm.version.baseband", "gsm.version.ril-impl"} {
 		v := radio[k]
-		if v != "" && len(v) <= 90 && !strings.ContainsAny(v, "\n\"'`$") {
+		if v != "" && len(v) <= 91 && !strings.ContainsAny(v, "\n\"'`$") {
 			want[k] = v
 		}
 	}
@@ -276,7 +276,9 @@ func (s *Service) applySettings(ctx context.Context, id string) {
 		}
 		for _, k := range []string{"gsm.version.baseband", "gsm.version.ril-impl"} {
 			v := radio[k]
-			if v == "" || len(v) > 90 || strings.ContainsAny(v, "\n\"'`$") {
+			// 长度上限 91 = 安卓属性值上限（PROP_VALUE_MAX 92，含结尾 \0，可用 91）。真机基带本身也受此限，
+			// 所以合法值不会超。曾卡在 90：高通双卡基带「X,X」正好 91 字符被跳过，留了模拟器默认 1.0.0.0（踩坑 #244 遗漏）。
+			if v == "" || len(v) > 91 || strings.ContainsAny(v, "\n\"'`$") {
 				continue
 			}
 			if cur, _ := s.run.Run(ctx, "docker", "exec", name, "getprop", k); strings.TrimSpace(cur) != v {
