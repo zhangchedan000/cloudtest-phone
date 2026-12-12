@@ -68,44 +68,47 @@ P="/priv-app/$apkdir/SafetyCenterResources.apk"
 debugfs -R "dump $P orig.apk" apex_payload.img >/dev/null 2>&1
 [ "$(fpof orig.apk)" = "$SC_FP" ] || die "SafetyCenterResources.apk 证书不对"
 python3 - orig.apk "$XML" res/raw-v36/safety_center_config.xml new-unsigned.apk <<'PY'
-import struct, zlib, sys
+# 原包字节布局一点不动，只换这一个条目的压缩数据（本地头 extra 补零凑回原长度），去掉原签名块。
+# 这样新 apk 签完和原来一样大，才能原地覆盖 payload 里的块。配置里的注释去掉、只留一行版权，压缩后不比原来长。
+import struct, zlib, sys, re
 src, xml, name, out = sys.argv[1], sys.argv[2], sys.argv[3].encode(), sys.argv[4]
-d = open(src, 'rb').read()
+d = bytearray(open(src, 'rb').read())
 e = d.rfind(b'PK\x05\x06'); n = struct.unpack('<H', d[e+10:e+12])[0]
-cd_off = struct.unpack('<I', d[e+16:e+20])[0]
-p, cds = cd_off, []
+cd_off, = struct.unpack('<I', d[e+16:e+20])
+assert d[cd_off-16:cd_off] == b'APK Sig Block 42', '原 apk 没有签名块'
+sb_end = cd_off - 8 - struct.unpack('<Q', d[cd_off-24:cd_off-16])[0]   # 签名块起点 = 条目区结尾
+raw = open(xml, 'rb').read().decode()
+raw = re.sub(r'<!--.*?-->\s*', '', raw, flags=re.S)
+raw = '<!-- Copyright (C) 2024 The Android Open Source Project. Licensed under the Apache License, Version 2.0. -->\n' + raw
+raw = raw.encode()
+co = zlib.compressobj(9, zlib.DEFLATED, -15); comp = co.compress(raw) + co.flush()
+crc = zlib.crc32(raw) & 0xffffffff
+p = cd_off; hit = 0
 for _ in range(n):
-    f = struct.unpack('<IHHHHHHIIIHHHHHII', d[p:p+46])
-    fnl, exl, cml = f[10], f[11], f[12]
-    c = dict(vm=f[1], vn=f[2], fl=f[3], meth=f[4], mt=f[5], md=f[6], crc=f[7], cs=f[8], us=f[9],
-             fn=d[p+46:p+46+fnl], cex=d[p+46+fnl:p+46+fnl+exl], cm=d[p+46+fnl+exl:p+46+fnl+exl+cml],
-             dn=f[13], ia=f[14], ea=f[15], lho=f[16])
-    cds.append(c); p += 46 + fnl + exl + cml
-hit = 0
-o = bytearray()
-for c in sorted(cds, key=lambda c: c['lho']):
-    lh = c['lho']; fnl, exl = struct.unpack('<HH', d[lh+26:lh+30])
-    data = d[lh+30+fnl+exl: lh+30+fnl+exl+c['cs']]
-    if c['fn'] == name:
-        raw = open(xml, 'rb').read(); co = zlib.compressobj(9, zlib.DEFLATED, -15)
-        data = co.compress(raw) + co.flush(); hit = 1
-        c.update(crc=zlib.crc32(raw) & 0xffffffff, cs=len(data), us=len(raw), meth=8)
-    c['fl'] &= ~8
-    off = len(o); ex = b''
-    if c['meth'] == 0:
-        ex = b'\x00' * ((-(off + 30 + len(c['fn']))) % 4)
-    o += struct.pack('<IHHHHHIIIHH', 0x04034b50, c['vn'], c['fl'], c['meth'], c['mt'], c['md'], c['crc'], c['cs'], c['us'], len(c['fn']), len(ex)) + c['fn'] + ex + data
-    c['lho'] = off
+    fnl, exl, cml = struct.unpack('<HHH', d[p+28:p+34])
+    if d[p+46:p+46+fnl] == name:
+        lh, = struct.unpack('<I', d[p+42:p+46]); ocs, = struct.unpack('<I', d[p+20:p+24])
+        lfn, lex = struct.unpack('<HH', d[lh+26:lh+30])
+        assert struct.unpack('<H', d[lh+8:lh+10])[0] == 8 and not (struct.unpack('<H', d[lh+6:lh+8])[0] & 8)
+        room = lex + ocs                                   # 原 extra + 原数据 的总长
+        assert len(comp) <= room, '新配置压缩后 %d 字节，超出可用 %d' % (len(comp), room)
+        nex = room - len(comp)
+        assert nex <= 0xffff
+        blob = struct.pack('<IHHHHHIIIHH', 0x04034b50, *struct.unpack('<HHHHH', d[lh+4:lh+14]), crc, len(comp), len(raw), lfn, nex)
+        blob += bytes(d[lh+30:lh+30+lfn]) + b'\x00' * nex + comp
+        assert len(blob) == 30 + lfn + lex + ocs
+        d[lh:lh+len(blob)] = blob
+        d[p+16:p+28] = struct.pack('<III', crc, len(comp), len(raw)); hit = 1
+    p += 46 + fnl + exl + cml
 assert hit, 'apk 里没有 ' + name.decode()
-cs = len(o)
-for c in cds:
-    o += struct.pack('<IHHHHHHIIIHHHHHII', 0x02014b50, c['vm'], c['vn'], c['fl'], c['meth'], c['mt'], c['md'], c['crc'], c['cs'], c['us'], len(c['fn']), len(c['cex']), len(c['cm']), c['dn'], c['ia'], c['ea'], c['lho']) + c['fn'] + c['cex'] + c['cm']
-o += struct.pack('<IHHHHIIH', 0x06054b50, 0, 0, n, n, len(o) - cs, cs, 0)
-open(out, 'wb').write(o)
+cd = bytes(d[cd_off:e]); eocd = bytearray(d[e:])
+eocd[16:20] = struct.pack('<I', sb_end)
+open(out, 'wb').write(bytes(d[:sb_end]) + cd + bytes(eocd))
+print('新配置 %d 字节（压缩 %d），原条目可用 %d' % (len(raw), len(comp), room))
 PY
 java -jar "$APKSIGNER_JAR" sign --key "$K/com.android.safetycenter.resources.pk8" --cert "$K/com.android.safetycenter.resources.x509.pem" \
   --v1-signing-enabled false --v2-signing-enabled false --v3-signing-enabled true \
-  --out new.apk new-unsigned.apk >/dev/null 2>&1 || die "apk 重签失败"
+  --alignment-preserved true --out new.apk new-unsigned.apk >/dev/null 2>&1 || die "apk 重签失败"
 [ "$(fpof new.apk)" = "$SC_FP" ] || die "重签后 apk 证书不对"
 os=$(stat -c %s orig.apk); ns=$(stat -c %s new.apk)
 [ "$os" = "$ns" ] || die "新 apk 大小 $ns ≠ 原来 $os（改配置时控制一下长度）"
