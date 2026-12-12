@@ -61,7 +61,7 @@ aptc="$B/kmod/aptcache"; mkdir -p "$aptc"
 docker run --rm --platform linux/arm64 -v "$W:/w" -v "$aptc:/aptc" debian:12-slim bash -ec '
   apt-get install -y -qq --no-install-recommends -o Dir::Cache::Archives=/aptc patchelf >/dev/null 2>&1 || { apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq --no-install-recommends -o Dir::Cache::Archives=/aptc patchelf >/dev/null 2>&1; }
   for f in /w/ctx/vendor/bin/hw/* /w/ctx/vendor/lib64/c2rk/*.so; do patchelf --set-rpath /vendor/lib64/c2rk "$f"; done
-  readelf -dW /w/ctx/vendor/bin/hw/* | grep -q "RUNPATH.*c2rk"
+  patchelf --print-rpath /w/ctx/vendor/bin/hw/* | grep -q c2rk
 ' || die "patchelf 写 RUNPATH 失败"
 printf 'FROM %s\nLABEL prism.c2iso=1\nCOPY ctx/ /\n' "$base" > "$W/Dockerfile"
 (cd "$W" && docker build -q -t "$out" .) >/dev/null
