@@ -134,6 +134,14 @@ func rewriteBuildProp(orig string, final, extra map[string]string, appendMissing
 
 // prepareBuildProps 生成这台手机的 build.prop 文件，返回要加的挂载（宿主机文件:容器路径:ro）。
 // 失败不挡开机（只是这几个文件还是镜像原样），错误返回给调用方记日志。
+// forcedBuildProps 不管机型、镜像原来写的是什么，都改成这个值（只改镜像 build.prop 里本来就有的行）。
+//   - ro.build.ab_update：redroid 镜像写的是 true（A/B 系统更新），但容器里根本没有 update_engine 服务，
+//     谷歌服务的「系统更新」模块按 A/B 去找它，开机后几分钟里反复崩溃「Failed to find update_engine」
+//     （2026-12-12 新建带商店 A15/A16 实测，A16 崩 3 次）。改成 false，谷歌服务就不去找了。
+var forcedBuildProps = map[string]string{
+	"ro.build.ab_update": "false",
+}
+
 func (s *Service) prepareBuildProps(ctx context.Context, id, image string, args []string, spaced map[string]string) ([]string, error) {
 	src, err := s.imageBuildProps(ctx, image)
 	if err != nil {
@@ -142,6 +150,11 @@ func (s *Service) prepareBuildProps(ctx context.Context, id, image string, args 
 	final := map[string]string{}
 	for _, a := range args {
 		if k, v, ok := strings.Cut(a, "="); ok && strings.HasPrefix(k, "ro.") {
+			final[k] = v
+		}
+	}
+	for k, v := range forcedBuildProps {
+		if _, set := final[k]; !set {
 			final[k] = v
 		}
 	}
