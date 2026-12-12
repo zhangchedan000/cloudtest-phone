@@ -17,6 +17,7 @@
   安卓 16（BP2A.250605.031.A3）SafetyCenterResources 自带的 res/raw-v36/safety_center_config.xml 原样照抄，
   只在最后一组 AndroidAdvancedSources 里加了一条 AdvancedProtection（谷歌服务上报「高级保护」状态用）。
   没有这条，谷歌服务开机调 setSafetySourceData("AdvancedProtection") 会被拒、整个进程崩（踩坑 #260）。
+  由 host/build-scapex-image.sh 写回 com.android.permission.apex 里的 SafetyCenterResources.apk。
 -->
 <safety-center-config>
     <safety-sources-config>
