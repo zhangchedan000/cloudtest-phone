@@ -22,7 +22,7 @@ set -euo pipefail
 log() { printf '[scapex] %s\n' "$*"; }
 die() { printf '[scapex] 错误：%s\n' "$*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || die "请用 root 运行"
-for c in docker java avbtool debugfs python3 unzip curl; do command -v "$c" >/dev/null || die "缺必需工具 $c"; done
+for c in docker java avbtool openssl debugfs python3 unzip curl; do command -v "$c" >/dev/null || die "缺必需工具 $c"; done
 base=${1:?用法：build-scapex-image.sh <镜像>}
 docker image inspect "$base" >/dev/null 2>&1 || die "基础镜像不在：$base"
 here=$(cd "$(dirname "$0")" && pwd)
