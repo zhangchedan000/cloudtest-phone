@@ -302,7 +302,8 @@ func bridgeBT(master, slave *os.File) {
 	}
 }
 
-// simReadyAfterBoot SIM 就绪的时机（踩坑 #263）：sys.boot_completed=1 之后再等 3 秒；
+// simReadyAfterBoot SIM 就绪的时机（踩坑 #263）：sys.boot_completed=1 之后再等 12 秒（等管家的开机后设置做完、
+// 桌面等进程重启稳定；实测只等 3 秒时还会撞上刚重启、没绑定的桌面进程）；
 // 万一一直读不到开机完成（属性区读不了等），从基带起来算最多等 90 秒，绝不让卡一直读不出来。
 func simReadyAfterBoot(start time.Time) func() bool {
 	var bootAt atomic.Int64
@@ -312,7 +313,7 @@ func simReadyAfterBoot(start time.Time) func() bool {
 			return true
 		}
 		if t := bootAt.Load(); t != 0 {
-			return now.UnixNano()-t >= int64(3*time.Second)
+			return now.UnixNano()-t >= int64(12*time.Second)
 		}
 		if v, ok := props.Get("sys.boot_completed"); ok && strings.TrimSpace(v) == "1" {
 			bootAt.Store(now.UnixNano())
