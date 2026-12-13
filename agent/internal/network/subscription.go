@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	neturl "net/url"
 	"strings"
@@ -177,15 +178,26 @@ func ParseSubscriptionWithProviders(ctx context.Context, body string, fetch Fetc
 	return nodes, skipped, nil
 }
 
-// ParseSubDNS 取出订阅（Clash 配置）里「解析节点地址」相关的设置（踩坑 #265）：dns.proxy-server-nameserver-policy、
-// 顶层 hosts。通用规则、不认具体机场：订阅给什么就留什么。不是 Clash 配置或没有这些，返回 nil。
-func ParseSubDNS(body string) *store.SubDNS {
-	if !strings.Contains(body, "proxy-server-nameserver-policy") && !strings.Contains(body, "hosts:") {
+// ParseSubDNS 取出订阅（Clash 配置）里「节点地址怎么解析」的设置（踩坑 #265）。通用规则、不认具体机场，
+// 订阅用哪种写法都认，给什么就照着用；订阅什么都没说的返回 nil，照旧走管家自己的解析：
+//  1. dns.proxy-server-nameserver-policy：哪些节点域名用哪些 DNS，原样保留；
+//  2. 顶层 hosts：域名 → 地址 / 别名，原样保留；
+//  3. dns.nameserver-policy 里正好是本订阅节点域名（或 hosts 指向的域名）的条目，当节点解析规则用；
+//  4. dns.proxy-server-nameserver 指向订阅自己的 DNS（127.0.0.1 之类，意思是「节点地址用我 dns 里的 nameserver 查」）：
+//     本订阅的节点域名和 hosts 指向的域名，都用它 dns.nameserver 里的服务器查。
+//     指向普通公共 DNS 的不管（管家原来的解析就够，免得把现在能用的节点改坏）。
+//
+// nodes 是这次从订阅里解析出来的节点（取它们的服务器域名）。
+func ParseSubDNS(body string, nodes []Node) *store.SubDNS {
+	if !strings.Contains(body, "dns:") && !strings.Contains(body, "hosts:") {
 		return nil
 	}
 	var doc struct {
 		DNS struct {
-			Policy map[string]any `yaml:"proxy-server-nameserver-policy"`
+			Policy      map[string]any `yaml:"proxy-server-nameserver-policy"`
+			NSPolicy    map[string]any `yaml:"nameserver-policy"`
+			ServerNS    any            `yaml:"proxy-server-nameserver"`
+			Nameservers any            `yaml:"nameserver"`
 		} `yaml:"dns"`
 		Hosts map[string]any `yaml:"hosts"`
 	}
@@ -193,10 +205,103 @@ func ParseSubDNS(body string) *store.SubDNS {
 		return nil
 	}
 	out := &store.SubDNS{ServerPolicy: strList(doc.DNS.Policy), Hosts: strList(doc.Hosts)}
+	if out.ServerPolicy == nil {
+		out.ServerPolicy = map[string][]string{}
+	}
+	// 本订阅要解析的节点域名：节点服务器域名 + hosts 指过去的域名
+	var names []string
+	seen := map[string]bool{}
+	add := func(h string) {
+		h = strings.ToLower(strings.TrimSpace(h))
+		if h != "" && !seen[h] && net.ParseIP(h) == nil && strings.Contains(h, ".") && !strings.ContainsAny(h, " :/\"'{}[]") {
+			seen[h] = true
+			names = append(names, h)
+		}
+	}
+	for _, n := range nodes {
+		add(nodeServer(n))
+	}
+	for _, vs := range out.Hosts {
+		for _, v := range vs {
+			add(v)
+		}
+	}
+	setIfMissing := func(name string, ns []string) {
+		if _, ok := out.ServerPolicy[name]; !ok && len(ns) > 0 {
+			out.ServerPolicy[name] = ns
+		}
+	}
+	// 3. nameserver-policy 里正好写了节点域名的
+	nsPolicy := strList(doc.DNS.NSPolicy)
+	for _, name := range names {
+		setIfMissing(name, nsPolicy[name])
+	}
+	// 4. 「节点地址用我自己的 DNS 查」
+	if serverNS := anyList(doc.DNS.ServerNS); len(serverNS) > 0 && pointsToSelf(serverNS) {
+		var own []string
+		for _, ns := range anyList(doc.DNS.Nameservers) {
+			if !pointsToSelf([]string{ns}) {
+				own = append(own, ns)
+			}
+		}
+		for _, name := range names {
+			setIfMissing(name, own)
+		}
+	}
+	if len(out.ServerPolicy) == 0 {
+		out.ServerPolicy = nil
+	}
 	if len(out.ServerPolicy) == 0 && len(out.Hosts) == 0 {
 		return nil
 	}
 	return out
+}
+
+// nodeServer 节点的服务器地址（Clash 节点取 server，分享链接取主机名）。
+func nodeServer(n Node) string {
+	if n.Protocol == "clash" {
+		var m map[string]any
+		if json.Unmarshal([]byte(n.Address), &m) == nil {
+			if s, ok := m["server"].(string); ok {
+				return s
+			}
+		}
+		return ""
+	}
+	if u, err := neturl.Parse(n.Address); err == nil {
+		return u.Hostname()
+	}
+	return ""
+}
+
+// anyList YAML 里「字符串或字符串列表」统一成列表。
+func anyList(v any) []string {
+	switch x := v.(type) {
+	case string:
+		return []string{strings.TrimSpace(x)}
+	case []any:
+		var out []string
+		for _, e := range x {
+			if s, ok := e.(string); ok && strings.TrimSpace(s) != "" && !strings.ContainsAny(s, "\n\r") {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+// pointsToSelf DNS 地址是不是指向本机（订阅客户端自己开的 DNS 监听）。
+func pointsToSelf(list []string) bool {
+	for _, s := range list {
+		l := strings.ToLower(s)
+		for _, local := range []string{"127.0.0.1", "localhost", "0.0.0.0", "[::1]"} {
+			if strings.Contains(l, local) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // strList 把 YAML 里「键 → 字符串或字符串列表」统一成键 → 列表；键或值不像样的丢掉（防止写坏 mihomo 配置）。

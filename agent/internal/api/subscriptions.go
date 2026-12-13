@@ -25,7 +25,7 @@ var fetchSubNodes = func(ctx context.Context, u string) ([]netcfg.Node, []string
 		return nil, nil, nil, err
 	}
 	nodes, skipped, err := netcfg.ParseSubscriptionWithProviders(ctx, body, netcfg.FetchSubscription)
-	return nodes, skipped, netcfg.ParseSubDNS(body), err
+	return nodes, skipped, netcfg.ParseSubDNS(body, nodes), err
 }
 
 // upsertSubscription 按订阅地址找到（或新建）那条订阅记录，返回它的 ID。
