@@ -146,17 +146,23 @@ export function AIPage() {
   const [editor, setEditor] = useState<{ open: boolean; key?: AIKey }>({ open: false })
   const [client, setClient] = usePersisted<'web' | 'code' | 'json'>('pp.aiClient', 'web') // 「你用哪个 AI」
 
+  // probe=true 要从板子绕外网敲一圈（一两秒）；不检测的那次立刻回，先把页面显示出来。
+  // 不检测的结果里没有「通不通」，沿用上一次检测的，免得「畅通」被冲掉。
   const load = useCallback((probe: boolean) => {
     if (probe) setProbing(true)
-    return api.ai(probe).then((r) => { setInfo(r); setLoadErr('') })
+    return api.ai(probe).then((r) => {
+      setInfo((p) => probe || !p || r.tunnel.reachable ? r
+        : { ...r, tunnel: { ...r.tunnel, reachable: p.tunnel.reachable, detail: p.tunnel.detail } })
+      setLoadErr('')
+    })
       .catch((e: Error) => setLoadErr(e.message))
-      .finally(() => setProbing(false))
+      .finally(() => { if (probe) setProbing(false) })
   }, [])
   const loadLog = useCallback(() => {
     setLogLoading(true)
     return api.aiLog(LOG_N).then(setLog).catch(() => setLog([])).finally(() => setLogLoading(false))
   }, [])
-  useEffect(() => { void load(true); void loadLog() }, [load, loadLog])
+  useEffect(() => { setProbing(true); void load(false); void load(true); void loadLog() }, [load, loadLog])
   // 每次点进「操作日志」都刷新一下，看到的是最新的
   const isLog = sub === 'log' || sub.startsWith(LOG_ALL)
   useEffect(() => { if (isLog) void loadLog() }, [isLog, sub, loadLog])
