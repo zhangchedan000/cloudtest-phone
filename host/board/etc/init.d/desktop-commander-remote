@@ -11,6 +11,8 @@ respawn_delay=5
 respawn_max=0
 
 export HOME="/root"
+# DC 会自动下几百 M 的浏览器缓存，放根分区会撑满（踩坑 #193）
+export PUPPETEER_CACHE_DIR=/mmc/dc-cache/puppeteer-cache
 # 只能往前加：整个覆盖会丢掉 OpenRC 的 /usr/libexec/rc/bin（ebegin/eend…），服务起不来（踩坑 #262）
 export PATH="/usr/local/bin:$PATH"
 
