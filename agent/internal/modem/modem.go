@@ -48,13 +48,14 @@ const DialectRanchu = "ranchu"
 
 // Modem 一个基带。
 type Modem struct {
-	spec   Spec
-	mu     sync.Mutex
-	cfun   int
-	format int // +COPS? 回哪种名字：0 全名 / 1 简称 / 2 数字
-	w      io.Writer
-	wmu    sync.Mutex // 回复和定时上报不能交错写
-	urc    []string   // 这条命令回完之后要主动上报的行（ranchu：开射频后报注册状态、信号）
+	spec    Spec
+	mu      sync.Mutex
+	cfun    int
+	format  int // +COPS? 回哪种名字：0 全名 / 1 简称 / 2 数字
+	w       io.Writer
+	wmu     sync.Mutex // 回复和定时上报不能交错写
+	urc     []string   // 这条命令回完之后要主动上报的行（ranchu：开射频后报注册状态、信号）
+	simBusy bool       // 回过「SIM 忙」：等就绪后要主动提醒 RIL 重新查卡（#263）
 }
 
 // HeartbeatEvery ranchu 口味下定时主动上报信号的间隔（测试时改短）。
@@ -74,6 +75,33 @@ func New(spec Spec, w io.Writer) *Modem {
 
 // Serve 一直读命令、写回复（r 断了就返回）。
 func (m *Modem) Serve(r io.Reader) error {
+	// SIM 由忙变就绪时提醒 RIL（#263）：reference-ril 开机只问几次 AT+CPIN?，开了射频就不再轮询，
+	// 不提醒的话卡永远停在 NOT_READY。主动报一次「+CFUN: 0」→ RIL 置射频关 → 框架自动再开射频 →
+	// 开射频时框架重新取卡状态，读到 READY。就是开机后射频重启一下，和真机开机后卡晚读出来一样。
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		t := time.NewTicker(time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-t.C:
+				m.mu.Lock()
+				busy := m.simBusy
+				m.mu.Unlock()
+				if busy && SIMReady() {
+					m.mu.Lock()
+					m.simBusy = false
+					m.cfun = 0
+					m.mu.Unlock()
+					m.reply([]string{"+CFUN: 0"})
+					return
+				}
+			}
+		}
+	}()
 	if m.ranchu() {
 		// 定时报信号（真手机也会定期报）。兼当保险：ranchu 某条请求失败会关掉连接、等读线程退出再重连，
 		// 可读线程卡在伪终端的 read() 上永远等不到数据 → 两个线程互等、整个电话 HAL 停住（踩坑 #121）。
@@ -201,6 +229,9 @@ func (m *Modem) one(c string) (res []string, ok bool) {
 		return nil, true
 	case up == "+CPIN?":
 		if !SIMReady() {
+			m.mu.Lock()
+			m.simBusy = true
+			m.mu.Unlock()
 			return []string{"+CME ERROR: 14"}, false
 		}
 		return []string{"+CPIN: READY"}, true
