@@ -2,7 +2,8 @@
 # 让「数字健康」第一次开机别在解锁前被拉起，产出 <镜像>-dfb（LABEL prism.deferboot=1）。
 #
 # 为什么（踩坑 #264）：新手机第一次开机，系统在「已开机、未解锁」阶段就按标准流程拉起数字健康（它的
-# 开机广播接收器和勿扰条件服务都声明能在解锁前跑）；它自己的首次运行初始化（AfterPackageReplaced）去读
+# 开机广播接收器和勿扰条件服务都声明能在解锁前跑；勿扰条件服务 A16 版叫 azr.impl.AzrConditionProviderService，
+# A15 版叫 dnd.impl.DndConditionProviderService，两个都写，不存在的那个系统忽略）；它自己的首次运行初始化（AfterPackageReplaced）去读
 # 只有解锁后才能读的数据，比解锁早 0.2 秒就崩一次（A16 带商店几乎每台首开都崩）。
 # 做法：镜像里放一份安卓标准的 sysconfig <component-override>，把这两个部件「默认关」；开机完成（已解锁）后
 # 管家用 pm enable 打开（agent/internal/phones/deferboot.go），之后存在 /data 里一直开着。
@@ -28,6 +29,7 @@ cat > "$W/ctx/$F" <<'XML'
     <component-override package="com.google.android.apps.wellbeing">
         <component class=".common.receiver.coalescedreceivers.LockedBootCompletedCoalescedBroadcast_Receiver" enabled="false" />
         <component class=".azr.impl.AzrConditionProviderService" enabled="false" />
+        <component class=".dnd.impl.DndConditionProviderService" enabled="false" />
     </component-override>
 </config>
 XML
