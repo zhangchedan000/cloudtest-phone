@@ -1,14 +1,21 @@
 package phones
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"sync"
+	"time"
 )
 
 // 让滑动 / 滚动看起来像真手指而不是注入命令（踩坑 #228，接 #179 / #181）。
@@ -75,19 +82,148 @@ func (s *Service) ensureSwipeTool(ctx context.Context, name string) (dex, sh str
 	return dex, sh, nil
 }
 
-// swipeInject 像真手指一样滑一下（经手机 SELinux 身份跑注入小程序）。失败返回错误，调用方退回 `input swipe`。
-func (s *Service) swipeInject(ctx context.Context, id string, req InputRequest) error {
-	name := containerName(id)
-	dex, sh, err := s.ensureSwipeTool(ctx, name)
+// 常驻注入器（滚轮跟手，踩坑 #266）：以前每滑一下都 docker exec 查一遍小程序、再新起一个 app_process（Java 虚拟机），
+// Q1 实测光启动就 1.2 秒，滚轮一下一下要 1.5 秒才动。现在每台手机起一个常驻的（Swipe serve），一直读标准输入，
+// 滑一下只写一行、等它回 ok——只剩滑动本身的时长。它挂了（手机关机 / 重启 / 出错）下次自动重起；起不来退回一次性的老路。
+type swiper struct {
+	mu  sync.Mutex
+	cmd *exec.Cmd
+	in  io.WriteCloser
+	out *bufio.Reader
+}
+
+type swiperPool struct {
+	mu sync.Mutex
+	m  map[string]*swiper
+}
+
+func (p *swiperPool) get(id string) *swiper {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.m == nil {
+		p.m = map[string]*swiper{}
+	}
+	sw := p.m[id]
+	if sw == nil {
+		sw = &swiper{}
+		p.m[id] = sw
+	}
+	return sw
+}
+
+// stop 关掉常驻进程（调用方持有 sw.mu）。
+func (sw *swiper) stop() {
+	if sw.cmd == nil {
+		return
+	}
+	_ = sw.in.Close()
+	if sw.cmd.Process != nil {
+		_ = sw.cmd.Process.Kill()
+	}
+	go func(c *exec.Cmd) { _ = c.Wait() }(sw.cmd)
+	sw.cmd, sw.in, sw.out = nil, nil, nil
+}
+
+// readLine 等一行回复，超时算失败。
+func (sw *swiper) readLine(timeout time.Duration) (string, error) {
+	type res struct {
+		line string
+		err  error
+	}
+	ch := make(chan res, 1)
+	r := sw.out
+	go func() {
+		l, err := r.ReadString('\n')
+		ch <- res{strings.TrimSpace(l), err}
+	}()
+	select {
+	case x := <-ch:
+		return x.line, x.err
+	case <-time.After(timeout):
+		return "", errors.New("等回复超时")
+	}
+}
+
+// startSwiper 起常驻注入器，等它回 ready（调用方持有 sw.mu）。
+func (s *Service) startSwiper(sw *swiper, id string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	dex, sh, err := s.ensureSwipeTool(ctx, containerName(id))
+	cancel()
 	if err != nil {
 		return err
 	}
+	// 进程活得比请求久：用 Background，不跟着某一次请求取消。
+	cmd := s.phoneCommand(context.Background(), id, "sh", sh, dex, "serve")
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	sw.cmd, sw.in, sw.out = cmd, in, bufio.NewReader(out)
+	for {
+		line, err := sw.readLine(10 * time.Second)
+		if err != nil {
+			sw.stop()
+			return fmt.Errorf("常驻滑动注入器没起来：%v", err)
+		}
+		if line == "ready" {
+			return nil
+		}
+	}
+}
+
+// swipeResident 用常驻注入器滑一下。
+func (s *Service) swipeResident(id string, x1, y1, x2, y2, d int) error {
+	sw := s.swipers.get(id)
+	sw.mu.Lock()
+	defer sw.mu.Unlock()
+	for attempt := 0; attempt < 2; attempt++ {
+		if sw.cmd == nil {
+			if err := s.startSwiper(sw, id); err != nil {
+				return err
+			}
+		}
+		line := fmt.Sprintf("swipe %d %d %d %d %d\n", x1, y1, x2, y2, d)
+		if _, err := io.WriteString(sw.in, line); err != nil {
+			sw.stop() // 进程没了（手机重启过），重起再试一次
+			continue
+		}
+		reply, err := sw.readLine(time.Duration(d)*time.Millisecond + 5*time.Second)
+		if err != nil {
+			sw.stop()
+			continue
+		}
+		if reply == "ok" {
+			return nil
+		}
+		return fmt.Errorf("滑动注入失败：%s", reply)
+	}
+	return errors.New("常驻滑动注入器连不上")
+}
+
+// swipeInject 像真手指一样滑一下（经手机 SELinux 身份跑注入小程序）。先走常驻注入器；不行再一次性起一个；
+// 都失败返回错误，调用方退回 `input swipe`。
+func (s *Service) swipeInject(ctx context.Context, id string, req InputRequest) error {
 	d := req.Duration
 	if d <= 0 {
 		d = 300
 	}
 	if d > 5000 {
 		d = 5000
+	}
+	if err := s.swipeResident(id, req.X, req.Y, req.X2, req.Y2, d); err == nil {
+		return nil
+	}
+	name := containerName(id)
+	dex, sh, err := s.ensureSwipeTool(ctx, name)
+	if err != nil {
+		return err
 	}
 	cmd := s.phoneCommand(ctx, id, "sh", sh, dex, "swipe",
 		strconv.Itoa(req.X), strconv.Itoa(req.Y), strconv.Itoa(req.X2), strconv.Itoa(req.Y2), strconv.Itoa(d))

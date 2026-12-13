@@ -43,6 +43,7 @@ public class Swipe {
         prepare();
         if (args.length == 0) { System.err.println("用法：probe | swipe x1 y1 x2 y2 durMs [ts|virtual|N] [real|flat]"); return; }
         if ("probe".equals(args[0])) { probe(); return; }
+        if ("serve".equals(args[0])) { serve(); return; }
         if ("swipe".equals(args[0])) {
             if (args.length < 6) { System.err.println("swipe 需要 x1 y1 x2 y2 durMs"); return; }
             int x1 = Integer.parseInt(args[1]), y1 = Integer.parseInt(args[2]);
@@ -55,6 +56,38 @@ public class Swipe {
             return;
         }
         System.err.println("不认识的命令：" + args[0]);
+    }
+
+    // 常驻模式（滚轮跟手，踩坑 #266）：每次新起 app_process 要 1 秒多，滚轮一下一下就慢。
+    // 起一次、一直从标准输入读命令，一行一条：swipe x1 y1 x2 y2 durMs [ts|virtual|N] [real|flat]
+    // 每条做完回一行 ok / err 原因。标准输入关了（管家断开）就退出。
+    static boolean quiet;
+    static void serve() throws Exception {
+        quiet = true;
+        java.io.BufferedReader in = new java.io.BufferedReader(new java.io.InputStreamReader(System.in));
+        Integer ts = null;
+        System.out.println("ready");
+        System.out.flush();
+        String line;
+        while ((line = in.readLine()) != null) {
+            String[] a = line.trim().split("\\s+");
+            try {
+                if (a.length >= 6 && "swipe".equals(a[0])) {
+                    String dev = a.length > 6 ? a[6] : "ts";
+                    int deviceId;
+                    if ("ts".equals(dev)) { if (ts == null || ts < 0) ts = touchscreenId(); deviceId = ts; }
+                    else deviceId = resolveDevice(dev);
+                    swipe(Integer.parseInt(a[1]), Integer.parseInt(a[2]), Integer.parseInt(a[3]), Integer.parseInt(a[4]),
+                          Integer.parseInt(a[5]), deviceId, a.length > 7 && "flat".equals(a[7]));
+                    System.out.println("ok");
+                } else {
+                    System.out.println("err 不认识：" + line);
+                }
+            } catch (Throwable e) {
+                System.out.println("err " + String.valueOf(e).replace('\n', ' '));
+            }
+            System.out.flush();
+        }
     }
 
     static InputManager im() {
@@ -128,7 +161,7 @@ public class Swipe {
             if (waitNs > 0) try { Thread.sleep(waitNs / 1_000_000L, (int) (waitNs % 1_000_000L)); } catch (InterruptedException ignored) { }
         }
         send(MotionEvent.ACTION_UP, downTime, SystemClock.uptimeMillis(), x2, y2, st, deviceId);
-        System.out.println("滑动注入完成 设备号=" + deviceId + " 压力=" + (flat ? "1.0(平)" : "真实抖动") + " 帧数=" + n);
+        if (!quiet) System.out.println("滑动注入完成 设备号=" + deviceId + " 压力=" + (flat ? "1.0(平)" : "真实抖动") + " 帧数=" + n);
     }
 
     static void wobble(double[] st) {
