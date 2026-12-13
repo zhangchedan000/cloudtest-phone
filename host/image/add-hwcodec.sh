@@ -18,7 +18,13 @@ img=$1; ver=$2
 B=${PP_BUILD:-/mmc/pp-build}
 log(){ echo "$(date +%T) [hwcodec] $*"; }
 die(){ echo "[hwcodec] 错误：$*" >&2; exit 1; }
-HWC_VER=2
+HWC_VER=3
+# 第 3 版（踩坑 #261）：编解码服务本体 + libcodec2_rk_store/component 换成自己用开源码编的（host/codec2/build.sh 产出，
+# 放 $PP_BUILD/c2own/），不再用 dobox 编的那份（开机启动时崩，锁住全部硬件照样崩）。libmpp/librga 等仍取 dobox。
+OWN=${HWC_OWN:-$B/c2own}
+for f in android.hardware.media.c2@1.1-service libcodec2_rk_store.so libcodec2_rk_component.so; do
+  [ -f "$OWN/$f" ] || die "缺自编的 $OWN/$f（先在 ARM64 编译机跑 host/codec2/build.sh，把 out/ 里这 3 个文件拷到 $OWN/）"
+done
 cur=$(docker image inspect -f '{{index .Config.Labels "prism.hwcodec"}}' "$img" 2>/dev/null || true)
 [ "$cur" = "$HWC_VER" ] && { log "$img 已经有硬件编解码（第 $HWC_VER 版），跳过"; exit 0; }
 base=$img
@@ -89,7 +95,9 @@ for n in os.listdir(f"{dv}/lib64"):                               # rk 组件库
         shutil.copy2(f"{dv}/lib64/{n}", f"{out}/{n}"); took.append(n)
 print(f"带上 {len(took)} 个库：" + " ".join(sorted(took)))
 EOF
-cp "$DV/bin/hw/android.hardware.media.c2@1.1-service" "$O/bin/hw/"
+# 服务本体和两个 rk 库用自编版覆盖（下面统一改名 c2.rk→c2.mt）
+cp "$OWN/android.hardware.media.c2@1.1-service" "$O/bin/hw/"
+cp "$OWN/libcodec2_rk_store.so" "$OWN/libcodec2_rk_component.so" "$O/lib64/"
 cp "$DV/etc/init/android.hardware.media.c2@1.1-service.rc" "$O/etc/init/"
 for f in "$DV"/etc/seccomp_policy/android.hardware.media.c2@1.1*; do [ -f "$f" ] && cp "$f" "$O/etc/seccomp_policy/"; done
 # dobox 原样的白名单没有 sysinfo，编码库会调 → SIGSYS（踩坑 #144）
