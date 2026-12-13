@@ -251,8 +251,9 @@ if [ "${hw:-0}" -ge 1 ]; then
   hid "有 $hw 个硬件传感器（加速度 / 陀螺仪 / 磁力计 / 距离 / 光线等）"
   echo "$senslog" | grep -qiE "goldfish|Android Open Source Project" && now "传感器名字 / 厂商还带模拟器字样（镜像没用 patch-ranchu.py 重建）"
   # dump 里这行带芯片名前缀（如「LSM6DSVTR Accelerometer: last 50 events」），不能用 ^ 锚定；
-  # 事件数据在下一行（ts=.../wall=... x, y, z）。
-  ev=$(echo "$senslog" | grep -A1 "Accelerometer: last" | grep -E "ts=|wall=" | head -1 | sed 's/^[[:space:]]*//')
+  # 事件数据在下一行（ts=.../wall=... x, y, z）。名字中间可能还夹「Non-wakeup」（lsm6dso Accelerometer Non-wakeup: last 50 events），
+  # 所以冒号前允许别的字（12-13 误报 5/8 台）。
+  ev=$(echo "$senslog" | grep -A1 -E "Accelerometer[^:]*: last" | grep -E "ts=|wall=" | head -1 | sed 's/^[[:space:]]*//')
   [ -n "$ev" ] && info "加速度最近一条：$ev" || now "加速度计没有数据（看手机里 vendor.sensord 进程在不在）"
   info "传感器名字、量程是通用值（各机型真实芯片名要真机数据）"
 else
@@ -260,7 +261,9 @@ else
 fi
 
 # 摄像头
-cam=$(axd 'dumpsys media.camera' | grep -ciE "Camera [0-9]|device id")
+# A15/A16 的 dump 是「Number of camera devices: 2」，老写法只认「Camera 0 / device id」→ 误报没摄像头（12-13）
+cam=$(axd 'dumpsys media.camera' | grep -oiE "Number of camera devices: [0-9]+" | grep -oE "[0-9]+$")
+[ -n "$cam" ] || cam=$(axd 'dumpsys media.camera' | grep -ciE "Camera [0-9]|device id")
 [ "${cam:-0}" -ge 1 ] && info "摄像头条目：$cam" || brd "没有摄像头（模拟器的摄像头服务依赖模拟器显存，云上编不了真的，踩坑 #66）"
 
 # 电话 / SIM / IMEI
