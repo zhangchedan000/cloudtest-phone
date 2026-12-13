@@ -90,6 +90,17 @@ type Proxy struct {
 	Sub string `json:"sub,omitempty"`
 	// SubStatus 只有订阅那一条（Protocol=subscription）有：上次更新的结果。
 	SubStatus *SubStatus `json:"subStatus,omitempty"`
+	// SubDNS 只有订阅那一条有：订阅自己下发的「节点地址怎么解析」（踩坑 #265），原样保留、随订阅更新。
+	SubDNS *SubDNS `json:"subDns,omitempty"`
+}
+
+// SubDNS 订阅（Clash 配置）里和「解析节点地址」有关的设置，管家原样合进 mihomo 配置。
+// 有的机场节点地址是专属域名，只有它的专用 DNS 能解析到真实入口；只拿节点、用公共 DNS 会连到备用入口或连不上。
+type SubDNS struct {
+	// ServerPolicy dns.proxy-server-nameserver-policy：哪些节点域名用哪些 DNS 解析。
+	ServerPolicy map[string][]string `json:"serverPolicy,omitempty"`
+	// Hosts 顶层 hosts：域名 → 地址 / 别名。
+	Hosts map[string][]string `json:"hosts,omitempty"`
 }
 
 // SubStatus 订阅上次更新的结果（2026-12-04 订阅自动更新）。

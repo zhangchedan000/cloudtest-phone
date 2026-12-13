@@ -215,6 +215,16 @@ func Build(st store.State, opt Options) Result {
 	// 连过去由路由器代理转发——家里别的设备能用这些节点就是靠这个。mihomo 原来用 1.1.1.1 / 阿里 DoH 拿到真实 IP，
 	// 国内直连不通 → 5 个节点检测失败。没有这种路由器的地方，系统 DNS 照样正常解析。只影响「去哪连节点」。
 	b.WriteString("  proxy-server-nameserver: [system]\n")
+	// 订阅自己下发的「哪些节点域名用哪些 DNS 解析」（踩坑 #265）：原样合进来，只管连节点，手机上网的 DNS 不变。
+	policy, hosts := subDNS(st)
+	if len(policy) > 0 {
+		line, _ := json.Marshal(policy)
+		fmt.Fprintf(&b, "  proxy-server-nameserver-policy: %s\n", line)
+	}
+	if len(hosts) > 0 {
+		line, _ := json.Marshal(hosts)
+		fmt.Fprintf(&b, "hosts: %s\n", line)
+	}
 	b.WriteString("sniffer:\n  enable: true\n  force-dns-mapping: true\n  parse-pure-ip: true\n  override-destination: true\n")
 	b.WriteString("  sniff:\n    HTTP: {ports: [80, 8080-8880], override-destination: true}\n    TLS: {ports: [443, 8443]}\n    QUIC: {ports: [443, 8443]}\n")
 	ids := make([]string, 0, len(used))
@@ -299,6 +309,31 @@ func outNodes(st store.State, used map[string]map[string]any, first []string) []
 		names = names[:outMax]
 	}
 	return names
+}
+
+// subDNS 合并所有订阅下发的节点 DNS 设置和 hosts（按订阅 ID 排，同一个键前面的订阅说了算）。
+func subDNS(st store.State) (policy, hosts map[string][]string) {
+	subs := make([]store.Proxy, 0)
+	for _, px := range st.Proxies {
+		if px.Protocol == "subscription" && px.SubDNS != nil {
+			subs = append(subs, px)
+		}
+	}
+	sort.Slice(subs, func(i, j int) bool { return subs[i].ID < subs[j].ID })
+	policy, hosts = map[string][]string{}, map[string][]string{}
+	for _, px := range subs {
+		for k, v := range px.SubDNS.ServerPolicy {
+			if _, ok := policy[k]; !ok {
+				policy[k] = v
+			}
+		}
+		for k, v := range px.SubDNS.Hosts {
+			if _, ok := hosts[k]; !ok {
+				hosts[k] = v
+			}
+		}
+	}
+	return policy, hosts
 }
 
 // yamlString 生成安全的 YAML 字符串（双引号转义）。

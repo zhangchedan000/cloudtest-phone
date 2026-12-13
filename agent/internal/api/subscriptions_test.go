@@ -20,7 +20,9 @@ func TestSubscriptionAutoUpdate(t *testing.T) {
 	feed := []netcfg.Node{node("HK 01", "1.1.1.1"), node("HK 02", "1.1.1.1"), node("US 01", "2.2.2.2")}
 	var ferr error
 	old := fetchSubNodes
-	fetchSubNodes = func(context.Context, string) ([]netcfg.Node, []string, error) { return feed, nil, ferr }
+	fetchSubNodes = func(context.Context, string) ([]netcfg.Node, []string, *store.SubDNS, error) {
+		return feed, nil, nil, ferr
+	}
 	defer func() { fetchSubNodes = old }()
 
 	// 老版本一次性导入过的同名节点（没记订阅）+ 一台手机在用它

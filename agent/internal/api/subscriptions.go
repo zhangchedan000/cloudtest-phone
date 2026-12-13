@@ -18,12 +18,14 @@ import (
 // 定时自动重拉（main.go 里每 6 小时），按节点名原地更新地址（SyncSubscription），手机的代理绑定不用动。
 
 // fetchSubNodes 下载并解析订阅（测试里可替换）。
-var fetchSubNodes = func(ctx context.Context, u string) ([]netcfg.Node, []string, error) {
+// 顺带取出订阅自己下发的「节点地址怎么解析」（踩坑 #265），存在订阅那一条上，生成 mihomo 配置时原样合进去。
+var fetchSubNodes = func(ctx context.Context, u string) ([]netcfg.Node, []string, *store.SubDNS, error) {
 	body, err := netcfg.FetchSubscription(ctx, u)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return netcfg.ParseSubscriptionWithProviders(ctx, body, netcfg.FetchSubscription)
+	nodes, skipped, err := netcfg.ParseSubscriptionWithProviders(ctx, body, netcfg.FetchSubscription)
+	return nodes, skipped, netcfg.ParseSubDNS(body), err
 }
 
 // upsertSubscription 按订阅地址找到（或新建）那条订阅记录，返回它的 ID。
@@ -65,7 +67,7 @@ func (s *Server) RefreshSubscription(ctx context.Context, id string) (store.SubS
 		return store.SubStatus{}, nil, fmt.Errorf("这条不是订阅")
 	}
 	u, note := px.Address, px.Name
-	nodes, skipped, ferr := fetchSubNodes(ctx, u)
+	nodes, skipped, subDNS, ferr := fetchSubNodes(ctx, u)
 	var res store.SubStatus
 	stamp := time.Now().Format("060102150405")
 	err := s.store.Update(func(st *store.State) error {
@@ -80,6 +82,9 @@ func (s *Server) RefreshSubscription(ctx context.Context, id string) (store.SubS
 			if st.Proxies[i].ID == id {
 				r := res
 				st.Proxies[i].SubStatus = &r
+				if ferr == nil {
+					st.Proxies[i].SubDNS = subDNS // 订阅这次没带就清掉，跟着订阅走
+				}
 				return nil
 			}
 		}

@@ -177,6 +177,63 @@ func ParseSubscriptionWithProviders(ctx context.Context, body string, fetch Fetc
 	return nodes, skipped, nil
 }
 
+// ParseSubDNS 取出订阅（Clash 配置）里「解析节点地址」相关的设置（踩坑 #265）：dns.proxy-server-nameserver-policy、
+// 顶层 hosts。通用规则、不认具体机场：订阅给什么就留什么。不是 Clash 配置或没有这些，返回 nil。
+func ParseSubDNS(body string) *store.SubDNS {
+	if !strings.Contains(body, "proxy-server-nameserver-policy") && !strings.Contains(body, "hosts:") {
+		return nil
+	}
+	var doc struct {
+		DNS struct {
+			Policy map[string]any `yaml:"proxy-server-nameserver-policy"`
+		} `yaml:"dns"`
+		Hosts map[string]any `yaml:"hosts"`
+	}
+	if err := yaml.Unmarshal([]byte(body), &doc); err != nil {
+		return nil
+	}
+	out := &store.SubDNS{ServerPolicy: strList(doc.DNS.Policy), Hosts: strList(doc.Hosts)}
+	if len(out.ServerPolicy) == 0 && len(out.Hosts) == 0 {
+		return nil
+	}
+	return out
+}
+
+// strList 把 YAML 里「键 → 字符串或字符串列表」统一成键 → 列表；键或值不像样的丢掉（防止写坏 mihomo 配置）。
+func strList(in map[string]any) map[string][]string {
+	out := map[string][]string{}
+	for k, v := range in {
+		k = strings.TrimSpace(k)
+		if k == "" || strings.ContainsAny(k, " \t\n\"'{}[]") {
+			continue
+		}
+		var vals []string
+		switch x := v.(type) {
+		case string:
+			vals = []string{x}
+		case []any:
+			for _, e := range x {
+				if s, ok := e.(string); ok {
+					vals = append(vals, s)
+				}
+			}
+		}
+		var clean []string
+		for _, s := range vals {
+			if s = strings.TrimSpace(s); s != "" && !strings.ContainsAny(s, "\n\r") {
+				clean = append(clean, s)
+			}
+		}
+		if len(clean) > 0 {
+			out[k] = clean
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // dedupeNodes 按地址去重（同一节点可能既在顶层又在 provider 里）。
 func dedupeNodes(in []Node) []Node {
 	seen := map[string]bool{}
