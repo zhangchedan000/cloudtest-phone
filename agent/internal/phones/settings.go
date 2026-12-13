@@ -199,6 +199,8 @@ func (s *Service) applySettings(ctx context.Context, id string) {
 	// 所以 waitBooted 一返回就先把它钳成 0，赶在下面连 WiFi / 卸测试 App 等一串慢操作之前。设 0 后存进
 	// /data 持久化，重启不再出现（实测第二次开机从最早可读时刻就是 0）。
 	s.applyAdb(ctx, id)
+	// 镜像里为避开首开崩溃「默认关」的部件，已解锁了，打开（deferboot.go，踩坑 #264）
+	s.enableDeferredComponents(ctx, id)
 	// 有模拟的 SIM 卡时移动数据关着（手机走 WiFi；reference-ril 拨数据连接会去配不存在的网卡）
 	if cur, _ := s.run.Run(ctx, "docker", "exec", containerName(id), "settings", "get", "global", "mobile_data"); strings.TrimSpace(cur) != "0" {
 		_, _ = s.run.Run(ctx, "docker", "exec", containerName(id), "settings", "put", "global", "mobile_data", "0")
