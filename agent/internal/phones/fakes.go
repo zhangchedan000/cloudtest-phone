@@ -311,7 +311,8 @@ func (s *Service) applyFakes(ctx context.Context, id string) {
 	// 开了真 SELinux 的手机：整棵 CPU 目录挂上去之前，让小助手在中转目录里亲手打好标签（踩坑 #147）。
 	// 宿主机写的标签手机里不认（魔云腾每台手机一套 SELinux）；挂到 /sys/devices/system/cpu 以后魔云腾内核又让文件
 	// 打不上标签。不打的话文件全是 unlabeled，谷歌服务等 App 读 possible / online 被拒
-	if sock := s.cmdSock(name); sock != "" {
+	sock := s.cmdSock(name)
+	if sock != "" {
 		for _, e := range entries {
 			if e.IsDir() && !mounted[targets[e.Name()]] {
 				if out, err := s.run.Run(ctx, s.cfg.InitHelper, "pp-cmdc", sock, "--", phonecmd.LabelTreeCmd, fakeMount, fakeMount+"/"+e.Name(), fakefs.CPUTreeLabel); err != nil {
@@ -359,6 +360,13 @@ func (s *Service) applyFakes(ctx context.Context, id string) {
 			if out, err := s.run.Run(ctx, "docker", "exec", name, "mv", fakeMount+"/"+e.Name(), src); err != nil {
 				skipped = append(skipped, fmt.Sprintf("%s（挪中转失败：%s）", target, out))
 				continue
+			}
+		}
+		if !e.IsDir() && sock != "" {
+			// 单个文件：挂之前先打成目标真文件的标签，别让 App 在「挂上了、还没补标签」那一两秒里读被拒（踩坑 #263）。
+			// 老版本小助手不认这个命令就报错，照旧靠下面挂完后的 relabelPhone 补。
+			if out, err := s.run.Run(ctx, s.cfg.InitHelper, "pp-cmdc", sock, "--", phonecmd.LabelLikeCmd, src, target); err != nil {
+				log.Printf("手机 %s：%s 挂前打标签失败：%v %s", id, target, err, strings.TrimSpace(out))
 			}
 		}
 		if out, err := s.run.Run(ctx, "docker", "exec", name, "mount", "-o", "bind", src, target); err != nil {

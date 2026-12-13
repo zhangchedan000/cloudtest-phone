@@ -273,6 +273,19 @@ func LabelTree(mp, dir, ctx string) (int, error) {
 	return n, err
 }
 
+// LabelLike 把 src 打成和 ref 一样的标签。管家把单个伪造文件挂到 /proc、/sys 之前用：中转目录里的文件带的是
+// /data 的标签，以前是「先挂、后补标签」，中间这一两秒里开机正在启动的 App 读它（比如 boot_id）会被 SELinux
+// 拒绝——libcutils 读不到 boot_id 就认不出系统发来的共享内存，bindApplication 直接丢掉，App 卡 15 秒
+// 「failed to complete startup」，期间收到配置变更 / 广播就空指针崩（踩坑 #263）。挂之前 ref 还是真文件，
+// 标签就是内核定的那个（和挂后 LabelBinds 照新挂 proc / sysfs 打的一致）。
+func LabelLike(src, ref string) error {
+	ctx := lgetxattr(ref)
+	if ctx == "" {
+		return fmt.Errorf("%s 读不到标签", ref)
+	}
+	return lsetxattr(src, ctx)
+}
+
 func label(boot bool) (int, error) {
 	l, err := LoadLabeler(FileContextFiles)
 	if err != nil {

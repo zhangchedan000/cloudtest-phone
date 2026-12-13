@@ -33,6 +33,9 @@ const RelabelCmd = "__pp_relabel"
 // LabelTreeCmd 小助手的内置命令：__pp_labeltree <只读挂载点> <目录> <标签>，把目录里所有东西打成同一个标签。
 const LabelTreeCmd = "__pp_labeltree"
 
+// LabelLikeCmd 小助手的内置命令：__pp_labellike <源文件> <参照文件>，把源文件打成参照文件的标签（挂载前用，踩坑 #263）。
+const LabelLikeCmd = "__pp_labellike"
+
 type request struct {
 	Args []string `json:"args"`
 	Env  []string `json:"env,omitempty"`
@@ -148,6 +151,15 @@ func handle(c net.Conn) {
 		n, err := LabelTree(req.Args[1], req.Args[2], req.Args[3])
 		msg, code := fmt.Sprintf("打了 %d 个标签\n", n), byte(0)
 		if err != nil {
+			msg, code = err.Error()+"\n", 1
+		}
+		_ = writeFrame(c, &mu, 'O', []byte(msg))
+		_ = writeFrame(c, &mu, 'X', []byte{0, 0, 0, code})
+		return
+	}
+	if req.Args[0] == LabelLikeCmd && len(req.Args) == 3 {
+		msg, code := "ok\n", byte(0)
+		if err := LabelLike(req.Args[1], req.Args[2]); err != nil {
 			msg, code = err.Error()+"\n", 1
 		}
 		_ = writeFrame(c, &mu, 'O', []byte(msg))
