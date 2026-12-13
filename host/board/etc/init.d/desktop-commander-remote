@@ -11,7 +11,8 @@ respawn_delay=5
 respawn_max=0
 
 export HOME="/root"
-export PATH="/usr/local/bin:/usr/bin:/bin:/sbin:/usr/sbin"
+# 只能往前加：整个覆盖会丢掉 OpenRC 的 /usr/libexec/rc/bin（ebegin/eend…），服务起不来（踩坑 #262）
+export PATH="/usr/local/bin:$PATH"
 
 depend() {
     need net
