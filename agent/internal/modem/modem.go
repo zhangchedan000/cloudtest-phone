@@ -62,6 +62,12 @@ var HeartbeatEvery = 10 * time.Second
 
 func (m *Modem) ranchu() bool { return m.spec.Dialect == DialectRanchu }
 
+// SIMReady 问「SIM 卡现在算不算就绪」（踩坑 #263）。默认总是就绪；手机里的 vendor.sensord 会换成「开机完成后才就绪」：
+// SIM 一就绪框架就按卡改 mcc/mnc 配置、推给所有进程，正赶上开机时一大批 App 进程刚起、还没 bindApplication，
+// 它们收到配置变化 / 广播就空指针崩（ClientTransactionListenerController / Instrumentation.onException）。
+// 没就绪时 AT+CPIN? 回「SIM 忙」（+CME ERROR: 14），RIL 过一秒再问，和真机开机后卡才读出来一样。
+var SIMReady = func() bool { return true }
+
 func New(spec Spec, w io.Writer) *Modem {
 	return &Modem{spec: spec, cfun: 1, w: w}
 }
@@ -194,6 +200,9 @@ func (m *Modem) one(c string) (res []string, ok bool) {
 	case strings.HasPrefix(up, "E") || strings.HasPrefix(up, "S0") || strings.HasPrefix(up, "Q") || strings.HasPrefix(up, "V"):
 		return nil, true
 	case up == "+CPIN?":
+		if !SIMReady() {
+			return []string{"+CME ERROR: 14"}, false
+		}
 		return []string{"+CPIN: READY"}, true
 	case up == "+CFUN?":
 		m.mu.Lock()

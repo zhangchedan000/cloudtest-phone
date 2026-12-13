@@ -127,6 +127,7 @@ func runSensors() {
 		}
 	}
 	// 基带和 SIM 卡（踩坑 #65）：rild 连 /dev/ttyC0，这里扮演基带
+	modem.SIMReady = simReadyAfterBoot(time.Now()) // 开机完成后才让 SIM 就绪（踩坑 #263）
 	if spec.Modem != nil {
 		if master, slave, err := sensors.SetupModem(); err != nil {
 			fmt.Fprintf(os.Stderr, "vendor.sensord：基带没配好：%v\n", err)
@@ -298,5 +299,24 @@ func bridgeBT(master, slave *os.File) {
 		mu.Unlock()
 		c.Close()
 		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+// simReadyAfterBoot SIM 就绪的时机（踩坑 #263）：sys.boot_completed=1 之后再等 3 秒；
+// 万一一直读不到开机完成（属性区读不了等），从基带起来算最多等 90 秒，绝不让卡一直读不出来。
+func simReadyAfterBoot(start time.Time) func() bool {
+	var bootAt atomic.Int64
+	return func() bool {
+		now := time.Now()
+		if now.Sub(start) > 90*time.Second {
+			return true
+		}
+		if t := bootAt.Load(); t != 0 {
+			return now.UnixNano()-t >= int64(3*time.Second)
+		}
+		if v, ok := props.Get("sys.boot_completed"); ok && strings.TrimSpace(v) == "1" {
+			bootAt.Store(now.UnixNano())
+		}
+		return false
 	}
 }
