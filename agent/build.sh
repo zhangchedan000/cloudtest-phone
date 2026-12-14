@@ -9,6 +9,9 @@ cp -r "$root/profiles" internal/assets/profiles
 # 导入机型包要用的脚本（管理页「导入机型包」由管家调 python3 跑）
 mkdir -p internal/assets/tools && cp "$root/host/models/import-model.py" "$root/host/extract-buildprops.py" internal/assets/tools/
 # 主音频 HAL 随管家打包。交叉编译机器可以先运行 host/build-audio-hal.sh。
+if [ "${PP_AUDIO_PREBUILT:-0}" != 1 ] || [ "${PP_CAMERA_PREBUILT:-0}" != 1 ]; then
+    source "$root/host/android-toolchain.sh"
+fi
 if [ "${PP_AUDIO_PREBUILT:-0}" != 1 ]; then bash "$root/host/build-audio-hal.sh"; fi
 for abi in lib lib64; do
     cp "$root/host/audio/out/$abi/audio.primary.default.so" "internal/assets/tools/audio-$abi.so"

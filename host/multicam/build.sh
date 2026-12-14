@@ -4,7 +4,8 @@ cd "$(dirname "$0")"
 mkdir -p out
 # Link against platform libc++, JsonCpp and the matching emulator HWL from
 # the image. These empty link-time sonames are never packaged.
-tc="${PP_NDK:-$HOME/.cache/ndk/android-ndk-r27c}/toolchains/llvm/prebuilt/linux-x86_64"
+source ../android-toolchain.sh
+tc="$PP_NDK/toolchains/llvm/prebuilt/linux-x86_64"
 # CI may use the system clang++ with only the Android sysroot and runtime installed.
 resdir=$(ls -d "$tc"/lib/clang/*/ | sort -V | tail -1)
 cc=(clang++ --target=aarch64-linux-android35 --sysroot="$tc/sysroot" -resource-dir "${resdir%/}" -std=c++17 -Iinclude -O2 -fPIC -fno-exceptions -fno-rtti -nostdlib++ -fuse-ld=lld)
