@@ -36,8 +36,20 @@ echo "  ·  CPU：$cores 核（CPU part：$parts）"
 mem_gb=$(awk '/MemTotal/{printf "%.0f", $2/1024/1024}' /proc/meminfo)
 [ "$mem_gb" -ge 15 ] && ok "内存 ${mem_gb} GB" || wa "内存 ${mem_gb} GB（建议 ≥16 GB，一台云手机默认 3 GB）"
 if ls /dev/nvme*n1 >/dev/null 2>&1; then ok "有 NVMe 固态：$(ls /dev/nvme*n1 | tr '\n' ' ')"; else wa "没看到 NVMe 固态（只用 eMMC / SD 卡会很慢）"; fi
-free_gb=$(df -BG --output=avail / | tail -1 | tr -dc 0-9)
-[ "$free_gb" -ge 50 ] && ok "系统盘剩余 ${free_gb} GB" || wa "系统盘剩余 ${free_gb} GB（每个安卓镜像 2 GB 多，每台手机数据几 GB）"
+# 系统、Docker 和云手机数据可能在不同分区。兼容 Alpine 的 BusyBox df。
+disk_space() {
+  local title=$1 path=$2 min_mib=$3 free_kib free_mib
+  free_kib=$(df -Pk "$path" 2>/dev/null | awk 'NR==2 {print $4}')
+  if ! [[ $free_kib =~ ^[0-9]+$ ]]; then wa "$title（$path）无法读取可用空间"; return; fi
+  free_mib=$((free_kib / 1024))
+  if (( free_mib >= min_mib )); then ok "$title（$path）剩余 $free_mib MiB"
+  else wa "$title（$path）剩余 $free_mib MiB，建议预留至少 $min_mib MiB"; fi
+}
+disk_space "系统分区" / 1024
+docker_dir=$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)
+if [ -n "$docker_dir" ]; then disk_space "Docker 存储" "$docker_dir" 51200
+else wa "未查到 Docker 实际存储目录，无法判断镜像可用空间"; fi
+if [ -n "${PP_DATA_DIR:-}" ]; then disk_space "云手机数据" "$PP_DATA_DIR" 51200; fi
 temps=""
 for z in /sys/class/thermal/thermal_zone*/temp; do [ -r "$z" ] && temps="$temps $(( $(cat "$z") / 1000 ))°C"; done
 [ -n "$temps" ] && echo "  ·  温度：$temps（空闲时超过 70°C 要加散热）" || echo "  ·  温度：读不到"
@@ -63,7 +75,26 @@ kconf() {
   esac
 }
 kconf CONFIG_ANDROID_BINDER_IPC   "binder（安卓进程之间通信，Redroid 必须）" 1
-kconf CONFIG_ANDROID_BINDERFS     "binderfs（每台云手机独立的 binder，必须）" 1
+# Q1 使用从 binder1 开始的连续字符设备，每个槽位需要三个不同的设备。
+# 同时核对 sysfs 名称和设备号，拒绝把重复链接或普通文件算成新槽位。
+binder_slots() {
+  local i dev major minor key seen=" "
+  for ((i=1; i<=768; i++)); do
+    dev="/dev/binder$i"
+    [[ -c "$dev" && -r "/sys/class/misc/binder$i/dev" ]] || break
+    IFS=: read -r major minor < "/sys/class/misc/binder$i/dev" || break
+    key=$(stat -Lc '%t:%T' "$dev" 2>/dev/null) || break
+    [[ "$key" == "$(printf '%x:%x' "$major" "$minor")" && "$seen" != *" $key "* ]] || break
+    seen+="$key "
+  done
+  echo $(((i-1)/3))
+}
+slots=$(binder_slots)
+if (( slots > 0 )); then
+  ok "独立 Binder 字符设备可分配 $slots 组（每台 3 个，仍受内存等限制）"
+else
+  kconf CONFIG_ANDROID_BINDERFS "binderfs（没有独立 Binder 字符设备时需要）" 1
+fi
 kconf CONFIG_PSI                  "PSI（安卓内存回收用）" 0
 kconf CONFIG_MEMFD_CREATE         "memfd（代替 ashmem）" 1
 kconf CONFIG_INPUT_UINPUT        "uinput（虚拟触摸屏，以后做多点触控用）" 0
@@ -77,6 +108,7 @@ kconf CONFIG_NETFILTER_XT_TARGET_TPROXY "iptables TPROXY（网络模块备用）
 kconf CONFIG_MAC80211_HWSIM       "虚拟无线网卡（手机里显示连着 WiFi、网卡叫 wlan0；没有就照常用有线网）" 0
 kconf CONFIG_TIME_NS             "时间命名空间（云手机开机时长从 0 开始，不暴露宿主机开了多久；没有就照常开机、只是开机时长是宿主机的）" 0
 if grep -qw binder /proc/filesystems; then ok "binderfs 已能挂载（/proc/filesystems 里有 binder）"
+elif (( slots > 0 )); then echo "  ·  未提供 binderfs，使用独立设备分配 Binder。"
 elif modprobe -n binder_linux 2>/dev/null; then wa "binderfs 要先加载模块 binder_linux（host/setup-host.sh 会处理）"
 else wa "/proc/filesystems 里没有 binder"; fi
 if [ -f /sys/fs/cgroup/cgroup.controllers ]; then ok "cgroup v2"; else wa "不是 cgroup v2（Docker 也能用，资源限制可能不准）"; fi

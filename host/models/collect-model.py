@@ -126,6 +126,14 @@ def main():
         w("features.txt", sh(serial, "pm list features"))
         w("storage.txt", sh(serial, "df -k /data 2>&1"))
         w("libraries.txt", sh(serial, "pm list libraries"))
+        # 只采集主音频策略与声卡名称，不记录当前外设、蓝牙地址或通话信息。
+        for f in ("primary_audio_policy_configuration.xml", "audio_policy_configuration.xml"):
+            xml = sh(serial, "cat /vendor/etc/" + f + " 2>/dev/null")
+            if "<module" in xml:
+                w("audio/" + f, xml)
+        cards = sh(serial, "cat /proc/asound/cards 2>/dev/null")
+        if cards:
+            w("audio/cards.txt", cards)
         w("input.txt", sh(serial, "getevent -i 2>/dev/null | head -300; dumpsys input 2>/dev/null | grep -A3 'Device [0-9]*:' | head -200"))
         for p in sh(serial, "ls /vendor/etc/media_codecs*.xml /system/etc/media_codecs*.xml /odm/etc/media_codecs*.xml 2>/dev/null").split():
             w("codecs/" + p.lstrip("/").replace("/", "."), adb(serial, "exec-out", "cat " + shlex.quote(p), binary=True))

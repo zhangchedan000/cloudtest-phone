@@ -2,8 +2,10 @@ package phones
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"log"
 	"math"
 	"os"
@@ -22,13 +24,42 @@ import (
 
 // CameraInfo 真机一个摄像头（机型包导入的）。
 type CameraInfo struct {
-	Facing       string    `json:"facing"` // back / front
-	Width        int       `json:"width"`  // 传感器像素（最大分辨率）
-	Height       int       `json:"height"`
-	FocalLengths []float64 `json:"focalLengths,omitempty"`
-	Apertures    []float64 `json:"apertures,omitempty"`
-	Orientation  int       `json:"orientation,omitempty"`
-	PhysicalSize []float64 `json:"physicalSize,omitempty"` // 毫米
+	CameraID       string `json:"cameraId,omitempty"`
+	ParentID       string `json:"parentId,omitempty"`
+	hasOrientation bool
+	Facing         string    `json:"facing"` // back / front
+	Width          int       `json:"width"`  // 传感器像素（最大分辨率）
+	Height         int       `json:"height"`
+	FocalLengths   []float64 `json:"focalLengths,omitempty"`
+	Apertures      []float64 `json:"apertures,omitempty"`
+	Orientation    int       `json:"orientation,omitempty"`
+	PhysicalSize   []float64 `json:"physicalSize,omitempty"` // 毫米
+}
+
+// Some front cameras explicitly report a zero-degree rotation.
+func (c *CameraInfo) UnmarshalJSON(b []byte) error {
+	type plain CameraInfo
+	var v struct {
+		plain
+		Rotation *int `json:"orientation"`
+		ID       any  `json:"cameraId"`
+		Parent   any  `json:"parentId"`
+	}
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
+	}
+	*c = CameraInfo(v.plain)
+	if v.ID != nil {
+		c.CameraID = fmt.Sprint(v.ID)
+	}
+	if v.Parent != nil {
+		c.ParentID = fmt.Sprint(v.Parent)
+	}
+	if v.Rotation != nil && (*v.Rotation == 0 || *v.Rotation == 90 || *v.Rotation == 180 || *v.Rotation == 270) {
+		c.Orientation = *v.Rotation
+		c.hasOrientation = true
+	}
+	return nil
 }
 
 // 没录摄像头的机型用的一般值（常见 1200 万 / 800 万）
@@ -83,7 +114,7 @@ func cameraConfig(base map[string][]string, c CameraInfo) map[string][]string {
 			out["android.lens.info.availableApertures"] = append(out["android.lens.info.availableApertures"], fstr(a))
 		}
 	}
-	if c.Orientation != 0 {
+	if c.hasOrientation || c.Orientation != 0 {
 		out["android.sensor.orientation"] = []string{strconv.Itoa(c.Orientation)}
 	}
 	if w < 640 || h < 480 || w > 12000 || h > 12000 {
@@ -137,12 +168,12 @@ func cameraConfig(base map[string][]string, c CameraInfo) map[string][]string {
 	return out
 }
 
-// pickCamera 机型里这个朝向的第一个摄像头；没有用一般值。
+// pickCamera 选择基础前后摄，供原生双摄和扩展初始化使用。
 func pickCamera(m *Model, facing string) CameraInfo {
 	if m != nil {
 		for _, c := range m.Cameras {
 			if c.Facing == facing && c.Width > 0 {
-				if c.Orientation == 0 {
+				if !c.hasOrientation && c.Orientation == 0 {
 					c.Orientation = defaultCameras[facing].Orientation
 				}
 				return c
@@ -182,5 +213,91 @@ func (s *Service) cameraBinds(ctx context.Context, id, image string, m *Model) [
 		}
 		binds = append(binds, p+":/vendor/etc/config/emu_camera_"+facing+".json:ro")
 	}
+	list := cameraList(base, m)
+	if len(list) > 0 && !(len(list) == 2 && list[0]["android.lens.facing"][0] == "BACK" && list[1]["android.lens.facing"][0] == "FRONT") {
+		extra, err := s.multiCameraBinds(ctx, image, dir, list)
+		if err != nil {
+			log.Printf("手机 %s：多摄配置失败，保留基础前后摄：%v", id, err)
+		} else {
+			binds = append(binds, extra...)
+		}
+	}
 	return binds
+}
+
+// The emulator normally publishes only two cameras. Its HWL extension reads
+// this list in device order, including separate lenses of the same facing.
+func cameraList(base map[string][]string, m *Model) []map[string][]string {
+	if m == nil {
+		return nil
+	}
+	var out []map[string][]string
+	for _, c := range m.Cameras {
+		defaults, ok := defaultCameras[c.Facing]
+		if !ok || c.Width <= 0 || c.Height <= 0 {
+			continue
+		}
+		if !c.hasOrientation && c.Orientation == 0 {
+			c.Orientation = defaults.Orientation
+		}
+		out = append(out, cameraConfig(base, c))
+	}
+	return out
+}
+
+// The extension uses the C++ interface of these two AOSP emulator builds.
+// Unknown builds retain the stock provider instead of risking an ABI mismatch.
+func compatibleCameraHWL(data []byte) bool {
+	switch fmt.Sprintf("%x", sha256.Sum256(data)) {
+	case "6ba48b23e97c4a9b10b22f4a873f4f9da3297f27d36770158f16d9eebb436991",
+		"e9566298975e3346c5c5a797f0a96bf48f5901b2391fae4b56b58e9befb8cb83":
+		return true
+	}
+	return false
+}
+
+const cameraHWL = "/vendor/lib64/libgooglecamerahwl_impl.so"
+
+func (s *Service) multiCameraBinds(ctx context.Context, image, dir string, list []map[string][]string) ([]string, error) {
+	if len(list) > 32 {
+		return nil, fmt.Errorf("镜头数量 %d 超过上限 32", len(list))
+	}
+	if s.cfg.Tools == nil {
+		return nil, fmt.Errorf("管家没有相机模块")
+	}
+	module, err := fs.ReadFile(s.cfg.Tools, "libprism_camera.so")
+	if err != nil {
+		return nil, err
+	}
+	mods, err := s.hwModules(ctx, image, map[string]string{"lib64/libgooglecamerahwl_impl": cameraHWL})
+	if err != nil {
+		return nil, err
+	}
+	backend, err := os.ReadFile(mods["lib64/libgooglecamerahwl_impl"])
+	if err != nil {
+		return nil, err
+	}
+	if !compatibleCameraHWL(backend) {
+		return nil, fmt.Errorf("未验证的相机模块版本")
+	}
+	conf, err := json.Marshal(list)
+	if err != nil {
+		return nil, err
+	}
+	var binds []string
+	for _, part := range []struct {
+		name, path string
+		data       []byte
+	}{
+		{"prism_cameras.json", "/vendor/etc/config/prism_cameras.json", conf},
+		{"libprism_camera_base.so", "/vendor/lib64/libprism_camera_base.so", backend},
+		{"libprism_camera.so", cameraHWL, module},
+	} {
+		p := filepath.Join(dir, part.name)
+		if err := os.WriteFile(p, part.data, 0644); err != nil {
+			return nil, err
+		}
+		binds = append(binds, p+":"+part.path+":ro")
+	}
+	return binds, nil
 }

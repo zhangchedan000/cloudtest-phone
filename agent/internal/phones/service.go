@@ -1095,6 +1095,13 @@ func (s *Service) startLocked(ctx context.Context, id string) error {
 	binds = append(binds, s.nfcDisableBinds(p.ID, p.AndroidVersion)...) // A14 老 NFC 栈没硬件会崩溃死循环（踩坑 #202）
 	binds = append(binds, s.sensorShimBinds(ctx, p.ID, image, s.model(p.ModelID))...)
 	binds = append(binds, s.codecBinds(ctx, p.ID, image, s.model(p.ModelID))...)
+	if s.imageLabel(ctx, image, "prism.audio") == "1" {
+		audio, err := s.audioBinds(p.ID, s.model(p.ModelID), byKey)
+		if err != nil {
+			return fmt.Errorf("准备音频配置：%w", err)
+		}
+		binds = append(binds, audio...)
+	}
 	binds = append(binds, s.cameraBinds(ctx, p.ID, image, s.model(p.ModelID))...)
 	bootArgs = append(bootArgs, dProps...) // ro.hardware.egl：原 build.prop 里没有，只能走开机参数（比镜像 gpu_config.sh 设的 mali 早）
 	// ro.board.platform（踩坑 #153）：以前一直空着（#12：在云服务器上和 ro.hardware 一起改成芯片名开不了机）。现在 ro.hardware 单独处理
@@ -1144,6 +1151,7 @@ func (s *Service) startLocked(ctx context.Context, id string) error {
 		spec.RealNames = s.imageLabel(ctx, image, "prism.names") == "1"
 		entrypoint = withSensors(entrypoint, spec)
 	}
+	labels := map[string]string{"prism-phone": "1", "prism-phone.id": p.ID, "prism-phone.binder": strconv.Itoa(binderSlot)}
 	if entrypoint != nil {
 		// 启动器不再用开机只读 bind：那种挂载会被 zygote 复制进每个 App 的挂载命名空间、系统视角删不掉
 		// （踩坑 #238）。/data 就是宿主机 dataDir，直接把启动器拷成里面的普通文件；开机入口照常执行它，
@@ -1151,6 +1159,7 @@ func (s *Service) startLocked(ctx context.Context, id string) error {
 		if err := placeLauncher(s.cfg.InitHelper, filepath.Join(dataDir, filepath.Base(initMount))); err != nil {
 			return fmt.Errorf("放置启动器：%w", err)
 		}
+		labels["prism-phone.shutdown"] = "init"
 		if b := s.selinuxBind(ctx, p.ID, image, entrypoint); b != "" {
 			binds = append(binds, b)
 			s.writeBindPaths(p.ID, binds)
@@ -1161,7 +1170,7 @@ func (s *Service) startLocked(ctx context.Context, id string) error {
 		Name:       name,
 		Image:      image,
 		Cmd:        bootArgs,
-		Labels:     map[string]string{"prism-phone": "1", "prism-phone.id": p.ID, "prism-phone.binder": strconv.Itoa(binderSlot)},
+		Labels:     labels,
 		Binds:      binds,
 		MemoryMB:   memLimit,
 		NanoCPUs:   int64(s.cfg.CPUs * 1e9),
@@ -1234,6 +1243,17 @@ func (s *Service) stopLocked(ctx context.Context, id string) error {
 	}
 	name := containerName(id)
 	s.unpauseIfPaused(ctx, name) // 待机中的先解冻，不然下面广播关机的 exec 会卡在冻住的容器上
+	// 旧容器保留原停止方式。新容器只有在 init 的挂载空间已隔离 SysRq 时
+	// 才发送 SIGTERM，避免 Android 卸载超时的兜底操作影响宿主机。
+	info, err := s.docker.InspectContainer(ctx, name)
+	if err != nil && !docker.IsNotFound(err) {
+		return err
+	}
+	if info != nil && info.State.Running && info.Config.Labels["prism-phone.shutdown"] == "init" {
+		if err := ensureShutdownIsolation(info.State.Pid); err != nil {
+			return fmt.Errorf("容器关机隔离未就绪：%w", err)
+		}
+	}
 	// 体面关机：先广播关机 intent（App 有机会存数据）、sync 刷盘，再停容器。
 	// 否则 docker stop 到点直接 SIGKILL，相当于硬断电，App 没存的数据会丢。
 	// 尽力而为，失败忽略（可能本来就没在运行）；超时给够、再停容器时也多给几秒。
@@ -1242,7 +1262,7 @@ func (s *Service) stopLocked(ctx context.Context, id string) error {
 		"am broadcast -a android.intent.action.ACTION_SHUTDOWN >/dev/null 2>&1; sync")
 	cancel()
 	s.beforeStopWifi(ctx, id)
-	err := s.docker.StopContainer(ctx, name, 25)
+	err = s.docker.StopContainer(ctx, name, 25)
 	s.teardownWifi(ctx, id)
 	s.stopBT(ctx, id)
 	if docker.IsNotFound(err) {

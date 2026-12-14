@@ -49,6 +49,9 @@ func TestStartWrapsEntrypointWithInitHelper(t *testing.T) {
 			t.Fatalf("缺 binder bind %s：%v", b, spec.Binds)
 		}
 	}
+	if spec.Labels["prism-phone.shutdown"] != "init" {
+		t.Fatal("缺容器关机隔离标记")
+	}
 	// 启动器不再是 bind，而是拷进 dataDir 的普通文件
 	if strings.Contains(strings.Join(spec.Binds, " "), ":/data/.ppi") {
 		t.Fatalf("启动器不该再用 bind：%v", spec.Binds)

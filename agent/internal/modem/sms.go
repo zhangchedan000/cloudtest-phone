@@ -33,18 +33,27 @@ func (m *Modem) InjectSMS(sender, text string) error {
 			end = len(runes)
 		}
 		pdu := deliverPDU(sender, string(runes[i:end]), now)
-		m.pushCMT(pdu)
+		if err := m.pushCMT(pdu); err != nil {
+			return fmt.Errorf("写入短信通知：%w", err)
+		}
 	}
 	return nil
 }
 
 // pushCMT 主动上报一条新短信（+CMT 和 PDU 必须是紧挨着的两行，不能像普通回复那样中间夹空行）。
-func (m *Modem) pushCMT(pduHex string) {
+func (m *Modem) pushCMT(pduHex string) error {
 	// 长度 = 去掉 SMSC 那一段后的 TPDU 字节数。SMSC 这里是 "00"（1 字节，用默认短信中心）。
 	tpduLen := (len(pduHex) - 2) / 2
 	m.wmu.Lock()
 	defer m.wmu.Unlock()
-	_, _ = fmt.Fprintf(m.w, "\r\n+CMT: ,%d\r\n%s\r\n", tpduLen, pduHex)
+	// Android 16 AtResponse::CMT::parse 直接读整数和 CR，再读十六进制到下一个 CR。
+	// 旧 RIL 的空 alpha 字段（逗号）或 LF 都会让 ranchu 报解析错误并退出。
+	if m.ranchu() {
+		_, err := fmt.Fprintf(m.w, "+CMT: %d\r%s\r", tpduLen, pduHex)
+		return err
+	}
+	_, err := fmt.Fprintf(m.w, "\r\n+CMT: ,%d\r\n%s\r\n", tpduLen, pduHex)
+	return err
 }
 
 // deliverPDU 拼一条 SMS-DELIVER 的 PDU（十六进制大写）：SMSC + 首字节 + 发件号 + PID + DCS(UCS2) + 时间 + 正文。

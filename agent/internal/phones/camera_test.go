@@ -1,6 +1,7 @@
 package phones
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -48,5 +49,44 @@ func TestPickCameraDefaults(t *testing.T) {
 	}
 	if c := pickCamera(m, "front"); c.Width != 3264 {
 		t.Fatalf("没录前摄用一般值：%+v", c)
+	}
+}
+
+func TestCameraList(t *testing.T) {
+	base, err := parseCameraJSON([]byte(emuBack))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m Model
+	if err := json.Unmarshal([]byte(`{"cameras":[
+ {"cameraId":"0","facing":"back","width":4096,"height":3072,"focalLengths":[5.59]},
+ {"cameraId":1,"facing":"front","width":2304,"height":1728,"orientation":0},
+ {"cameraId":"2","facing":"back","width":4096,"height":3072,"focalLengths":[5.59]},
+ {"cameraId":"3","facing":"back","width":3200,"height":2400,"focalLengths":[1.68]},
+ {"cameraId":"4","facing":"front","width":3008,"height":2080}
+ ]}`), &m); err != nil {
+		t.Fatal(err)
+	}
+	cams := cameraList(base, &m)
+	if len(cams) != 5 || m.Cameras[1].CameraID != "1" {
+		t.Fatalf("%+v", m.Cameras)
+	}
+	for i, want := range []string{"BACK", "FRONT", "BACK", "BACK", "FRONT"} {
+		if cams[i]["android.lens.facing"][0] != want {
+			t.Fatal(i, want)
+		}
+	}
+	if cams[1]["android.sensor.orientation"][0] != "0" || cams[4]["android.sensor.orientation"][0] != "270" {
+		t.Fatal("orientation")
+	}
+	if cams[3]["android.lens.info.availableFocalLengths"][0] != "1.68" {
+		t.Fatal("lens")
+	}
+	cams[2]["android.sensor.info.pixelArraySize"][0] = "1000"
+	if cams[0]["android.sensor.info.pixelArraySize"][0] != "4096" {
+		t.Fatal("shared metadata")
+	}
+	if compatibleCameraHWL([]byte("unknown")) {
+		t.Fatal("unsupported ABI")
 	}
 }

@@ -47,6 +47,9 @@ func main() {
 	}
 	// 容器里的启动器模式（开机时长归零，见 timens 包）：不跑管家，建好时间命名空间就 exec 安卓 init。
 	if len(os.Args) > 2 && os.Args[1] == "pp-init" {
+		if err := prepareContainerInit(); err != nil {
+			log.Printf("pp-init：不能启用容器关机，保留原有停止方式：%v", err)
+		}
 		args := os.Args[2:]
 		skipTimens := false
 		seMode := ""

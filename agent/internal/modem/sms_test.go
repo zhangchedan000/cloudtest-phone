@@ -37,3 +37,19 @@ func TestInjectAbsentFails(t *testing.T) {
 		t.Fatal("没插卡应该报错")
 	}
 }
+
+func TestCMTFraming(t *testing.T) {
+	for _, tc := range []struct{ dialect, want string }{
+		{DialectRanchu, "+CMT: 3\r0004ABCD\r"},
+		{"", "\r\n+CMT: ,3\r\n0004ABCD\r\n"},
+	} {
+		var out strings.Builder
+		m := New(Spec{Dialect: tc.dialect}, &out)
+		if err := m.pushCMT("0004ABCD"); err != nil {
+			t.Fatal(err)
+		}
+		if out.String() != tc.want {
+			t.Errorf("%q: got %q, want %q", tc.dialect, out.String(), tc.want)
+		}
+	}
+}

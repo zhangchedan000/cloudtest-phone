@@ -661,53 +661,153 @@ def codecs_of(pkg):
     return out
 
 
-def cameras_of(pkg):
-    """真机摄像头：[{facing: back/front, width, height, focalLengths, apertures, orientation, physicalSize}]，每个朝向只要第一个。
-    魔云腾三种写法：camera.json {"camera": [{facing 0 前 / 1 后, focalLengths, apertures, streamConfigurationMap [[宽, 高]]}]}；
-    camera.json [{facing "BACK", characteristics {整套 CameraCharacteristics}}]；device_info.json 的 camera.cameras [{facing, supportedSizes}]。"""
-    out = {}
-    def num(v):
-        try:
-            return float(v)
-        except (TypeError, ValueError):
-            return None
-    def add(facing, w, h, fl=None, ap=None, ori=None, phys=None):
-        facing = {"0": "front", "1": "back", "FRONT": "front", "BACK": "back"}.get(str(facing).upper() if not str(facing).isdigit() else str(facing), str(facing).lower())
-        if facing not in ("back", "front") or facing in out or not w or not h:
-            return
-        c = {"facing": facing, "width": int(w), "height": int(h)}
-        if fl: c["focalLengths"] = [round(x, 4) for x in (num(v) for v in fl) if x]
-        if ap: c["apertures"] = [round(x, 3) for x in (num(v) for v in ap) if x]
-        if ori is not None and num(ori) is not None: c["orientation"] = int(num(ori))
-        if phys and len(phys) == 2 and all(num(v) for v in phys): c["physicalSize"] = [round(num(v), 4) for v in phys]
-        out[facing] = c
-    try:
-        j = json.loads(pkg.text("camera.json") or "null")
-    except ValueError:
-        j = None
-    if isinstance(j, dict) and isinstance(j.get("camera"), list):
-        for c in j["camera"]:
-            sizes = [s for s in (c.get("streamConfigurationMap") or []) if isinstance(s, list) and len(s) == 2]
-            if sizes:
-                w, h = max(sizes, key=lambda s: s[0] * s[1])
-                add(c.get("facing"), w, h, c.get("focalLengths"), c.get("apertures"))
-    elif isinstance(j, list):
-        for c in j:
-            ch = (c or {}).get("characteristics") or {}
-            if c.get("parent_id", -1) not in (-1, None):
+def audio_profile(raw):
+    """只导入主音频模块支持的参数。外接设备的连接状态和端口 ID 由 Android 分配。"""
+    if not isinstance(raw, dict):
+        return {}
+    result = {}
+    for key in ("driverName", "author"):
+        value = raw.get(key)
+        if isinstance(value, str) and value.strip():
+            result[key] = " ".join(value.split())[:120]
+    for key in ("earpiece", "wiredHeadset", "bluetoothSco"):
+        if isinstance(raw.get(key), bool):
+            result[key] = raw[key]
+    mics = raw.get("microphones", raw.get("mirInfo", []))
+    if isinstance(mics, list):
+        for m in mics[:64]:
+            if not isinstance(m, dict) or m.get("type", 15) != 15:
                 continue
-            pa = ch.get("android.sensor.info.pixelArraySize") or []
-            if len(pa) == 2:
-                add(c.get("facing") or (ch.get("android.lens.facing") or [""])[0], num(pa[0]), num(pa[1]),
-                    ch.get("android.lens.info.availableFocalLengths"), ch.get("android.lens.info.availableApertures"),
-                    (ch.get("android.sensor.orientation") or [None])[0], ch.get("android.sensor.info.physicalSize"))
-    if not out:
-        for c in ((device_info(pkg).get("camera") or {}).get("cameras") or []):
-            sizes = [tuple(int(x) for x in s.split("x")) for s in (c.get("supportedSizes") or []) if re.match(r"^\d+x\d+$", str(s))]
-            if sizes:
-                w, h = max(sizes, key=lambda s: s[0] * s[1])
-                add(c.get("facing"), w, h)
-    return [out[k] for k in ("back", "front") if k in out]
+            name = m.get("description")
+            if not isinstance(name, str) or not name.strip():
+                continue
+            mic = {"description": " ".join(name.split())[:64]}
+            for key, limit in (("location", 3), ("directionality", 5)):
+                x = m.get(key)
+                if type(x) is int and 0 <= x <= limit:
+                    mic[key] = x
+            for key in ("minSpl", "maxSpl", "sensitivity"):
+                x = m.get(key)
+                if type(x) in (int, float) and -500 <= x <= 500:
+                    mic[key] = x
+            if m.get("address") in ("bottom", "back"):
+                mic["address"] = m["address"]
+            elif m.get("getInternalDeviceType") in (-2147483520, 2147483776):
+                mic["address"] = "back"
+            elif m.get("getInternalDeviceType") in (-2147483644, 2147483652):
+                mic["address"] = "bottom"
+            result.setdefault("microphones", []).append(mic)
+            if len(result["microphones"]) == 32:
+                break
+    return result
+
+
+def audio_of(pkg):
+    import xml.etree.ElementTree as ET
+    data = {}
+    for f in ("primary_audio_policy_configuration.xml", "audio_policy_configuration.xml"):
+        text = pkg.text("audio/" + f) or pkg.text(f)
+        if not text or len(text) > 262144 or "<!DOCTYPE" in text:
+            continue
+        try:
+            root = ET.fromstring(text)
+        except ET.ParseError:
+            continue
+        ports = {port.get("type", "") for mod in root.iter("module") if mod.get("name") == "primary"
+                 for port in mod.findall("devicePorts/devicePort")}
+        if "AUDIO_DEVICE_OUT_SPEAKER" in ports:
+            data.update(earpiece="AUDIO_DEVICE_OUT_EARPIECE" in ports,
+                        wiredHeadset=any(t.startswith("AUDIO_DEVICE_OUT_WIRED_") for t in ports),
+                        bluetoothSco=any(t.startswith("AUDIO_DEVICE_OUT_BLUETOOTH_SCO") for t in ports))
+            break
+    card = re.search(r"^\s*0\s+\[[^\]]+\]\s*:\s*([^\r\n]+)", pkg.text("audio/cards.txt") or pkg.text("proc/asound/cards"), re.M)
+    if card:
+        data["driverName"] = card.group(1).strip()[:120]
+    data.update(audio_profile(device_info(pkg).get("audio")))
+    try:
+        data.update(audio_profile(json.loads(pkg.text("audio.json") or "{}")))
+    except ValueError:
+        pass
+    return data
+
+
+def cameras_of(pkg):
+    """Keep separate camera IDs even if they have the same facing or optics."""
+    import math
+    def number(v):
+        try:
+            value = float(v)
+            return value if math.isfinite(value) else None
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    def parse(x, index):
+        if not isinstance(x, dict):
+            return None
+        ch = x.get("characteristics") or {}
+        def field(key, tag):
+            return x.get(key) if x.get(key) is not None else ch.get("android." + tag)
+        def first(v):
+            return (v[0] if v else None) if isinstance(v, list) else v
+        facing = str(first(field("facing", "lens.facing"))).lower()
+        facing = {"0": "front", "1": "back"}.get(facing, facing)
+        if facing not in ("front", "back"):
+            return None
+        cid = x.get("cameraId", x.get("id", x.get("camera_id", index)))
+        c = {"cameraId": str(cid)[:64], "facing": facing}
+        parent = x.get("parentId", x.get("parent_id"))
+        if parent not in (-1, "-1", None):
+            c["parentId"] = str(parent)[:64]
+        sizes = []
+        def size(pair):
+            if isinstance(pair, str):
+                pair = pair.lower().split("x")
+            if isinstance(pair, list) and len(pair) == 2:
+                w, h = map(number, pair)
+                if w and h and 0 < w <= 65536 and 0 < h <= 65536:
+                    sizes.append((int(w), int(h)))
+        size(ch.get("android.sensor.info.pixelArraySize"))
+        size([x.get("width"), x.get("height")])
+        if not sizes:
+            for pair in x.get("streamConfigurationMap") or x.get("supportedSizes") or []:
+                size(pair)
+        if sizes:
+            c["width"], c["height"] = max(sizes, key=lambda s: s[0]*s[1])
+        for key, tag in (("focalLengths", "lens.info.availableFocalLengths"),
+                         ("apertures", "lens.info.availableApertures"),
+                         ("physicalSize", "sensor.info.physicalSize")):
+            vals = field(key, tag)
+            if not isinstance(vals, list):
+                vals = [vals]
+            vals = [round(v, 6) for v in map(number, vals) if v and 0 < v <= 10000]
+            if vals and (key != "physicalSize" or len(vals) == 2):
+                c[key] = vals
+        ori = number(first(field("orientation", "sensor.orientation")))
+        if ori in (0, 90, 180, 270):
+            c["orientation"] = int(ori)
+        return c
+
+    try:
+        raw = json.loads(pkg.text("camera.json") or "null")
+    except ValueError:
+        raw = None
+    primary = raw.get("camera", raw.get("cameras")) if isinstance(raw, dict) else raw
+    extra = (device_info(pkg).get("camera") or {}).get("cameras")
+    out = {}
+    for items in (primary, extra):
+        if not isinstance(items, list):
+            continue
+        for i, item in enumerate(items):
+            c = parse(item, i)
+            if not c:
+                continue
+            # Two files can describe the same ID. Keep camera.json calibration
+            # and let device_info supply missing sizes and additional lenses.
+            key = (c["facing"], c["cameraId"])
+            entry = out.setdefault(key, {})
+            for k, v in c.items():
+                entry.setdefault(k, v)
+    return [c for c in out.values() if c.get("width") and c.get("height")]
 
 
 def build_props_from(pkg, props):
@@ -783,6 +883,9 @@ def normalize_model_json(j, host_gpu, src):
     j.setdefault("tier", "consistent" if j.get("gpuFamily") == host_gpu else "disguised")
     j.setdefault("verifyNote", f"兜底导入自 {os.path.basename(src)}")
     j.setdefault("market", "GLOBAL")
+    if "cameras" not in j and isinstance(v.get("cameras"), list):
+        j["cameras"] = v["cameras"]
+    j["audio"] = audio_profile(j.get("audio", v.get("audio")))
     return j
 
 
@@ -869,6 +972,7 @@ def convert(path, tac_db, host_gpu, host_cpus, loose=False):
            if props.get(k) and re.match(r"^[\w.\-]{1,64}$", props[k])}
     if bpr:
         prof["boardProps"] = bpr
+    prof["audio"] = audio_of(pkg)
     cams = cameras_of(pkg)
     if cams:
         prof["cameras"] = cams

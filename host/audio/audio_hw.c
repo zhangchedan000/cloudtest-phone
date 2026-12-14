@@ -28,6 +28,9 @@
 #define LOG_TAG "audio_hw_default"
 //#define LOG_NDEBUG 0
 
+#include <stdio.h>
+#include <float.h>
+#include <stdatomic.h>
 #include <errno.h>
 #include <stddef.h>
 #include <fcntl.h>
@@ -67,6 +70,7 @@ struct stub_stream_out {
     audio_channel_mask_t channel_mask;
     audio_format_t format;
     size_t frame_count;
+    _Atomic uint32_t route;
 };
 
 struct stub_stream_in {
@@ -76,9 +80,110 @@ struct stub_stream_in {
     audio_channel_mask_t channel_mask;
     audio_format_t format;
     size_t frame_count;
+    _Atomic uint32_t route;
 };
 
 /* ===================== 云测机：声音通道 ===================== */
+
+// Only the manager writes this read-only file. Load it before libhardware reads
+// HMI, once per audio service. No config I/O occurs on the PCM threads.
+static char profile_name[192] = "Prism Virtual Audio";
+static char profile_author[128] = "Prism Phone / AOSP";
+typedef struct audio_microphone_characteristic_t mic_t;
+static mic_t mics[AUDIO_MICROPHONE_MAX_COUNT];
+static size_t mic_count;
+
+static float read_level(const char *s) {
+    char *end;
+    float value = strtof(s, &end);
+    return end != s && !*end && value >= -500 && value <= 500 ? value : -FLT_MAX;
+}
+
+static void read_profile(void) __attribute__((constructor));
+static void read_profile(void) {
+    FILE *f = fopen("/vendor/etc/prism_audio.conf", "re");
+    if (!f) return;
+    char line[512];
+    if (!fgets(line, sizeof(line), f)) goto done;
+    line[strcspn(line, "\r\n")] = 0;
+    if (*line) strlcpy(profile_name, line, sizeof(profile_name));
+    if (!fgets(line, sizeof(line), f)) goto done;
+    line[strcspn(line, "\r\n")] = 0;
+    if (*line) strlcpy(profile_author, line, sizeof(profile_author));
+    while (mic_count < AUDIO_MICROPHONE_MAX_COUNT && fgets(line, sizeof(line), f)) {
+        unsigned rear, location, direction;
+        char min[32], max[32], sens[32], desc[AUDIO_MICROPHONE_ID_MAX_LEN];
+        if (sscanf(line, "%1u %1u %1u %31s %31s %31s %31[^\r\n]",
+                   &rear, &location, &direction, min, max, sens, desc) != 7 ||
+            rear > 1 || location > 3 || direction > 5) continue;
+        mic_t *m = &mics[mic_count];
+        strlcpy(m->device_id, desc, sizeof(m->device_id));
+        m->device = rear ? AUDIO_DEVICE_IN_BACK_MIC : AUDIO_DEVICE_IN_BUILTIN_MIC;
+        strlcpy(m->address, rear ? AUDIO_BACK_MICROPHONE_ADDRESS :
+                                  AUDIO_BOTTOM_MICROPHONE_ADDRESS, sizeof(m->address));
+        m->location = location;
+        m->directionality = direction;
+        m->index_in_the_group = mic_count++;
+        m->min_spl = read_level(min);
+        m->max_spl = read_level(max);
+        m->sensitivity = read_level(sens);
+        m->geometric_location = (struct audio_microphone_coordinate){
+            -FLT_MAX, -FLT_MAX, -FLT_MAX};
+    }
+done:
+    fclose(f);
+}
+
+static int list_mics(mic_t *array, size_t *count, audio_devices_t route, unsigned channels) {
+    if (!count) return -EINVAL;
+    if (!mic_count) return -ENOSYS;
+    size_t limit = array ? *count : 0, n = 0;
+    for (size_t i = 0; i < mic_count; ++i) {
+        if (route && mics[i].device != route) continue;
+        if (limit && n == limit) break;
+        if (limit) {
+            array[n] = mics[i];
+            for (unsigned c = 0; c < channels && c < AUDIO_CHANNEL_COUNT_MAX; ++c)
+                array[n].channel_mapping[c] = AUDIO_MICROPHONE_CHANNEL_MAPPING_PROCESSED;
+        }
+        n++;
+        if (channels) break; // the virtual capture stream has a single PCM source
+    }
+    *count = n;
+    return n ? 0 : -ENOSYS;
+}
+
+static int get_mics(const struct audio_hw_device *dev, mic_t *array, size_t *count) {
+    return list_mics(array, count, 0, 0);
+}
+
+static int active_mics(const struct audio_stream_in *stream, mic_t *array, size_t *count) {
+    const struct stub_stream_in *in = (const struct stub_stream_in *)stream;
+    return list_mics(array, count, atomic_load(&in->route),
+                     audio_channel_count_from_in_mask(in->channel_mask));
+}
+
+// Legacy 2.0 primary routes are selected through set_parameters("routing=...").
+static void update_route(_Atomic uint32_t *route, const char *params) {
+    for (const char *p = params; p && *p; ) {
+        if (!strncmp(p, "routing=", 8)) {
+            char *end;
+            long long v = strtoll(p + 8, &end, 0);
+            if (end != p+8 && (!*end || *end == ';') && v >= INT32_MIN && v <= UINT32_MAX)
+                atomic_store(route, (uint32_t)v);
+            return;
+        }
+        p = strchr(p, ';');
+        if (p) ++p;
+    }
+}
+
+static char *route_params(uint32_t route, const char *keys) {
+    char result[32] = "";
+    if (keys && !strcmp(keys, "routing"))
+        snprintf(result, sizeof(result), "routing=%d", (int32_t)route);
+    return strdup(result);
+}
 
 #define PP_RATE 48000
 #define PP_SHELL_UID 2000
@@ -408,20 +513,19 @@ static int out_standby(struct audio_stream *stream)
 
 static int out_dump(const struct audio_stream *stream, int fd)
 {
-    ALOGV("out_dump");
+    dprintf(fd, "out route: 0x%x\n", atomic_load(&((const struct stub_stream_out *)stream)->route));
     return 0;
 }
 
 static int out_set_parameters(struct audio_stream *stream, const char *kvpairs)
 {
-    ALOGV("out_set_parameters");
+    update_route(&((struct stub_stream_out *)stream)->route, kvpairs);
     return 0;
 }
 
 static char * out_get_parameters(const struct audio_stream *stream, const char *keys)
 {
-    ALOGV("out_get_parameters");
-    return strdup("");
+    return route_params(atomic_load(&((const struct stub_stream_out *)stream)->route), keys);
 }
 
 static uint32_t out_get_latency(const struct audio_stream_out *stream)
@@ -562,18 +666,20 @@ static int in_standby(struct audio_stream *stream)
 
 static int in_dump(const struct audio_stream *stream, int fd)
 {
+    dprintf(fd, "in route: 0x%x\n", atomic_load(&((const struct stub_stream_in *)stream)->route));
     return 0;
 }
 
 static int in_set_parameters(struct audio_stream *stream, const char *kvpairs)
 {
+    update_route(&((struct stub_stream_in *)stream)->route, kvpairs);
     return 0;
 }
 
 static char * in_get_parameters(const struct audio_stream *stream,
                                 const char *keys)
 {
-    return strdup("");
+    return route_params(atomic_load(&((const struct stub_stream_in *)stream)->route), keys);
 }
 
 static int in_set_gain(struct audio_stream_in *stream, float gain)
@@ -656,6 +762,7 @@ static int adev_open_output_stream(struct audio_hw_device *dev,
     if (!out)
         return -ENOMEM;
 
+    atomic_init(&out->route, devices);
     out->stream.common.get_sample_rate = out_get_sample_rate;
     out->stream.common.set_sample_rate = out_set_sample_rate;
     out->stream.common.get_buffer_size = out_get_buffer_size;
@@ -803,6 +910,7 @@ static int adev_open_input_stream(struct audio_hw_device *dev,
     if (!in)
         return -ENOMEM;
 
+    atomic_init(&in->route, devices);
     in->stream.common.get_sample_rate = in_get_sample_rate;
     in->stream.common.set_sample_rate = in_set_sample_rate;
     in->stream.common.get_buffer_size = in_get_buffer_size;
@@ -816,6 +924,7 @@ static int adev_open_input_stream(struct audio_hw_device *dev,
     in->stream.common.add_audio_effect = in_add_audio_effect;
     in->stream.common.remove_audio_effect = in_remove_audio_effect;
     in->stream.set_gain = in_set_gain;
+    in->stream.get_active_microphones = active_mics;
     in->stream.read = in_read;
     in->stream.get_input_frames_lost = in_get_input_frames_lost;
     in->sample_rate = config->sample_rate;
@@ -846,7 +955,9 @@ static void adev_close_input_stream(struct audio_hw_device *dev,
 
 static int adev_dump(const audio_hw_device_t *device, int fd)
 {
-    ALOGV("adev_dump");
+    dprintf(fd, "Primary audio: %s (%s)\n", profile_name, profile_author);
+    for (size_t i = 0; i < mic_count; ++i)
+        dprintf(fd, "  Microphone %zu: %s [%s]\n", i, mics[i].device_id, mics[i].address);
     return 0;
 }
 
@@ -892,6 +1003,7 @@ static int adev_open(const hw_module_t* module, const char* name,
     adev->device.close_output_stream = adev_close_output_stream;
     adev->device.open_input_stream = adev_open_input_stream;
     adev->device.close_input_stream = adev_close_input_stream;
+    adev->device.get_microphones = get_mics;
     adev->device.dump = adev_dump;
 
     *device = &adev->device.common;
@@ -910,8 +1022,8 @@ struct audio_module HAL_MODULE_INFO_SYM = {
         .module_api_version = AUDIO_MODULE_API_VERSION_0_1,
         .hal_api_version = HARDWARE_HAL_API_VERSION,
         .id = AUDIO_HARDWARE_MODULE_ID,
-        .name = "Default audio HW HAL",
-        .author = "The Android Open Source Project",
+        .name = profile_name,
+        .author = profile_author,
         .methods = &hal_module_methods,
     },
 };

@@ -8,6 +8,14 @@ rm -rf internal/assets/profiles internal/assets/web internal/assets/tools
 cp -r "$root/profiles" internal/assets/profiles
 # 导入机型包要用的脚本（管理页「导入机型包」由管家调 python3 跑）
 mkdir -p internal/assets/tools && cp "$root/host/models/import-model.py" "$root/host/extract-buildprops.py" internal/assets/tools/
+# 主音频 HAL 随管家打包。交叉编译机器可以先运行 host/build-audio-hal.sh。
+if [ "${PP_AUDIO_PREBUILT:-0}" != 1 ]; then bash "$root/host/build-audio-hal.sh"; fi
+for abi in lib lib64; do
+    cp "$root/host/audio/out/$abi/audio.primary.default.so" "internal/assets/tools/audio-$abi.so"
+done
+# 主相机服务的多镜头扩展，使用与音频 HAL 相同的 NDK。
+if [ "${PP_CAMERA_PREBUILT:-0}" != 1 ]; then bash "$root/host/multicam/build.sh"; fi
+cp "$root/host/multicam/out/libprism_camera.so" internal/assets/tools/
 # 伪装档的显卡字符串转接库（安卓库，clang + lld 编；编不了这台机器的管家就不支持伪装档，其余照常）
 if sh "$root/host/image/glshim/build.sh" >/dev/null 2>&1; then cp "$root/host/image/glshim/out/arm64/libGLES_pp.so" internal/assets/tools/
 else echo "警告：显卡转接库没编出来（要 clang + lld），伪装档机型开机时显卡名不会改" >&2; fi
