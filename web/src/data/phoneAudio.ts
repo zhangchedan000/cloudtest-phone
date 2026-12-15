@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import { apiUrl, authHeaders } from './api'
+import { createAudioPlayout } from './audioPlayout'
 
 /**
  * 手机的声音在电脑上放（2026-12-07 用户要求）。
@@ -15,8 +16,6 @@ import { apiUrl, authHeaders } from './api'
  */
 
 const KEY = 'pp.audioOn'
-const LEAD = 0.08 // 开始 / 重排时，在当前时间之后多少秒开始放（抗网络抖动）
-const MAX_LAG = 0.5 // 排队超过这么多秒就丢掉重排（别越攒越晚）
 
 let audioOn = (() => { try { return localStorage.getItem(KEY) !== '0' } catch { return true } })()
 const listeners = new Set<() => void>()
@@ -56,23 +55,14 @@ export async function playPhoneAudio(id: string, signal: AbortSignal): Promise<v
   const ctx = audioContext()
   const gain = ctx.createGain()
   gain.connect(ctx.destination)
-  let next = 0
-  const play = (buf: AudioBuffer) => {
-    const now = ctx.currentTime
-    if (next < now || next - now > MAX_LAG) next = now + LEAD
-    const src = ctx.createBufferSource()
-    src.buffer = buf
-    src.connect(gain)
-    src.start(next)
-    next += buf.duration
-  }
+  const playout = createAudioPlayout(ctx, gain)
 
   // 字节流 → 包
   let pending = new Uint8Array(0)
   const take = (n: number): Uint8Array | null => {
     if (pending.length < n) return null
-    const out = pending.slice(0, n)
-    pending = pending.slice(n)
+    const out = pending.subarray(0, n)
+    pending = pending.subarray(n)
     return out
   }
   const append = (chunk: Uint8Array) => {
@@ -92,7 +82,7 @@ export async function playPhoneAudio(id: string, signal: AbortSignal): Promise<v
         d.copyTo(plane, { planeIndex: c, format: 'f32-planar' })
         buf.copyToChannel(plane, c)
       }
-      play(buf)
+      playout.play(buf)
     } finally {
       d.close()
     }
@@ -106,7 +96,7 @@ export async function playPhoneAudio(id: string, signal: AbortSignal): Promise<v
       const ch = buf.getChannelData(c)
       for (let i = 0; i < frames; i++) ch[i] = view.getInt16((i * channels + c) * 2, true) / 32768
     }
-    play(buf)
+    playout.play(buf)
   }
 
   try {
@@ -118,7 +108,7 @@ export async function playPhoneAudio(id: string, signal: AbortSignal): Promise<v
         const h = take(10)
         if (!h) continue
         if (String.fromCharCode(h[0], h[1], h[2], h[3]) !== 'PPA1') throw new Error('声音格式不对')
-        const dv = new DataView(h.buffer)
+        const dv = new DataView(h.buffer, h.byteOffset, h.byteLength)
         header = { codec: h[4], rate: dv.getUint32(5), channels: h[9] }
         if (header.codec === 1) {
           decoder = new AudioDecoder({ output: onDecoded, error: () => { /* 坏包丢掉，接着放 */ } })
@@ -144,6 +134,7 @@ export async function playPhoneAudio(id: string, signal: AbortSignal): Promise<v
     }
   } finally {
     try { decoder?.close() } catch { /* 已关 */ }
+    playout.stop()
     gain.disconnect()
     void reader.cancel().catch(() => {})
   }

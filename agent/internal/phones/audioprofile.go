@@ -63,7 +63,10 @@ func (a AudioProfile) config(values map[string]any) (string, bool) {
 				}
 			}
 		}
-		name = strings.TrimSpace("Prism Virtual Audio " + strings.Join(labels, " / "))
+		name = strings.Join(labels, " / ")
+		if name == "" {
+			name = "Primary Audio"
+		}
 	}
 	if author == "" {
 		author = "Prism Phone / AOSP"

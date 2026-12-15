@@ -12,6 +12,26 @@ import (
 	"unicode/utf8"
 )
 
+func TestAudioProfileName(t *testing.T) {
+	for _, tc := range []struct {
+		driver string
+		values map[string]any
+		want   string
+	}{
+		{"", map[string]any{"marketName": "Xiaomi Civi 3", "model": "23046PNC9C", "socModel": "MT6896"}, "Xiaomi Civi 3 / MT6896"},
+		{"", map[string]any{"model": "Phone", "boardPlatform": "Chip"}, "Phone / Chip"},
+		{"", map[string]any{"device": "Phone"}, "Phone"},
+		{"", map[string]any{"socModel": "Chip"}, "Chip"},
+		{"", nil, "Primary Audio"},
+		{"Lab Card", map[string]any{"model": "Phone"}, "Lab Card"},
+	} {
+		conf, _ := (AudioProfile{DriverName: tc.driver}).config(tc.values)
+		if !strings.HasPrefix(conf, tc.want+"\nPrism Phone / AOSP\n") {
+			t.Errorf("want %q, got %q", tc.want, conf)
+		}
+	}
+}
+
 func TestAudioProfileRoutes(t *testing.T) {
 	off := false
 	for _, tc := range []struct {
@@ -24,7 +44,7 @@ func TestAudioProfileRoutes(t *testing.T) {
 		{AudioProfile{Mics: []AudioMic{{Description: "Main Mic"}, {Description: "Back Mic"}}}, 11, true},
 	} {
 		conf, back := tc.a.config(map[string]any{"marketName": "Phone", "socModel": "Chip"})
-		if back != tc.back || !strings.HasPrefix(conf, "Prism Virtual Audio Phone / Chip\n") {
+		if back != tc.back || !strings.HasPrefix(conf, "Phone / Chip\n") {
 			t.Fatal(conf)
 		}
 		var doc struct {

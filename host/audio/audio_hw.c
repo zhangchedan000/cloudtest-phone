@@ -87,7 +87,7 @@ struct stub_stream_in {
 
 // Only the manager writes this read-only file. Load it before libhardware reads
 // HMI, once per audio service. No config I/O occurs on the PCM threads.
-static char profile_name[192] = "Prism Virtual Audio";
+static char profile_name[192] = "Primary Audio";
 static char profile_author[128] = "Prism Phone / AOSP";
 typedef struct audio_microphone_characteristic_t mic_t;
 static mic_t mics[AUDIO_MICROPHONE_MAX_COUNT];

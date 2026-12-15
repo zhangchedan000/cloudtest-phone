@@ -21,7 +21,7 @@
 ```
 
 - 导入时先解析采集到的主音频策略和声卡 0 的描述，再按字段应用 `device_info.json` 的 `audio`、包内 `audio.json`。机型档 JSON 也可从 `values.audio` 导入。魔云腾 `mirInfo` 仅导入 type 15 内置麦克风。外设连接状态和端口 ID 由当前 Android 分配。
-- 缺少名称时使用 Prism Virtual Audio 加机型和 SoC。未指定 author 时使用 Prism Phone / AOSP。名称属于 HAL 模块信息，可在模块 dump 中核验。程序文件名仍是 Android 加载器使用的 audio.primary.default.so。Linux 宿主机的 ALSA 列表不变。
+- 优先使用导入的 `driverName`。缺少名称时用“机型 / 芯片”命名，例如 `Xiaomi Civi 3 / MT6896`。只有一项时使用该项，两项都没有时使用 `Primary Audio`。未指定 author 时使用 Prism Phone / AOSP。名称属于虚拟 HAL 模块信息，可在模块 dump 中核验。程序文件名仍是 Android 加载器使用的 audio.primary.default.so。Linux 宿主机的 ALSA 列表不变。
 - 缺少设备开关时默认启用听筒、有线耳机及蓝牙 SCO 可用路由。耳机与 SCO 只有连接时才成为可用外设。默认保留扬声器和内置麦克风。没有地址信息时默认将第二支内置麦克风映射至背面。最多 32 支，单支名称受 Android HAL 限制为 31 字节。
 - 所有路由共用原来的虚拟 PCM 通道。输出为 48 kHz 双声道，输入端接收 48 kHz 单声道，均为 16 位 PCM。原有本机音频转发接口为 @pp-audio-out 和 @pp-audio-in。本配置不会增加实体音频接口、独立收音通道或提供蓝牙配对与无线传输。
 - 管家生成的文件位于数据目录下的 `phones/<id>/audio/`。切勿把不可信包里的二进制或任意 XML 直接挂进系统。导入器只读取已支持的参数，路由 XML 由管家生成。
