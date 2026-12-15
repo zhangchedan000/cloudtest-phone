@@ -21,9 +21,9 @@ export interface CheckInput {
   others?: Phone[]
 }
 
-/** error 级别的问题会禁止开机。 */
+/** 代理的历史失败允许提交开机请求，由管家复检后决定能否启动。 */
 export function blocksStart(issues: Issue[]): boolean {
-  return issues.some((issue) => issue.level === 'error')
+  return issues.some((issue) => issue.level === 'error' && issue.code !== 'proxy-down')
 }
 
 /**
@@ -37,7 +37,7 @@ export function checkPhone({ phone, model, proxy, host, others = [] }: CheckInpu
   if (!proxy) {
     issues.push({ level: 'error', code: 'proxy-missing', message: '没有分配代理。没有代理的设备禁止开机，避免暴露机房真实 IP。' })
   } else if (proxy.check && !proxy.check.ok) {
-    issues.push({ level: 'error', code: 'proxy-down', message: `代理「${proxy.name}」检测不通（${proxy.check.error ?? '连接失败'}），禁止开机。` })
+    issues.push({ level: 'error', code: 'proxy-down', message: `代理「${proxy.name}」上次检测失败（${proxy.check.error ?? '连接失败'}）。开机前会自动复检，超时最多重试 3 次，检测通过后才会启动。` })
   } else if (!proxy.check) {
     issues.push({ level: 'warning', code: 'proxy-unchecked', message: `代理「${proxy.name}」还没检测过，开机前会先检测。` })
   }

@@ -343,7 +343,10 @@ func main() {
 		apiServer.SetNetworkCheck(net.Check)
 	}
 	svc.SetProxyChecker(func(ctx context.Context, id string) error {
-		_, err := apiServer.RunProxyCheck(ctx, id)
+		result, err := apiServer.RunProxyCheck(ctx, id)
+		if err == nil && result.TimedOut {
+			return context.DeadlineExceeded
+		}
 		return err
 	})
 	// 代理状态自动保鲜：失效的 20 分钟重试一次（看恢复没）、能用的 6 小时刷一次，限量限并发（api.RunProxyRecheck）

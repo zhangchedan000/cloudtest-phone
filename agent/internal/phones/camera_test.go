@@ -1,6 +1,7 @@
 package phones
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -43,12 +44,50 @@ func TestCameraConfig(t *testing.T) {
 }
 
 func TestPickCameraDefaults(t *testing.T) {
-	m := &Model{Cameras: []CameraInfo{{Facing: "back", Width: 4000, Height: 3000}}}
+	m := &Model{Cameras: []CameraInfo{{Facing: "back", Width: 800}, {Facing: "back", Width: 4000, Height: 3000}}}
 	if c := pickCamera(m, "back"); c.Orientation != 90 || c.Width != 4000 {
 		t.Fatalf("后摄：%+v", c)
 	}
 	if c := pickCamera(m, "front"); c.Width != 3264 {
 		t.Fatalf("没录前摄用一般值：%+v", c)
+	}
+}
+
+func TestImportedCameraAndAudioModel(t *testing.T) {
+	svc := newImportService(t)
+	input := `{"id":"sample","values":{
+		"model":"Example","audio":{"earpiece":false,"wiredHeadset":true},
+		"cameras":[
+			{"cameraId":null,"facing":0,"width":"1920","height":"1080","orientation":"0"},
+			{"cameraId":null,"facing":0,"supportedSizes":"1280x720","focalLengths":["2.5"]},
+			{"cameraId":2,"facing":"BACK","width":4000,"height":3000,"orientation":180}
+		]},"audio":{"driverName":"Lab","wiredHeadset":false}}`
+	res, err := svc.ImportModels(context.Background(), map[string][]byte{"sample.json": []byte(input)})
+	if err != nil || res.Local != 1 {
+		t.Fatalf("import: %v %v", err, res)
+	}
+	m := svc.model("sample")
+	if m == nil || m.Audio.DriverName != "Lab" || m.Audio.Wired == nil || *m.Audio.Wired ||
+		m.Audio.Earpiece == nil || *m.Audio.Earpiece {
+		t.Fatal("missing audio override or inherited earpiece setting")
+	}
+	data, err := json.Marshal(m.Cameras)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reloaded Model
+	if err := json.Unmarshal(data, &reloaded.Cameras); err != nil {
+		t.Fatal(err)
+	}
+	base, err := parseCameraJSON([]byte(emuBack))
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := cameraList(base, &reloaded)
+	if len(list) != 3 || list[0]["android.sensor.orientation"][0] != "0" ||
+		list[1]["android.sensor.orientation"][0] != "270" || list[2]["android.sensor.orientation"][0] != "180" ||
+		list[1]["android.lens.info.availableFocalLengths"][0] != "2.5" {
+		t.Fatalf("unexpected cameras after round trip: %s", data)
 	}
 }
 

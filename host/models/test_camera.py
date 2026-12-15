@@ -3,7 +3,8 @@ from pathlib import Path
 import runpy
 import unittest
 
-parse = runpy.run_path(str(Path(__file__).with_name("import-model.py")))["cameras_of"]
+importer = runpy.run_path(str(Path(__file__).with_name("import-model.py")))
+parse = importer["cameras_of"]
 
 
 class Package:
@@ -39,6 +40,30 @@ class CameraImport(unittest.TestCase):
         cams = parse(Package(None, [{"cameraId": i, "facing": "back", "supportedSizes": ["1280x720"]}
                                     for i in range(3)]))
         self.assertEqual(len(cams), 3)
+
+    def test_mixed_ids_and_sizes(self):
+        main = {"facing": 1, "cameraId": None, "supportedSizes": "1920x1080"}
+        cams = parse(Package({"camera": {"cameras": [
+            main, dict(main, cameraId="  ", supportedSizes=[1280, 720]),
+            dict(main, cameraId=0, supportedSizes=["800x600", "640x480"])]}}))
+        self.assertEqual([x["cameraId"] for x in cams], ["3", "1", "0"])
+        self.assertEqual([x["width"] for x in cams], [1920, 1280, 800])
+
+    def test_bad_optional_data_does_not_break_import(self):
+        pkg = Package([{"cameraId": 0, "characteristics": "bad", "facing": "Back",
+                        "streamConfigurationMap": 123, "supportedSizes": ["960x720"]}])
+        pkg.files["device_info.json"]["camera"] = [
+            {"cameraId": 1, "facing": " FRONT ", "width": 800, "height": 600}]
+        self.assertEqual([x["facing"] for x in parse(pkg)], ["back", "front"])
+
+    def test_invalid_camera_model_is_reported(self):
+        with self.assertRaisesRegex(ValueError, "摄像头"):
+            importer["normalize_model_json"]({"values": {}, "cameras": [{"facing": 0}]}, "test", "sample")
+
+    def test_audio_label_inputs(self):
+        model = {"model": "Phone", "socModel": "Top", "values": {"socModel": "Chip"}}
+        result = importer["normalize_model_json"](model, "test", "sample")
+        self.assertEqual(result["values"], {"model": "Phone", "socModel": "Chip"})
 
 
 if __name__ == "__main__":

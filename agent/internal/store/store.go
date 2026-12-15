@@ -68,6 +68,7 @@ type LatLng struct {
 
 type ProxyCheck struct {
 	OK        bool      `json:"ok"`
+	TimedOut  bool      `json:"-"` // 仅用于本次请求的重试决策，不从历史记录推断
 	ExitIP    string    `json:"exitIp,omitempty"`
 	Country   string    `json:"country,omitempty"`
 	Region    string    `json:"region,omitempty"`

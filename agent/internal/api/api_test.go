@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,45 @@ import (
 	"github.com/zhangchedan000/prism-phone/agent/internal/selfcheck"
 	"github.com/zhangchedan000/prism-phone/agent/internal/store"
 )
+
+func TestProxyCheckDiscardedWhenCanceledOrChanged(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Update(func(s *store.State) error {
+		s.Proxies = []store.Proxy{{ID: "px", Protocol: "test", Address: "old"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s := New(nil, st, nil, "", nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.SetNetworkCheck(func(context.Context, store.State, store.Proxy) store.ProxyCheck {
+		cancel()
+		return store.ProxyCheck{Error: "canceled"}
+	})
+	if _, err := s.RunProxyCheck(ctx, "px"); err != context.Canceled {
+		t.Fatalf("unexpected cancellation result: %v", err)
+	}
+	s.SetNetworkCheck(func(context.Context, store.State, store.Proxy) store.ProxyCheck {
+		if err := st.Update(func(s *store.State) error {
+			s.Proxy("px").Address = "new"
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return store.ProxyCheck{OK: true}
+	})
+	if _, err := s.RunProxyCheck(context.Background(), "px"); err == nil {
+		t.Fatal("accepted the previous proxy's result")
+	}
+	snap := st.Snapshot()
+	if snap.Proxy("px").Check != nil {
+		t.Fatal("unexpected proxy status update")
+	}
+}
 
 // 只测代理库、分组库这些不需要 Docker 的接口。
 func newTestServer(t *testing.T, token string) (*httptest.Server, *store.Store) {

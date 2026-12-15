@@ -62,6 +62,19 @@ func (c *CameraInfo) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// Preserve an explicit 0° in exported models while leaving unknown angles unset.
+func (c CameraInfo) MarshalJSON() ([]byte, error) {
+	type plain CameraInfo
+	var rotation *int
+	if c.hasOrientation || c.Orientation != 0 {
+		rotation = &c.Orientation
+	}
+	return json.Marshal(struct {
+		plain
+		Rotation *int `json:"orientation,omitempty"`
+	}{plain(c), rotation})
+}
+
 // 没录摄像头的机型用的一般值（常见 1200 万 / 800 万）
 var defaultCameras = map[string]CameraInfo{
 	"back":  {Facing: "back", Width: 4000, Height: 3000, FocalLengths: []float64{5.43}, Apertures: []float64{1.8}, Orientation: 90},
@@ -172,7 +185,7 @@ func cameraConfig(base map[string][]string, c CameraInfo) map[string][]string {
 func pickCamera(m *Model, facing string) CameraInfo {
 	if m != nil {
 		for _, c := range m.Cameras {
-			if c.Facing == facing && c.Width > 0 {
+			if c.Facing == facing && c.Width > 0 && c.Height > 0 {
 				if !c.hasOrientation && c.Orientation == 0 {
 					c.Orientation = defaultCameras[facing].Orientation
 				}

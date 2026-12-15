@@ -181,6 +181,68 @@ func TestStartBlockedWhenProxyDown(t *testing.T) {
 	}
 }
 
+func TestStartProxyRecheck(t *testing.T) {
+	for _, tc := range []struct {
+		name                             string
+		timeouts                         int
+		fail, cancel, fresh, guardFailed bool
+		wantCalls                        int
+		wantErr                          error
+	}{
+		{name: "recovered", wantCalls: 1},
+		{name: "third retry succeeds", timeouts: 3, wantCalls: 4},
+		{name: "timeouts exhausted", timeouts: 4, wantCalls: 4, wantErr: ErrBlocked},
+		{name: "auth failure after timeout", timeouts: 1, fail: true, wantCalls: 2, wantErr: ErrBlocked},
+		{name: "canceled", timeouts: 1, cancel: true, wantCalls: 1, wantErr: context.Canceled},
+		{name: "healthy cache", fresh: true},
+		{name: "guard blocks before recheck", guardFailed: true, wantErr: ErrBlocked},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, fd, st := newTestService(t, false, "Mali-G610")
+			svc.SetNetworkGuard(func(string) error {
+				if tc.guardFailed {
+					return errors.New("network unavailable")
+				}
+				return nil
+			})
+			addProxy(t, st, "px", tc.fresh)
+			if err := st.Update(func(s *store.State) error {
+				s.Proxy("px").Check.CheckedAt = time.Now()
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			p, err := svc.Create(CreateRequest{Name: "A", ModelID: "poco-x4-gt", AndroidVersion: 14, ProxyID: "px"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			calls := 0
+			svc.SetProxyChecker(func(checkCtx context.Context, id string) error {
+				calls++
+				if _, ok := checkCtx.Deadline(); !ok || id != "px" {
+					t.Fatal("missing deadline or wrong proxy")
+				}
+				if tc.cancel {
+					cancel()
+				}
+				if calls <= tc.timeouts {
+					return context.DeadlineExceeded
+				}
+				return st.Update(func(s *store.State) error {
+					s.Proxy(id).Check = &store.ProxyCheck{OK: !tc.fail, CheckedAt: time.Now()}
+					return nil
+				})
+			})
+			err = svc.Start(ctx, p.ID)
+			if !errors.Is(err, tc.wantErr) || calls != tc.wantCalls || (len(fd.created) == 1) != (tc.wantErr == nil) {
+				t.Fatalf("start err=%v calls=%d created=%d", err, calls, len(fd.created))
+			}
+		})
+	}
+}
+
 func TestGPUMismatchBlocks(t *testing.T) {
 	svc, _, st := newTestService(t, false, "Adreno-830")
 	addProxy(t, st, "ok", true)

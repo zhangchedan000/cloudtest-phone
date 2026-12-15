@@ -17,8 +17,12 @@ describe('一致性检查', () => {
     expect(blocksStart(issues)).toBe(true)
   })
 
-  it('代理检测不通禁止开机', () => {
+  it('允许提交历史失败的代理进行复检，其他错误仍然拦截', () => {
     expect(codes(phones[2])).toContain('proxy-down')
+    const failure = { level: 'error' as const, code: 'proxy-down', message: '上次超时' }
+    expect(blocksStart([failure])).toBe(false)
+    expect(blocksStart([failure, { ...failure, code: 'network' }])).toBe(true)
+    expect(blocksStart([failure, { ...failure, code: 'model-missing' }])).toBe(true)
   })
 
   it('机型显卡和机器显卡对不上要报错', () => {

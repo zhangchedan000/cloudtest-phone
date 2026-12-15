@@ -942,14 +942,20 @@ func (s *Server) RunProxyCheck(ctx context.Context, id string) (store.ProxyCheck
 	} else {
 		res = proxycheck.Check(ctx, *px)
 	}
+	// 用户取消开机不代表代理故障。单次检测超时仍按原逻辑记录。
+	if ctx.Err() == context.Canceled {
+		return res, ctx.Err()
+	}
 	err := s.store.Update(func(st *store.State) error {
-		for i := range st.Proxies {
-			if st.Proxies[i].ID == id {
-				st.Proxies[i].Check = &res
-				return nil
-			}
+		current := st.Proxy(id)
+		if current == nil {
+			return store.ErrNotFound
 		}
-		return store.ErrNotFound
+		if current.Address != px.Address || current.Protocol != px.Protocol {
+			return errors.New("检测期间代理配置已变更，请重新检测")
+		}
+		current.Check = &res
+		return nil
 	})
 	return res, err
 }

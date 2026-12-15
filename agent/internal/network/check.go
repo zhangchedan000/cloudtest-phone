@@ -29,10 +29,12 @@ func (s *Syncer) Check(ctx context.Context, st store.State, px store.Proxy) stor
 		return res
 	}
 	if err := s.Sync(ctx, st); err != nil {
+		res.TimedOut = proxycheck.IsTimeout(err)
 		res.Error = err.Error()
 		return res
 	}
 	if err := s.selectCheck(ctx, "px-"+px.ID); err != nil {
+		res.TimedOut = proxycheck.IsTimeout(err)
 		res.Error = err.Error()
 		return res
 	}

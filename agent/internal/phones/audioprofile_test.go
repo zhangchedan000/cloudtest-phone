@@ -84,7 +84,8 @@ func TestAudioProfileBinds(t *testing.T) {
 }
 
 // Exercise the same import, catalog reload and bind paths used by the web API.
-func TestAudioImportReload(t *testing.T) {
+func newImportService(t *testing.T) *Service {
+	t.Helper()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 unavailable")
 	}
@@ -98,6 +99,11 @@ func TestAudioImportReload(t *testing.T) {
 		tools[filepath.Base(name)] = &fstest.MapFile{Data: data}
 	}
 	svc.cfg.Tools = tools
+	return svc
+}
+
+func TestAudioImportReload(t *testing.T) {
+	svc := newImportService(t)
 	for _, tc := range []struct {
 		audio, expected string
 		wired           bool

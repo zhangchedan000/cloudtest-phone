@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1013,7 +1014,12 @@ func (s *Service) startLocked(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if err := blocks(s.Check(*p, st)); err != nil {
+	// 上次代理检测失败时先允许复检。其他错误仍在任何网络操作前拦截。
+	issues := s.Check(*p, st)
+	if s.proxyChecker != nil {
+		issues = slices.DeleteFunc(issues, func(i Issue) bool { return i.Code == "proxy-down" })
+	}
+	if err := blocks(issues); err != nil {
 		return err
 	}
 	if s.cfg.PreallocLoops {
@@ -1029,14 +1035,23 @@ func (s *Service) startLocked(ctx context.Context, id string) error {
 	}
 	// 时区 / 语言跟随代理：代理没检测过就先检测，再拿最新数据算开机参数。
 	if p.ProxyID != "" {
-		s.ensureProxyChecked(ctx, p.ProxyID)
+		proxyID := p.ProxyID
+		if err := s.ensureProxyChecked(ctx, proxyID, startupProxyRetries); err != nil {
+			return err
+		}
 		st = s.store.Snapshot()
 		if p, err = st.Phone(id); err != nil {
 			return err
 		}
+		if p.ProxyID != proxyID {
+			return fmt.Errorf("%w：检测期间代理已变更，请重新开机", ErrBlocked)
+		}
 		// 刚检测完的结果可能是「不通」：再按最新结果查一遍，不通就禁止开机。
 		if err := blocks(s.Check(*p, st)); err != nil {
 			return err
+		}
+		if px := st.Proxy(proxyID); s.proxyChecker != nil && proxyID != DirectDevProxyID && (px == nil || px.Check == nil) {
+			return fmt.Errorf("%w：未取得代理检测结果", ErrBlocked)
 		}
 	}
 	byKey := map[string]any{}

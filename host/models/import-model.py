@@ -731,30 +731,50 @@ def audio_of(pkg):
     return data
 
 
-def cameras_of(pkg):
+def camera_entries(raw):
+    """Accept a list, camera/cameras, or camera.cameras from a capture."""
+    if isinstance(raw, dict):
+        raw = raw.get("cameras") if raw.get("cameras") is not None else raw.get("camera")
+    if isinstance(raw, dict):
+        raw = raw.get("cameras")
+    return raw if isinstance(raw, list) else []
+
+
+def camera_profiles(*sources):
     """Keep separate camera IDs even if they have the same facing or optics."""
     import math
     def number(v):
+        if isinstance(v, bool):
+            return None
         try:
             value = float(v)
             return value if math.isfinite(value) else None
         except (TypeError, ValueError, OverflowError):
             return None
 
-    def parse(x, index):
+    def camera_id(x):
+        if isinstance(x, dict):
+            for key in ("cameraId", "id", "camera_id"):
+                value = x.get(key)
+                if type(value) in (int, str) and str(value).strip():
+                    return str(value).strip()[:64]
+        return None
+
+    def parse(x, cid):
         if not isinstance(x, dict):
             return None
-        ch = x.get("characteristics") or {}
+        ch = x.get("characteristics")
+        if not isinstance(ch, dict):
+            ch = {}
         def field(key, tag):
             return x.get(key) if x.get(key) is not None else ch.get("android." + tag)
         def first(v):
             return (v[0] if v else None) if isinstance(v, list) else v
-        facing = str(first(field("facing", "lens.facing"))).lower()
+        facing = str(first(field("facing", "lens.facing"))).strip().lower()
         facing = {"0": "front", "1": "back"}.get(facing, facing)
         if facing not in ("front", "back"):
             return None
-        cid = x.get("cameraId", x.get("id", x.get("camera_id", index)))
-        c = {"cameraId": str(cid)[:64], "facing": facing}
+        c = {"cameraId": cid, "facing": facing}
         parent = x.get("parentId", x.get("parent_id"))
         if parent not in (-1, "-1", None):
             c["parentId"] = str(parent)[:64]
@@ -764,13 +784,18 @@ def cameras_of(pkg):
                 pair = pair.lower().split("x")
             if isinstance(pair, list) and len(pair) == 2:
                 w, h = map(number, pair)
-                if w and h and 0 < w <= 65536 and 0 < h <= 65536:
+                if w and h and 1 <= w <= 65536 and 1 <= h <= 65536:
                     sizes.append((int(w), int(h)))
         size(ch.get("android.sensor.info.pixelArraySize"))
         size([x.get("width"), x.get("height")])
-        if not sizes:
-            for pair in x.get("streamConfigurationMap") or x.get("supportedSizes") or []:
-                size(pair)
+        for key in ("streamConfigurationMap", "supportedSizes"):
+            if sizes:
+                break
+            raw = x.get(key)
+            size(raw)
+            if not sizes and isinstance(raw, list):
+                for pair in raw:
+                    size(pair)
         if sizes:
             c["width"], c["height"] = max(sizes, key=lambda s: s[0]*s[1])
         for key, tag in (("focalLengths", "lens.info.availableFocalLengths"),
@@ -787,18 +812,22 @@ def cameras_of(pkg):
             c["orientation"] = int(ori)
         return c
 
-    try:
-        raw = json.loads(pkg.text("camera.json") or "null")
-    except ValueError:
-        raw = None
-    primary = raw.get("camera", raw.get("cameras")) if isinstance(raw, dict) else raw
-    extra = (device_info(pkg).get("camera") or {}).get("cameras")
     out = {}
-    for items in (primary, extra):
-        if not isinstance(items, list):
-            continue
+    for items in sources:
+        # Prefer the list index for anonymous cameras, unless it belongs to
+        # another camera in this file. Explicit IDs can still match across files.
+        reserved = {camera_id(item) for item in items}
+        spare = len(items)
         for i, item in enumerate(items):
-            c = parse(item, i)
+            cid = camera_id(item)
+            if cid is None:
+                cid = str(i)
+                if cid in reserved:
+                    while str(spare) in reserved:
+                        spare += 1
+                    cid = str(spare)
+                    spare += 1
+            c = parse(item, cid)
             if not c:
                 continue
             # Two files can describe the same ID. Keep camera.json calibration
@@ -808,6 +837,14 @@ def cameras_of(pkg):
             for k, v in c.items():
                 entry.setdefault(k, v)
     return [c for c in out.values() if c.get("width") and c.get("height")]
+
+
+def cameras_of(pkg):
+    try:
+        raw = json.loads(pkg.text("camera.json") or "null")
+    except ValueError:
+        raw = None
+    return camera_profiles(camera_entries(raw), camera_entries(device_info(pkg)))
 
 
 def build_props_from(pkg, props):
@@ -865,11 +902,18 @@ def slug(s):
 
 def normalize_model_json(j, host_gpu, src):
     """兜底导入：已经是机型档的 JSON，补齐必要字段直接用（缺的按板子默认）。"""
-    v = j.get("values") or {}
+    v = j.get("values")
+    if v is None:
+        v = {}
+    if not isinstance(v, dict):
+        raise ValueError("机型档的 values 应为对象")
+    for key in ("brand", "model", "marketName", "socModel", "boardPlatform"):
+        if not v.get(key) and isinstance(j.get(key), str):
+            v[key] = j[key]
     brand = v.get("brand") or j.get("brand") or ""
     model = v.get("model") or j.get("model") or ""
     mid = j.get("id") or slug(f"{brand}-{model}") or slug(os.path.basename(src)) or "imported-model"
-    j.setdefault("values", v)
+    j["values"] = v
     j["id"] = mid
     j["schema"] = j.get("schema") or 1
     j["local"] = True
@@ -883,9 +927,19 @@ def normalize_model_json(j, host_gpu, src):
     j.setdefault("tier", "consistent" if j.get("gpuFamily") == host_gpu else "disguised")
     j.setdefault("verifyNote", f"兜底导入自 {os.path.basename(src)}")
     j.setdefault("market", "GLOBAL")
-    if "cameras" not in j and isinstance(v.get("cameras"), list):
-        j["cameras"] = v["cameras"]
-    j["audio"] = audio_profile(j.get("audio", v.get("audio")))
+    camera_source = j if j.get("cameras") is not None or j.get("camera") is not None else v
+    entries = camera_entries(camera_source)
+    if not entries and camera_source.get("cameras"):
+        raise ValueError("摄像头列表格式错误")
+    if entries or "cameras" in camera_source:
+        j["cameras"] = camera_profiles(entries)
+        if entries and not j["cameras"]:
+            raise ValueError("摄像头列表缺少有效的朝向或尺寸")
+        if len(entries) != len(j["cameras"]):
+            print(f"⚠ {mid} 摄像头共 {len(entries)} 条，去重并跳过无效项后保留 {len(j['cameras'])} 条")
+    audio = audio_profile(v.get("audio"))
+    audio.update(audio_profile(j.get("audio")))
+    j["audio"] = audio
     return j
 
 
@@ -1019,6 +1073,8 @@ def main():
         print(f"{'✓' if prof.get('tier') == 'consistent' else '·'} {prof['id']:<26} {mkt[:22]:<22} 安卓{prof.get('androidVersions', [])}"
               f" {prof.get('gpuFamily', '?'):<22} {prof.get('tier', '?'):<10} CPU目录={'有' if cpu else '无'} TAC={len(prof.get('imeiTacs', []))} 分区属性={len(bp)}"
               + (" ⚠CPU不同代" if prof.get("cpuMismatch") else "") + (" " + fallback if fallback else ""))
+        if len(prof.get("cameras") or []) > 32:
+            print(f"⚠ {prof['id']} 镜头数量超过 32，启动时只会保留基础前后摄")
         if a.dry_run:
             continue
         os.makedirs(os.path.join(a.out, "models"), exist_ok=True)

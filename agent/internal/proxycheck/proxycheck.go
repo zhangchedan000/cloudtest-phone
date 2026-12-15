@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -23,6 +24,19 @@ var (
 	Retries    = 1
 	RetryDelay = time.Second
 )
+
+type singleAttemptKey struct{}
+
+// SingleAttempt lets the startup check own the retry budget, including checks
+// routed through the network module.
+func SingleAttempt(ctx context.Context) context.Context {
+	return context.WithValue(ctx, singleAttemptKey{}, true)
+}
+
+func IsTimeout(err error) bool {
+	var e net.Error
+	return errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &e) && e.Timeout())
+}
 
 type geo struct {
 	Success     bool   `json:"success"`
@@ -81,11 +95,12 @@ func Check(ctx context.Context, px store.Proxy) store.ProxyCheck {
 	}
 	var resp *http.Response
 	var start time.Time
+	single, _ := ctx.Value(singleAttemptKey{}).(bool)
 	for attempt := 0; ; attempt++ {
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, GeoURL, nil)
 		start = time.Now()
 		resp, err = client.Do(req)
-		if err == nil || attempt >= Retries || ctx.Err() != nil {
+		if err == nil || single || attempt >= Retries || ctx.Err() != nil {
 			break
 		}
 		select {
@@ -94,6 +109,7 @@ func Check(ctx context.Context, px store.Proxy) store.ProxyCheck {
 		}
 	}
 	if err != nil {
+		res.TimedOut = IsTimeout(err)
 		res.Error = plain(err)
 		return res
 	}
@@ -105,6 +121,7 @@ func Check(ctx context.Context, px store.Proxy) store.ProxyCheck {
 	}
 	var g geo
 	if err := json.NewDecoder(http.MaxBytesReader(nil, resp.Body, 1<<20)).Decode(&g); err != nil || !g.Success {
+		res.TimedOut = IsTimeout(err)
 		res.Error = "连上了代理，但查不到出口 IP"
 		if g.Message != "" {
 			res.Error += "：" + g.Message

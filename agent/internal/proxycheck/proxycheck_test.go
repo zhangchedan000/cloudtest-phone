@@ -75,6 +75,32 @@ func TestCheckExplainsFailures(t *testing.T) {
 	}
 }
 
+func TestStartupProbe(t *testing.T) {
+	oldURL := GeoURL
+	GeoURL = "http://example.invalid/"
+	defer func() { GeoURL = oldURL }()
+	var calls atomic.Int32
+	px := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			conn, _, _ := w.(http.Hijacker).Hijack()
+			conn.Close()
+			return
+		}
+		<-r.Context().Done()
+	}))
+	defer px.Close()
+	proxy := store.Proxy{Protocol: "http", Address: px.URL}
+	ctx := SingleAttempt(context.Background())
+	if res := Check(ctx, proxy); res.OK || res.TimedOut || calls.Load() != 1 {
+		t.Fatalf("unexpected nested retry: %+v calls=%d", res, calls.Load())
+	}
+	slow, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	if res := Check(slow, proxy); res.OK || !res.TimedOut || calls.Load() != 2 {
+		t.Fatalf("timeout: %+v calls=%d", res, calls.Load())
+	}
+}
+
 // 慢节点偶发断开：网络层失败自动再试一次（2026-11-21：能用的家宽节点被一次抖动判成不通）。
 func TestCheckRetriesOnce(t *testing.T) {
 	geoSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
