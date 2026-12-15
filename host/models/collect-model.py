@@ -17,6 +17,7 @@
   display.txt、sensors.txt、features.txt、storage.txt（/data 容量）、libraries.txt、codecs/（media_codecs*.xml）、input.txt
   lib/libc.so        真机 libc（风控会比对系统库的编译号）
   auxv               shell 进程的辅助向量（指令集 HWCAP）
+  media/             能读取的标准开机、深色开机、关机动画 ZIP
   meta.json          采集时间、工具版本、adb 序列号的哈希（不存原序列号）
 不录：账号、短信、通讯录、照片、IMEI 等个人信息。
 """
@@ -83,6 +84,21 @@ done'''
     return n
 
 
+def collect_power(serial, write):
+    # 只读系统公开的标准动画，缺文件、无读取权限时其余参数仍然可采。
+    for name in ("bootanimation.zip", "bootanimation-dark.zip", "shutdownanimation.zip"):
+        roots = ["/product/media", "/system/product/media", "/oem/media", "/system/media", "/vendor/media"]
+        if name == "bootanimation.zip":
+            roots.insert(0, "/apex/com.android.bootanimation/etc")
+        for root in roots:
+            path = root + "/" + name
+            data = adb(serial, "exec-out", "if [ -r " + path + " ]; then head -c 67108865 " + path + "; fi", binary=True)
+            if data.startswith(b"PK\x03\x04") and len(data) <= 64 << 20:
+                write("media/" + name, data)
+                print(f"  动画：{path}")
+                break
+
+
 def main():
     ap = argparse.ArgumentParser(description="真机采集机型包")
     ap.add_argument("-s", dest="serial")
@@ -99,6 +115,7 @@ def main():
                              open(os.path.join(work, name), "wb" if isinstance(data, bytes) else "w").write(data))
     try:
         w("props.txt", sh(serial, "getprop"))
+        collect_power(serial, w)
         # 各分区 build.prop（和 host/extract-buildprops.py 的文件名约定一样：路径里的 / 换成 .）
         listing = sh(serial, "ls /system/build.prop /system/system/build.prop /system_ext/etc/build.prop /product/etc/build.prop "
                              "/vendor/build.prop /vendor/*_build.prop /odm/etc/build.prop /odm/etc/*build*.prop /vendor/odm/etc/build.prop "

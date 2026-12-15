@@ -157,6 +157,7 @@ type Service struct {
 	run      Runner
 	raw      RawRunner
 	boots    bootTracker
+	power    tracker[string]
 	streams  streamTracker
 	screens  screenCache // 横竖屏（rotate.go）
 	usage    tracker[docker.Usage]
@@ -302,6 +303,7 @@ func (s *Service) LocalModelsDir() string { return filepath.Join(s.cfg.DataDir, 
 func (s *Service) ReloadModels() (int, int) {
 	local := LoadLocal(s.LocalModelsDir(), s.cat)
 	merged := MergeModels(s.builtin, local)
+	loadPowerFiles(s.LocalModelsDir(), merged)
 	s.modelsMu.Lock()
 	s.models = merged
 	s.modelsMu.Unlock()
@@ -1004,6 +1006,8 @@ var ErrBlocked = errors.New("禁止开机")
 func (s *Service) Start(ctx context.Context, id string) error {
 	s.clearNetFrozen(id) // 用户自己操作了：断网自动待机不再替它做主
 	defer s.plocks.lock(id)()
+	s.power.put(id, "starting")
+	defer s.power.drop(id)
 	return s.startLocked(ctx, id)
 }
 
@@ -1130,6 +1134,12 @@ func (s *Service) startLocked(ctx context.Context, id string) error {
 	}
 	// 板子名（Build.BOARD）、bootloader、基带平台：照真机（以前 Build.BOARD 是 unknown，检测器 #154）
 	bootArgs = append(bootArgs, boardProps(s.model(p.ModelID), s.resolvedValues(*p, st))...)
+	if power, err := s.powerBinds(powerAnimationFor(s.model(p.ModelID))); err != nil {
+		log.Printf("手机 %s：生成原生动画失败，继续使用投屏动画：%v", p.ID, err)
+	} else {
+		binds = append(binds, power...)
+		bootArgs = append(bootArgs, "debug.sf.nobootanimation=0", "ro.init.shutdown_animation=1")
+	}
 	propArgs := append([]string{}, bootArgs...)
 	if hw != "" {
 		propArgs = append(propArgs, "ro.hardware="+hw)
@@ -1247,7 +1257,25 @@ func (s *Service) startLocked(ctx context.Context, id string) error {
 func (s *Service) Stop(ctx context.Context, id string) error {
 	s.clearNetFrozen(id) // 用户自己操作了：断网自动待机不再替它做主
 	defer s.plocks.lock(id)()
+	s.power.put(id, "stopping")
+	defer s.power.drop(id)
 	return s.stopLocked(ctx, id)
+}
+
+// Restart 全程持有同一台手机的操作锁，关机失败时不能继续删容器开机。
+func (s *Service) Restart(ctx context.Context, id string) error {
+	s.clearNetFrozen(id)
+	defer s.plocks.lock(id)()
+	s.power.put(id, "restart-stop")
+	defer s.power.drop(id)
+	if err := s.stopLocked(ctx, id); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.power.put(id, "restart-start")
+	return s.startLocked(ctx, id)
 }
 
 // stopLocked 关机本体（调用方已拿着这台的锁）。
@@ -1339,6 +1367,8 @@ func (s *Service) isActive(ctx context.Context, id string) bool {
 
 // PhoneView 返回给管理页的设备：存储的数据 + 运行状态 + 检查结果 + 参数落地情况。
 type PhoneView struct {
+	PowerAnimation powerAnimation `json:"powerAnimation"`
+	PowerPhase     *string        `json:"powerPhase,omitempty"`
 	store.Phone
 	Issues   []Issue         `json:"issues"`
 	Resolved []ResolvedField `json:"resolved"`
@@ -1358,11 +1388,14 @@ func (s *Service) List(ctx context.Context) []PhoneView {
 	st := s.store.Snapshot()
 	out := make([]PhoneView, 0, len(st.Phones))
 	for _, p := range st.Phones {
+		phase := s.power.get(p.ID)
 		p.Status = s.State(ctx, p.ID)
 		if p.Status == "stopped" && p.StandbyMode == "cold" {
 			p.Status = "hibernated" // 休眠池：停着但要「看着一直在线」，前端标「休眠」而非「停止」（踩坑 #178）
 		}
 		view := PhoneView{Phone: p, Issues: s.Check(p, st), Resolved: s.resolve(p, st), Fakes: s.fakes.get(p.ID), Settings: s.settings.get(p.ID), DataJob: s.dataJobs.get(p.ID)}
+		view.PowerAnimation = powerAnimationFor(s.model(p.ModelID))
+		view.PowerPhase = phase
 		if peek := s.netPeek; peek != nil {
 			if err := peek(p.ID); err != nil {
 				view.Network = err.Error()

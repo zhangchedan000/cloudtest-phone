@@ -39,6 +39,8 @@ type Catalog struct {
 }
 
 type Model struct {
+	PowerFiles      map[string]any `json:"powerFiles,omitempty"`
+	powerMedia      map[string]*PowerArchive
 	ID              string         `json:"id"`
 	Schema          int            `json:"schema"`
 	Verified        bool           `json:"verified"`
@@ -81,7 +83,7 @@ type Model struct {
 	SystemLibs []string `json:"systemLibs,omitempty"`
 	// Sensors 真机的传感器清单（见 sensorshim.go）
 	Sensors []SensorInfo `json:"sensors,omitempty"`
-	Audio AudioProfile `json:"audio"`
+	Audio   AudioProfile `json:"audio"`
 	// Codecs 真机的硬件编解码器（见 codecs.go）
 	Codecs []CodecInfo `json:"codecs,omitempty"`
 	// Cameras 真机的摄像头（见 camera.go）

@@ -60,7 +60,7 @@ export function PhoneDrawer({ phone, mode = 'view', onClose, onEdit, bare = fals
   }, [job, message])
   // 手机的声音在电脑上放：投屏窗口（view）开着、手机在跑、接着管家时拉声音（data/phoneAudio.ts）
   const audioOn = useAudioOn()
-  const audioTarget = phone && mode === 'view' && ws.mode === 'live' && ws.phones.find((p) => p.id === phone.id)?.status === 'running' ? phone.id : undefined
+  const audioTarget = phone && mode === 'view' && ws.mode === 'live' && ws.phones.some((p) => p.id === phone.id && p.status === 'running' && !p.powerPhase) ? phone.id : undefined
   usePhoneAudio(audioTarget)
   // 电脑麦克风说话进手机（data/phoneMic.ts）：点了才开，关窗口 / 关机就停
   const mic = useMicState()
@@ -73,7 +73,7 @@ export function PhoneDrawer({ phone, mode = 'view', onClose, onEdit, bare = fals
   const blocked = blocksStart(issues)
   const model = ws.modelOf(live)
   const host = ws.hostOf(live)
-  const running = live.status === 'running'
+  const running = live.status === 'running' && !live.powerPhase
   const liveMode = ws.mode === 'live'
   // 装 APK / 传文件接 actions/phones.tsx（全软件同一份；也按手机所在的服务器传，以前这里没认服务器）
   const sendFile = (kind: 'apk' | 'file', file: File | undefined) => pa.send(kind, file, [live.id], setUploading)
@@ -142,7 +142,7 @@ export function PhoneDrawer({ phone, mode = 'view', onClose, onEdit, bare = fals
     { icon: <CodeOutlined />, label: 'ADB', tip: 'ADB 连接命令（复制到自己电脑上用）', onClick: guard(() => setAdbOpen(true)) }
   ]
 
-  const title = <Space size={10}>{mode === 'edit' && <span className="pp-muted">编辑</span>}<b>{live.name}</b><StatusDot status={live.status} />{live.dataJob?.state === 'running' && <span className="pp-small" style={{ color: 'var(--fb-accent)' }}>{live.dataJob.kind === 'backup' ? '备份中…' : '恢复中…'}</span>}{mode === 'edit' && <span className="pp-muted">{String(model?.values.marketName ?? '')} · Android {live.androidVersion}</span>}</Space>
+  const title = <Space size={10}>{mode === 'edit' && <span className="pp-muted">编辑</span>}<b>{live.name}</b><StatusDot status={live.powerPhase ?? live.status} />{live.dataJob?.state === 'running' && <span className="pp-small" style={{ color: 'var(--fb-accent)' }}>{live.dataJob.kind === 'backup' ? '备份中…' : '恢复中…'}</span>}{mode === 'edit' && <span className="pp-muted">{String(model?.values.marketName ?? '')} · Android {live.androidVersion}</span>}</Space>
   const followers = ws.followers[live.id] ?? []
   const others = ws.phones.filter((p) => p.id !== live.id)
   const groupPicker = (
@@ -163,7 +163,7 @@ export function PhoneDrawer({ phone, mode = 'view', onClose, onEdit, bare = fals
     : { key: 'start', label: '开机', icon: <PoweroffOutlined />, disabled: blocked }
   const moreMenu = {
               items: [
-                powerItem,
+                { ...powerItem, disabled: !!live.powerPhase || (powerItem.disabled ?? false) },
                 { type: 'divider' as const },
                 ...(mode === 'view' && liveMode ? [
                   { key: 'proxy', label: '切换代理' },
@@ -211,7 +211,7 @@ export function PhoneDrawer({ phone, mode = 'view', onClose, onEdit, bare = fals
           <div className="pp-stage">
             <div className="pp-phone-wrap">
               <KeyboardInput id={live.id} enabled={running && liveMode}>
-                <PhoneScreen id={live.id} status={live.status} name={`${String(model?.values.marketName ?? '')} · Android ${live.androidVersion}`} size="large" seed={live.name.length + live.id.charCodeAt(5)} />
+                <PhoneScreen key={live.id} id={live.id} status={live.status} name={`${String(model?.values.marketName ?? '')} · Android ${live.androidVersion}`} size="large" seed={live.name.length + live.id.charCodeAt(5)} />
               </KeyboardInput>
               {uploading && <div className="pp-upload-toast">上传：{uploading}</div>}
             </div>

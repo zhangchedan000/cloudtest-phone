@@ -21,6 +21,7 @@ var opNames = map[string]string{
 	"PUT /api/phones/{id}":                 "改参数",
 	"DELETE /api/phones/{id}":              "删除",
 	"POST /api/phones/{id}/start":          "开机",
+	"POST /api/phones/{id}/restart":        "重启",
 	"POST /api/phones/{id}/stop":           "关机",
 	"POST /api/phones/{id}/suspend":        "待机",
 	"POST /api/phones/{id}/resume":         "从待机恢复",

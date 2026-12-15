@@ -26,6 +26,29 @@
 | `tools/dist/` | 给板子用的管家安装包（ARM64，`agent/build-dist.sh` 打包，带 sha256） | — |
 | `docs/` | 方案、进度记录、踩坑记录 | — |
 
+## 开关机动画
+
+优先使用机型包中的原厂动画。新版 `host/models/collect-model.py` 会从已授权的真机上读取公开的标准 Android 动画。也可以把 `model.json` 和 `media/` 放在同一个 ZIP 的根目录，通过现有机型导入入口上传。支持以下文件，每个不超过 64 MiB。
+
+- `media/bootanimation.zip` 用于开机。
+- `media/bootanimation-dark.zip` 用于 Android 深色开机，缺少普通版时也用作普通版。
+- `media/shutdownanimation.zip` 用于关机。
+
+机型包内的动画 ZIP 保留原件，须使用 Android 标准的 Store 方式保存 `desc.txt` 和 PNG 或 JPEG 帧。支持多段、重复播放、暂停和 `trim.txt`。暂不支持 QMG 等厂商私有格式。投屏只播放画面，不播放 ZIP 内的音频。
+
+重新导入同一机型的参数时保留已有原件。其他档案仅在品牌和硬件型号都匹配且资源唯一时复用。开机和关机分别匹配，缺少文件或校验失败的部分使用按品牌和型号生成的备用动画。
+
+需要自定义备用动画时，可以在机型 JSON 的 `values.powerAnimation` 或顶层 `powerAnimation` 里指定。采集包使用 `device_info.json` 的顶层 `powerAnimation`。以下是该字段的值。
+
+```json
+{
+  "boot": { "style": "orbit", "color": "#FF8847" },
+  "shutdown": { "style": "bloom", "color": "#77CFFF" }
+}
+```
+
+样式支持 `orbit`、`bloom`、`wave`，颜色使用 `#RRGGBB`。缺失或无效项按机型补齐。管理端从手机列表读取解析结果，Android 在下次开机时挂载选中的只读动画包。投屏在视频流中断时继续显示过渡，直到新画面到达或操作结束。Android 是否播放原生关机动画取决于镜像和关机路径。
+
 ## 机器
 
 | 机器 | 用途 |

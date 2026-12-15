@@ -149,7 +149,7 @@ func (s *Service) prepareBuildProps(ctx context.Context, id, image string, args 
 	}
 	final := map[string]string{}
 	for _, a := range args {
-		if k, v, ok := strings.Cut(a, "="); ok && strings.HasPrefix(k, "ro.") {
+		if k, v, ok := strings.Cut(a, "="); ok && (strings.HasPrefix(k, "ro.") || k == "debug.sf.nobootanimation") {
 			final[k] = v
 		}
 	}

@@ -256,10 +256,7 @@ func (s *Server) mcpExtra(ctx context.Context, k aiKey, name string, a map[strin
 		if err := busy(); err != nil {
 			return nil, true, err
 		}
-		if err := s.svc.Stop(ctx, id); err != nil {
-			return nil, true, err
-		}
-		if err := s.svc.Start(ctx, id); err != nil {
+		if err := s.svc.Restart(ctx, id); err != nil {
 			return nil, true, err
 		}
 		s.mcp.scaleMu.Lock()

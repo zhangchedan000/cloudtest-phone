@@ -15,7 +15,7 @@
   disguised   显卡不一样：只能靠伪装，查 Vulkan / 性能 / 渲染指纹会露馅（面板会提示）
 CPU 和板子不是同一代（ARMv9 核心）的，标 cpuMismatch。
 """
-import base64, io, json, os, re, sys, zipfile
+import base64, hashlib, io, json, os, re, sys, tempfile, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -46,6 +46,11 @@ def parse_props(text):
     return props
 
 
+POWER_NAMES = ("bootanimation.zip", "bootanimation-dark.zip", "shutdownanimation.zip")
+POWER_DIRS = ("apex/com.android.bootanimation/etc/", "product/media/", "system/product/media/",
+              "oem/media/", "system/media/", "vendor/media/", "media/", "")
+
+
 class Pkg:
     """把包里的文件读成 {相对路径: bytes}，链接 {相对路径: 目标}（魔云腾的包剥掉外层和机型目录前缀）。"""
     def __init__(self, path):
@@ -53,7 +58,8 @@ class Pkg:
         # 兜底导入（冗余）：不是 zip 包、而是单个文件时，尽量认出来；缺的字段后面 convert 按板子默认补。
         ext = path.lower().rsplit(".", 1)[-1] if ("." in os.path.basename(path) and os.path.isfile(path)) else ""
         if ext == "json":
-            raw = open(path, "rb").read()
+            with open(path, "rb") as src:
+                raw = src.read()
             try:
                 j = json.loads(raw.decode("utf-8", "replace"))
             except Exception:
@@ -80,8 +86,16 @@ class Pkg:
             return
         z = zipfile.ZipFile(path)
         names = z.namelist()
-        inner = [n for n in names if n.endswith(".zip")]
-        if "meta.json" in names:
+        inner = [n for n in names if n.endswith(".zip") and os.path.basename(n) not in POWER_NAMES]
+        if "model.json" in names and "meta.json" not in names:
+            self.kind = "model-json"
+            self._load(z, "", power_only=True)
+            if z.getinfo("model.json").file_size > 16 << 20:
+                raise ValueError("model.json 过大")
+            self.model_json = json.loads(z.read("model.json"))
+            if not isinstance(self.model_json, dict):
+                raise ValueError("model.json 应为对象")
+        elif "meta.json" in names or "props.txt" in names or "device_info.json" in names:
             self.kind = "ours"; self._load(z, "")
         elif inner:
             self.kind = "mytos"
@@ -94,15 +108,21 @@ class Pkg:
             if len(tops) == 1 and not any(n == next(iter(tops)) for n in iz.namelist()):
                 prefix = next(iter(tops)) + "/"
             self._load(iz, prefix)
+            self._load(z, "", power_only=True)
         else:
             raise SystemExit(f"{path}：认不出是什么机型包")
 
-    def _load(self, z, prefix):
+    def _load(self, z, prefix, power_only=False):
         for info in z.infolist():
             n = info.filename
             if not n.startswith(prefix) or n.endswith("/"):
                 continue
             rel = n[len(prefix):]
+            if power_only and (os.path.basename(rel) not in POWER_NAMES or rel in self.files):
+                continue
+            if os.path.basename(rel) in POWER_NAMES and info.file_size > 64 << 20:
+                print(f"⚠ {os.path.basename(rel)} 超过 64 MiB，跳过动画")
+                continue
             data = z.read(info)
             if (info.external_attr >> 16) & 0o170000 == 0o120000:
                 self.links[rel] = data.decode(); continue
@@ -907,13 +927,17 @@ def normalize_model_json(j, host_gpu, src):
         v = {}
     if not isinstance(v, dict):
         raise ValueError("机型档的 values 应为对象")
-    for key in ("brand", "model", "marketName", "socModel", "boardPlatform"):
+    for key in ("brand", "manufacturer", "model", "marketName", "socModel", "boardPlatform"):
         if not v.get(key) and isinstance(j.get(key), str):
             v[key] = j[key]
     brand = v.get("brand") or j.get("brand") or ""
     model = v.get("model") or j.get("model") or ""
     mid = j.get("id") or slug(f"{brand}-{model}") or slug(os.path.basename(src)) or "imported-model"
+    if isinstance(j.get("powerAnimation"), dict):
+        v["powerAnimation"] = j.pop("powerAnimation")
     j["values"] = v
+    if not isinstance(mid, str) or not mid or mid in (".", "..") or "/" in mid or "\\" in mid or "\x00" in mid:
+        raise ValueError("机型 ID 无效")
     j["id"] = mid
     j["schema"] = j.get("schema") or 1
     j["local"] = True
@@ -943,8 +967,56 @@ def normalize_model_json(j, host_gpu, src):
     return j
 
 
-def convert(path, tac_db, host_gpu, host_cpus, loose=False):
-    pkg = Pkg(path)
+def import_power(pkg, prof, out):
+    """只按固定名称取资源。具体帧和 desc.txt 由管家加载机型库时统一校验。"""
+    # 同型号只补参数时继续使用已经导入的原件，不能跨型号沿用。
+    assets = {}
+    mid = prof.get("id", "")
+    if re.fullmatch(r"[\w.-]+", mid):
+        try:
+            with open(os.path.join(out, "models", mid + ".json"), encoding="utf-8") as f:
+                old = json.load(f)
+            def identity(m):
+                v = m.get("values") or {}
+                return tuple(str(v.get(k) or "").strip().casefold() for k in ("brand", "model"))
+            if all(identity(prof)) and identity(prof) == identity(old):
+                for name, key in (old.get("powerFiles") or {}).items():
+                    if name in POWER_NAMES and isinstance(key, str) and re.fullmatch("[0-9a-f]{64}", key):
+                        assets[name] = key
+        except (OSError, ValueError, AttributeError):
+            pass
+    for name in POWER_NAMES:
+        data = next((pkg.files[d + name] for d in POWER_DIRS if d + name in pkg.files), None)
+        if data is None:
+            continue
+        if len(data) > 64 << 20 or not zipfile.is_zipfile(io.BytesIO(data)):
+            print(f"⚠ {name} 无效或过大，跳过动画")
+            continue
+        key = hashlib.sha256(data).hexdigest()
+        folder = os.path.join(out, "power")
+        os.makedirs(folder, exist_ok=True)
+        dest = os.path.join(folder, key + ".zip")
+        if os.path.isfile(dest) and os.path.getsize(dest) == len(data):
+            with open(dest, "rb") as existing:
+                if hashlib.sha256(existing.read()).hexdigest() == key:
+                    assets[name] = key
+                    continue
+        with tempfile.NamedTemporaryFile(dir=folder, delete=False) as temp:
+            temp.write(data)
+        try:
+            os.chmod(temp.name, 0o644)
+            os.replace(temp.name, dest)
+        finally:
+            if os.path.exists(temp.name):
+                os.unlink(temp.name)
+        assets[name] = key
+    if assets:
+        prof["powerFiles"] = assets
+        print("  机型动画文件：" + "、".join(assets))
+
+
+def convert(path, tac_db, host_gpu, host_cpus, loose=False, pkg=None):
+    pkg = pkg or Pkg(path)
     if pkg.kind == "model-json":
         return normalize_model_json(pkg.model_json, host_gpu, path), None
     loose = loose or pkg.kind == "loose"
@@ -988,6 +1060,9 @@ def convert(path, tac_db, host_gpu, host_cpus, loose=False):
         "refreshRate": disp.get("refresh"), "touchPoints": 10, "boardPlatform": props.get("ro.board.platform"),
         "kernelRelease": krel or None, "kernelBuild": kbuild or None, "storageTotal": sgb or None,
     }.items() if v not in (None, "", [])}
+    animation = device_info(pkg).get("powerAnimation")
+    if isinstance(animation, dict):
+        values["powerAnimation"] = animation
     prof = {
         "id": mid, "schema": 1, "verified": False,
         "verifyNote": f"导入自{'我们采集的' if pkg.kind == 'ours' else '魔云腾'}机型包 {os.path.basename(path)}（真机安卓 {rel} 数据）；显卡 {gpu or '未知'}",
@@ -1064,7 +1139,10 @@ def main():
     tac = json.load(open(tp)) if tp else {}
     for p in a.pkgs:
         try:
-            prof, cpu = convert(p, tac, a.host_gpu, a.host_cpus, a.loose)
+            pkg = Pkg(p)
+            prof, cpu = convert(p, tac, a.host_gpu, a.host_cpus, a.loose, pkg)
+            if not a.dry_run:
+                import_power(pkg, prof, a.out)
         except (SystemExit, zipfile.BadZipFile, KeyError, ValueError) as e:
             print(f"✗ {os.path.basename(p.rstrip('/'))}：{e}"); continue
         bp = next(iter(prof.get("buildProps", {}).values()), {})

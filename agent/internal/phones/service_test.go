@@ -86,6 +86,12 @@ type fakeRunner struct {
 	calls []string
 }
 
+func (r *fakeRunner) callLog() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return strings.Join(r.calls, "\n")
+}
+
 func (r *fakeRunner) Run(_ context.Context, name string, args ...string) (string, error) {
 	r.mu.Lock()
 	r.calls = append(r.calls, name+" "+strings.Join(args, " "))
@@ -420,7 +426,7 @@ func TestStartMountsFakeFiles(t *testing.T) {
 		t.Fatalf("/proc/version 应该是 5.10（POCO X4 GT 出厂 Android 12）：%s", ver)
 	}
 	r := svc.run.(*fakeRunner)
-	joined := strings.Join(r.calls, "\n")
+	joined := r.callLog()
 	cpWant := "tar -C " + svc.fakeDir(p.ID) + " -cf - . | docker exec -i pp-" + p.ID + " sh -c 'cd " + fakeMount + " && tar -xf -'"
 	for _, want := range []string{cpWant, "mount -o bind " + fakeMount + "/cpuinfo /proc/cpuinfo", "mount -o bind " + fakeMount + "/proc_version /proc/version", "rm -rf " + fakeMount} {
 		if !strings.Contains(joined, want) {

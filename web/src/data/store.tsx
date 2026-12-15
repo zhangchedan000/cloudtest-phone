@@ -5,7 +5,7 @@ import { scaleInput, screenOf } from './groupControl'
 import { models as builtinModels } from './catalog'
 import { checkPhone, type Issue } from './consistency'
 import * as mock from './mock'
-import type { DeviceModel, FieldSetting, Group, Host, Phone, PhoneStatus, Proxy, SubStatus } from './types'
+import type { DeviceModel, FieldSetting, Group, Host, Phone, PowerPhase, Proxy, SubStatus } from './types'
 
 /**
  * 所有页面共用的数据。
@@ -32,7 +32,7 @@ interface Workspace {
   hostOf: (phone: Phone) => Host | undefined
   groupOf: (phone: Phone) => Group | undefined
   issuesOf: (phone: Phone) => Issue[]
-  setStatus: (ids: string[], status: PhoneStatus) => Promise<void>
+  setStatus: (ids: string[], status: 'running' | 'stopped' | 'restarting') => Promise<void>
   suspend: (ids: string[]) => Promise<void>
   resume: (ids: string[]) => Promise<void>
   hibernate: (ids: string[]) => Promise<void>
@@ -89,7 +89,18 @@ function hostFromInfo(info: HostInfo, serverId: string = LOCAL, url?: string): H
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const { message } = App.useApp()
   const [mode, setMode] = useState<WorkspaceMode>('loading')
-  const [phones, setPhones] = useState<Phone[]>([])
+  const [remotePhones, setPhones] = useState<Phone[]>([])
+  // A poll can still say stopped while the agent prepares a container. Keep the
+  // local transition until we have refreshed after the request completes.
+  const [pending, setPending] = useState<Record<string, PowerPhase>>({})
+  const busyPower = useRef(new Set<string>())
+  const phones = useMemo(() => remotePhones.map((p) => {
+    const powerPhase = p.powerPhase ?? pending[p.id]
+    return powerPhase ? { ...p, powerPhase } : p
+  }), [remotePhones, pending])
+  const loadSeq = useRef(0)
+  const appliedSeq = useRef(0)
+  const powerChannel = useRef<BroadcastChannel | null>(null)
   const [proxies, setProxies] = useState<Proxy[]>([])
   const [groups, setGroups] = useState<Group[]>([])
   const [hosts, setHosts] = useState<Host[]>([])
@@ -113,6 +124,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current
     try {
       const [host, list, proxyList, groupList, serverList] = await Promise.all([
         api.host(), api.phones(), api.proxies(), api.groups(), api.servers().catch(() => [] as ServerRef[])
@@ -128,6 +140,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           return { sv, error: (error as Error).message }
         }
       }))
+      if (seq < appliedSeq.current) return
+      appliedSeq.current = seq
       const allHosts: Host[] = [hostFromInfo(host)]
       const allPhones: Phone[] = (list ?? []).map((p) => ({ ...p, serverId: LOCAL, fields: p.fields ?? {} }))
       // 开发机允许「直连（仅开发）」，管家程序认这个固定 ID；正式机器没有这一项。
@@ -176,7 +190,19 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, [mode, load])
   // 有手机在开机中时多刷几次（1.5 秒一次）：开机完成后早点显示「运行中」、能点开投屏（以前最多要等 5 秒）。
   // 上一次还没回来就跳过这一拍，不叠请求；没有开机中的手机就停，平时还是 5 秒。
-  const anyStarting = phones.some((p) => p.status === 'starting')
+  const anyStarting = phones.some((p) => p.status === 'starting' || p.powerPhase)
+  // Notify sibling projection windows. Only the agent decides their phone state.
+  useEffect(() => {
+    if (mode !== 'live' || typeof BroadcastChannel === 'undefined') return
+    const channel = new BroadcastChannel('pp-power')
+    powerChannel.current = channel
+    let timer: ReturnType<typeof setTimeout>
+    channel.onmessage = () => {
+      clearTimeout(timer)
+      timer = setTimeout(() => { void load().catch(() => undefined) }, 150)
+    }
+    return () => { clearTimeout(timer); channel.close(); powerChannel.current = null }
+  }, [mode, load])
   useEffect(() => {
     if (mode !== 'live' || !anyStarting) return
     let busy = false
@@ -205,7 +231,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const value = useMemo<Workspace>(() => {
     const live = mode === 'live'
     /** 对每台设备做一次操作；失败的报出来，其余照常，最后刷新。 */
-    const each = async (ids: string[], what: string, fn: (id: string) => Promise<unknown>, oneByOne = false) => {
+    const each = async (ids: string[], what: string, fn: (id: string) => Promise<unknown>, oneByOne = false, refresh = true) => {
       // 开机、重置一台一台来，不让服务器同时启动一堆安卓
       const results: PromiseSettledResult<unknown>[] = []
       if (oneByOne) {
@@ -215,15 +241,62 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       }
       const failed = results.flatMap((r, i) => (r.status === 'rejected' ? [`${phones.find((p) => p.id === ids[i])?.name ?? ''}${(r.reason as Error).message}`] : []))
       if (failed.length) message.error(`${what}失败：${failed.join('；')}`)
-      await load().catch(() => undefined)
+      if (refresh) await load().catch(() => undefined)
     }
     return {
       mode, phones, proxies, groups, hosts, servers, models, modelOf, proxyOf, hostOf, groupOf, issuesOf,
       serverName: (sid) => (!sid || sid === LOCAL ? hosts.find((h) => (h.serverId ?? LOCAL) === LOCAL)?.name ?? '本机' : servers.find((s) => s.id === sid)?.name ?? sid),
       setStatus: async (ids, status) => {
-        if (!live) { setPhones((list) => list.map((p) => (ids.includes(p.id) ? { ...p, status } : p))); return }
-        if (status === 'running') setPhones((list) => list.map((p) => (ids.includes(p.id) ? { ...p, status: 'starting' } : p)))
-        await each(ids, status === 'running' ? '开机' : '关机', (id) => (status === 'running' ? api.start(id) : api.stop(id)), status === 'running')
+        const targets = [...new Set(ids)].filter((id) => !busyPower.current.has(id) && !phones.find((p) => p.id === id)?.powerPhase)
+        if (!targets.length) return
+        targets.forEach((id) => busyPower.current.add(id))
+        const phase: PowerPhase = status === 'running' ? 'starting' : status === 'stopped' ? 'stopping' : 'restart-stop'
+        const change = (id: string, next: PowerPhase) => setPending((old) => ({ ...old, [id]: next }))
+        const finish = (completed: string[]) => {
+          completed.forEach((id) => busyPower.current.delete(id))
+          setPending((old) => {
+            const next = { ...old }
+            completed.forEach((id) => { delete next[id] })
+            return next
+          })
+        }
+        if (!live) {
+          targets.forEach((id) => change(id, phase))
+          await new Promise((resolve) => setTimeout(resolve, 1200))
+          if (status === 'restarting') {
+            targets.forEach((id) => change(id, 'restart-start'))
+            await new Promise((resolve) => setTimeout(resolve, 1500))
+          }
+          setPhones((list) => list.map((p) => targets.includes(p.id) ? { ...p, status: status === 'stopped' ? 'stopped' : 'running' } : p))
+          finish(targets)
+          return
+        }
+        // Parallel stops share one refresh. Serialized starts transition independently.
+        if (status === 'stopped') {
+          targets.forEach((id) => change(id, phase))
+          powerChannel.current?.postMessage('stop')
+          try { await each(targets, '关机', api.stop) }
+          finally { finish(targets); powerChannel.current?.postMessage('done') }
+          return
+        }
+        await each(targets, status === 'running' ? '开机' : '重启', async (id) => {
+          change(id, phase)
+          powerChannel.current?.postMessage(id)
+          try {
+            if (status === 'running') await api.start(id)
+            else if (phones.find((p) => p.id === id)?.powerAnimation) await api.restart(id)
+            else {
+              // Older remote agents have separate endpoints. Never start after a failed stop.
+              await api.stop(id)
+              change(id, 'restart-start')
+              await api.start(id)
+            }
+          } finally {
+            powerChannel.current?.postMessage(id)
+            await load().catch(() => undefined)
+            finish([id])
+          }
+        }, true, false)
       },
       suspend: async (ids) => {
         if (!live) { setPhones((list) => list.map((p) => (ids.includes(p.id) ? { ...p, status: 'suspended' } : p))); return }

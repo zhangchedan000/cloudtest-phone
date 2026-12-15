@@ -67,7 +67,7 @@ export function usePhoneActions(opts: { track?: Track } = {}) {
   const restart = (ids: string[]) => {
     const r = ids.filter(isOn)
     if (!r.length) { message.warning(ids.length ? '选中的手机没有在运行的' : '先勾选手机'); return }
-    void run('重启', r, async () => { await ws.setStatus(r, 'stopped'); await ws.setStatus(r, 'running') })
+    void run('重启', r, () => ws.setStatus(r, 'restarting'))
   }
 
   const renew = (ids: string[]) => {

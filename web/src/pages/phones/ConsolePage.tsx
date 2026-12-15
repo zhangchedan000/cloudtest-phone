@@ -157,7 +157,7 @@ export function ConsolePage() {
                 <Dropdown key={p.id} trigger={['contextMenu']} menu={contextMenu(p)}>
                 <div className="pp-tree-row pp-tree-phone" onClick={() => (p.status === 'running' ? openPhoneView(p) : setEditing(p))}>
                   <Checkbox checked={selected.includes(p.id)} onClick={(e) => e.stopPropagation()} onChange={(e) => toggle(p.id, e.target.checked)} />
-                  <MobileOutlined /> <span className="pp-tree-name">{p.name}</span><StatusDot status={p.status} />
+                  <MobileOutlined /> <span className="pp-tree-name">{p.name}</span><StatusDot status={p.powerPhase ?? p.status} />
                 </div>
                 </Dropdown>
               ))}
@@ -223,7 +223,7 @@ export function ConsolePage() {
             onRow={(p) => ({ onDoubleClick: () => (p.status === 'running' ? openPhoneView(p) : setEditing(p)) })}
             columns={[
               { title: '名称', render: (_, p) => <a onClick={() => setEditing(p)}>{p.name}</a> },
-              { title: '状态', render: (_, p) => <StatusDot status={p.status} /> },
+              { title: '状态', render: (_, p) => <StatusDot status={p.powerPhase ?? p.status} /> },
               { title: '机型', render: (_, p) => <Space size={4}>{String(ws.modelOf(p)?.values.marketName ?? '—')}{p.gapps && <Tag color="blue">谷歌</Tag>}</Space> },
               { title: '安卓', render: (_, p) => `A${p.androidVersion}` },
               { title: '代理', render: (_, p) => <ProxyCell proxy={ws.proxyOf(p)} /> },

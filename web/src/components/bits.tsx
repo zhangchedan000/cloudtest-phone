@@ -2,13 +2,17 @@ import { CheckCircleFilled } from '@ant-design/icons'
 import { Badge, Tooltip } from 'antd'
 import type { ReactNode } from 'react'
 import type { Issue } from '@/data/consistency'
-import type { PhoneStatus, Proxy } from '@/data/types'
+import type { PhoneStatus, PowerPhase, Proxy } from '@/data/types'
 
 /** 手机状态 → 文字 + 颜色类别。只用 5 种颜色：绿正常 / 黄进行中 / 红出错 / 灰停止 / 品牌蓝（待机、休眠这类「随时能叫醒」的状态）。 */
 type Tone = 'ok' | 'warn' | 'bad' | 'idle' | 'brand'
 const TONE_COLOR: Record<Tone, string> = { ok: 'var(--fb-success-dot)', warn: 'var(--fb-warning-strong)', bad: 'var(--fb-danger)', idle: 'var(--fb-idle)', brand: 'var(--fb-accent)' }
-const STATUS: Record<PhoneStatus, { text: string; tone: Tone; hint?: string }> = {
+type DisplayStatus = PhoneStatus | PowerPhase
+const STATUS: Record<DisplayStatus, { text: string; tone: Tone; hint?: string }> = {
   running: { text: '运行中', tone: 'ok' },
+  stopping: { text: '关机中', tone: 'warn' },
+  'restart-stop': { text: '重启中', tone: 'warn' },
+  'restart-start': { text: '重启中', tone: 'warn' },
   stopped: { text: '已关机', tone: 'idle' },
   starting: { text: '开机中', tone: 'warn' },
   suspended: { text: '待机', tone: 'brand', hint: '待机：点一下秒开' },
@@ -17,14 +21,14 @@ const STATUS: Record<PhoneStatus, { text: string; tone: Tone; hint?: string }> =
 }
 
 /** 小圆点 + 文字（表格、树这类紧凑位置用）。 */
-export function StatusDot({ status }: { status: PhoneStatus }) {
+export function StatusDot({ status }: { status: DisplayStatus }) {
   const s = STATUS[status]
   const el = <span className="pp-status"><i style={{ background: TONE_COLOR[s.tone] }} />{s.text}</span>
   return s.hint ? <Tooltip title={s.hint}>{el}</Tooltip> : el
 }
 
 /** 只有一个彩色圆点（画面卡片顶上用，省地方给名字）；鼠标放上去显示状态文字和 extra。 */
-export function StatusPip({ status, extra }: { status: PhoneStatus; extra?: string }) {
+export function StatusPip({ status, extra }: { status: DisplayStatus; extra?: string }) {
   const s = STATUS[status]
   return (
     <Tooltip title={[s.hint ?? s.text, extra].filter(Boolean).join(' · ')}>
@@ -34,7 +38,7 @@ export function StatusPip({ status, extra }: { status: PhoneStatus; extra?: stri
 }
 
 /** 状态标签（卡片、页头这类显眼位置用）：圆点 + 浅底。全站状态只用这一种样式。 */
-export function StatusTag({ status, text, tone }: { status?: PhoneStatus; text?: string; tone?: Tone }) {
+export function StatusTag({ status, text, tone }: { status?: DisplayStatus; text?: string; tone?: Tone }) {
   const s = status ? STATUS[status] : undefined
   const t = tone ?? s?.tone ?? 'idle'
   const el = <span className={`pp-stag pp-stag-${t}`}><i />{text ?? s?.text}</span>

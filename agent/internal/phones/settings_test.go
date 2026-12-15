@@ -24,7 +24,7 @@ func TestSettingsAppliedAfterBoot(t *testing.T) {
 	if err := svc.Start(context.Background(), p.ID); err != nil {
 		t.Fatal(err)
 	}
-	calls := strings.Join(svc.run.(*fakeRunner).calls, "\n")
+	calls := svc.run.(*fakeRunner).callLog()
 	for _, want := range []string{"setprop persist.sys.timezone America/Chicago", "setprop persist.sys.locale en-US", "setprop ctl.restart zygote"} {
 		if !strings.Contains(calls, want) {
 			t.Fatalf("缺少命令 %q：\n%s", want, calls)
@@ -54,7 +54,7 @@ func TestSettingsRejectOddValues(t *testing.T) {
 	if err := svc.Start(context.Background(), p.ID); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(strings.Join(svc.run.(*fakeRunner).calls, "\n"), "reboot") {
+	if strings.Contains(svc.run.(*fakeRunner).callLog(), "reboot") {
 		t.Fatal("格式不对的值不该传进容器")
 	}
 	if got := svc.settings.get(p.ID); got == nil || got.State != "failed" || !strings.Contains(got.Error, "格式不对") {
@@ -119,7 +119,7 @@ func TestSettingSinkWritesAndroidIdAndNames(t *testing.T) {
 	if err := svc.Start(context.Background(), p.ID); err != nil {
 		t.Fatal(err)
 	}
-	calls := strings.Join(svc.run.(*fakeRunner).calls, "\n")
+	calls := svc.run.(*fakeRunner).callLog()
 	for _, want := range []string{
 		"settings put secure android_id 0123456789abcdef",
 		"settings put secure bluetooth_address aa:bb:cc:dd:ee:ff",
@@ -146,7 +146,7 @@ func TestBatterySinkAppliesViaDumpsys(t *testing.T) {
 	if err := svc.Start(context.Background(), p.ID); err != nil {
 		t.Fatal(err)
 	}
-	calls := strings.Join(svc.run.(*fakeRunner).calls, "\n")
+	calls := svc.run.(*fakeRunner).callLog()
 	for _, want := range []string{
 		"dumpsys battery set level 61",
 		"dumpsys battery set usb 1",
@@ -405,7 +405,7 @@ func TestLocaleNoFrameworkRestartOnA15Plus(t *testing.T) {
 		if err := svc.Start(context.Background(), p.ID); err != nil {
 			t.Fatal(err)
 		}
-		calls := strings.Join(svc.run.(*fakeRunner).calls, "\n")
+		calls := svc.run.(*fakeRunner).callLog()
 		if strings.Contains(calls, "ctl.restart zygote") {
 			t.Fatalf("A%d 不该软重启框架：\n%s", ver, calls)
 		}

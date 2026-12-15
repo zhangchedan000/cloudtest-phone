@@ -63,6 +63,7 @@ export function PhonesPage() {
   // 点卡片画面：关机的只开机（卡片状态变「开机中」即可，不自动弹窗口，2026-11-28 用户要求——
   // 想看画面等开好后再点一下卡片）；开着的点一下放大（打开大屏）。
   const clickScreen = (p: Phone) => {
+    if (p.powerPhase) { view_(p); return }
     if (p.status === 'stopped' || p.status === 'error' || p.status === 'hibernated') {
       pa.start([p.id]) // 有错误没解决的由 pa.start 拦下并提示；休眠的点一下冷开（约45秒，造假成一直在线）
     } else if (p.status === 'suspended') {
@@ -189,7 +190,7 @@ export function PhonesPage() {
         <div className="pp-pcard-head">
           <Checkbox className="pp-pcard-check" checked={selected.includes(p.id)} onChange={(e) => toggle(p.id, e.target.checked)} />
           <span className="pp-card-num">#{num}</span>
-          <StatusPip status={p.status} extra={p.usage ? usageText(p.usage) : undefined} />
+          <StatusPip status={p.powerPhase ?? p.status} extra={p.usage ? usageText(p.usage) : undefined} />
           <b className="pp-card-name" title={p.name}>{p.name}</b>
           {p.netFrozen ? <NetFrozenTag /> : noNet ? <Tooltip title={p.net?.error}><span className="pp-stag pp-stag-bad"><i />断网</span></Tooltip> : <IssueDot issues={issues} />}
           <Dropdown menu={moreMenu(p, CARD_SHOWN)} trigger={['click']} placement="bottomLeft"><Button size="small" type="text" className="pp-pcard-menu" aria-label="更多操作" icon={<MoreOutlined />} /></Dropdown>
@@ -206,7 +207,7 @@ export function PhonesPage() {
           </div>
           {/* 2026-12-11 用户要求：卡片底下固定两个按钮「关机」「参数」（打开 / 开机 / 恢复都是点画面）；「···」挪到右上角 */}
           <div className="pp-pcard-actions">
-            <Button size="small" disabled={!(p.status === 'running' || p.status === 'suspended' || p.status === 'starting')} onClick={() => pa.stop([p.id])}>关机</Button>
+            <Button size="small" disabled={!!p.powerPhase || !(p.status === 'running' || p.status === 'suspended' || p.status === 'starting')} onClick={() => pa.stop([p.id])}>关机</Button>
             <Button size="small" onClick={() => edit(p)}>参数</Button>
           </div>
         </div>
@@ -259,7 +260,7 @@ export function PhonesPage() {
   // 列表视图：可以选显示哪些列（记在本地）
   const allColumns: DataColumn<Phone>[] = [
     { key: 'name', title: '名称', dataIndex: 'name', width: 150, render: (name: string, p) => <a onClick={() => view_(p)}>{name}</a> },
-    { key: 'status', title: '状态', width: 100, sortValue: (p) => p.status, render: (_, p) => <StatusTag status={p.status} /> },
+    { key: 'status', title: '状态', width: 100, sortValue: (p) => p.status, render: (_, p) => <StatusTag status={p.powerPhase ?? p.status} /> },
     { key: 'model', title: '机型', width: 170, sortValue: (p) => String(ws.modelOf(p)?.values.marketName ?? ''), render: (_, p) => <Space size={4}>{String(ws.modelOf(p)?.values.marketName ?? '—')}{p.gapps && <span className="pp-stag pp-stag-brand">谷歌</span>}</Space> },
     { key: 'android', title: '安卓', width: 100, sortValue: (p) => p.androidVersion, render: (_, p) => `Android ${p.androidVersion}` },
     { key: 'proxy', title: '代理', width: 160, sortValue: (p) => ws.proxyOf(p)?.name ?? '', render: (_, p) => <ProxyLink phone={p} onPick={pickProxyFor} /> },

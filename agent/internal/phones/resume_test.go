@@ -17,7 +17,7 @@ type resumeRunner struct {
 }
 
 func (r *resumeRunner) Run(ctx context.Context, name string, args ...string) (string, error) {
-	r.calls = append(r.calls, name+" "+strings.Join(args, " "))
+	out, err := r.fakeRunner.Run(ctx, name, args...)
 	if len(args) >= 4 && args[2] == "ls" && args[len(args)-1] == fakeMount {
 		if r.ppfake {
 			if r.empty {
@@ -40,8 +40,7 @@ func (r *resumeRunner) Run(ctx context.Context, name string, args ...string) (st
 		}
 		return b.String(), nil
 	}
-	r.calls = r.calls[:len(r.calls)-1]
-	return r.fakeRunner.Run(ctx, name, args...)
+	return out, err
 }
 
 func startForResume(t *testing.T) (*Service, string) {
@@ -65,7 +64,7 @@ func TestResumeRunningRedoesSettingsAndTraces(t *testing.T) {
 	if n := svc.ResumeRunning(context.Background()); n != 1 {
 		t.Fatalf("应补做 1 台，实际 %d", n)
 	}
-	joined := strings.Join(r.calls, "\n")
+	joined := r.callLog()
 	for _, want := range []string{"rm -f /data/.ppi", "rm -f /system/xbin/su /.dockerenv", "pm uninstall --user 0 org.chromium.webview_shell"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("缺少命令 %q：\n%s", want, joined)
@@ -91,7 +90,7 @@ func TestResumeFakesContinuesWithoutDoubleMount(t *testing.T) {
 	r := &resumeRunner{ppfake: true, mounts: []string{"/proc/cpuinfo"}}
 	svc.run = r
 	svc.ResumeRunning(context.Background())
-	joined := strings.Join(r.calls, "\n")
+	joined := r.callLog()
 	if strings.Contains(joined, "/cpuinfo /proc/cpuinfo") {
 		t.Errorf("已挂上的 cpuinfo 不该重复挂：\n%s", joined)
 	}
@@ -112,7 +111,7 @@ func TestResumeFakesEmptyDirIsDone(t *testing.T) {
 	r := &resumeRunner{ppfake: true, empty: true, mounts: []string{"/proc/cpuinfo", "/proc/version"}}
 	svc.run = r
 	svc.ResumeRunning(context.Background())
-	joined := strings.Join(r.calls, "\n")
+	joined := r.callLog()
 	if strings.Contains(joined, "mount -o bind") || strings.Contains(joined, "__pp_labeltree") {
 		t.Errorf("空目录说明已挂完，不该重做：\n%s", joined)
 	}

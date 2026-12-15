@@ -120,6 +120,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/models/reload", s.reloadModels)
 	mux.HandleFunc("POST /api/models/import", s.importModels)
 	mux.HandleFunc("GET /api/phones", s.listPhones)
+	mux.HandleFunc("GET /api/phones/{id}/power/{hash}", s.powerArchive)
 	mux.HandleFunc("POST /api/phones", s.createPhone)
 	mux.HandleFunc("PUT /api/phones/{id}", s.savePhone)
 	mux.HandleFunc("DELETE /api/phones/{id}", s.notDuringDataJob(s.deletePhone))
@@ -135,6 +136,7 @@ func (s *Server) routes() *http.ServeMux {
 		return s.svc.Start(r.Context(), id)
 	})))
 	mux.HandleFunc("POST /api/phones/{id}/stop", s.notDuringDataJob(s.action(func(r *http.Request, id string) error { return s.svc.Stop(r.Context(), id) })))
+	mux.HandleFunc("POST /api/phones/{id}/restart", s.notDuringDataJob(s.action(func(r *http.Request, id string) error { return s.svc.Restart(r.Context(), id) })))
 	mux.HandleFunc("POST /api/phones/{id}/suspend", s.notDuringDataJob(s.action(func(r *http.Request, id string) error { return s.svc.Suspend(r.Context(), id) })))
 	mux.HandleFunc("POST /api/phones/{id}/resume", s.notDuringDataJob(s.action(func(r *http.Request, id string) error { return s.svc.Resume(r.Context(), id) })))
 	mux.HandleFunc("POST /api/phones/{id}/hibernate", s.notDuringDataJob(s.action(func(r *http.Request, id string) error { return s.svc.Hibernate(r.Context(), id) })))
@@ -435,6 +437,23 @@ func (s *Server) importModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) powerArchive(w http.ResponseWriter, r *http.Request) {
+	a, f, err := s.svc.OpenPowerArchive(r.PathValue("id"), r.PathValue("hash"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	w.Header().Set("Cache-Control", "private, max-age=86400, immutable")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if r.URL.Query().Has("index") {
+		writeJSON(w, http.StatusOK, a)
+		return
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	http.ServeContent(w, r, "animation.zip", time.Time{}, f)
 }
 
 func (s *Server) listPhones(w http.ResponseWriter, r *http.Request) {

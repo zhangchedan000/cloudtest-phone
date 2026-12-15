@@ -175,6 +175,7 @@ export const api = {
   deletePhone: (id: string) => call('DELETE', `/phones/${id}`),
   start: (id: string) => call('POST', `/phones/${id}/start`),
   stop: (id: string) => call('POST', `/phones/${id}/stop`),
+  restart: (id: string) => call('POST', `/phones/${id}/restart`),
   /** 待机：瞬间冻住并把内存让出来（docker pause + 换出），状态/登录都在，可秒恢复。 */
   suspend: (id: string) => call('POST', `/phones/${id}/suspend`),
   /** 从待机恢复运行。 */

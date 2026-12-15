@@ -69,6 +69,10 @@ export interface DeviceModel {
   codecs?: { name: string; canonical: string; type: string; encoder: boolean }[]
 }
 
+export type PowerPhase = 'starting' | 'stopping' | 'restart-stop' | 'restart-start'
+export interface PowerTheme { asset?: string; style: 'orbit' | 'wave' | 'bloom'; color: string; count: number }
+export interface PowerAnimation { label: string; boot: PowerTheme; shutdown: PowerTheme }
+
 export type PhoneStatus = 'running' | 'stopped' | 'starting' | 'error' | 'suspended' | 'hibernated'
 
 /** 一个字段在某台设备上的取值：用什么模式、手动值是什么。 */
@@ -82,6 +86,8 @@ export interface Phone {
   name: string
   hostId: string
   status: PhoneStatus
+  powerPhase?: PowerPhase
+  powerAnimation?: PowerAnimation
   androidVersion: number
   modelId: string
   proxyId: string

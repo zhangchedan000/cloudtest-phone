@@ -139,6 +139,9 @@ func TestGroups(t *testing.T) {
 
 func TestTokenRequired(t *testing.T) {
 	srv, _ := newTestServer(t, "secret")
+	if code := do(t, srv, "GET", "/phones/demo/power/example?index", "", nil); code != 401 {
+		t.Fatalf("动画未鉴权：%d", code)
+	}
 	if code := do(t, srv, "GET", "/proxies", "", nil); code != 401 {
 		t.Fatalf("没带口令应 401：%d", code)
 	}

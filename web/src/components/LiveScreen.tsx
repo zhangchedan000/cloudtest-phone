@@ -48,7 +48,7 @@ const DRAG_HOLD_MS = 480 // 按住多久算拎起（实测 0.5s 稳；小于桌�
  * - 卡片小图：定时截屏（5 秒一张）。
  * 在画面上点一下 = 点击，按住拖动 = 滑动。坐标按手机的真实分辨率换算，画面缩放多少都点得准。
  */
-export function LiveScreen({ id, size }: { id: string; size: 'thumb' | 'large' }) {
+export function LiveScreen({ id, size, onReady }: { id: string; size: 'thumb' | 'large'; onReady?: () => void }) {
   const ws = useWorkspace()
   // 滚轮监听只在 size/device/id 变时重绑：用 ref 拿最新的 ws（群控跟随列表等会变），不然发给的是旧名单
   const wsRef = useRef(ws)
@@ -317,6 +317,7 @@ export function LiveScreen({ id, size }: { id: string; size: 'thumb' | 'large' }
   } : {}
 
   const showVideo = video === 'playing' && gotFrame
+  useEffect(() => { if (showVideo) onReady?.() }, [showVideo, onReady])
   return (
     <div className={`pp-live${landscape ? ' pp-live-landscape' : ''}`} ref={rootRef}>
       {!showVideo && shot && (
@@ -328,7 +329,7 @@ export function LiveScreen({ id, size }: { id: string; size: 'thumb' | 'large' }
           draggable={false}
           style={{ visibility: loaded ? 'visible' : 'hidden', cursor: interactive ? 'pointer' : 'default' }}
           // 旧版管家程序不给真实分辨率的响应头，但那时返回的是原图，图片尺寸就是手机分辨率
-          onLoad={(e) => { const el = e.currentTarget; if (el.naturalWidth) { setDevice((d) => d ?? { w: el.naturalWidth, h: el.naturalHeight }); if (!showVideo) setLandscape(el.naturalWidth > el.naturalHeight) } }}
+          onLoad={(e) => { const el = e.currentTarget; if (el.naturalWidth) { onReady?.(); setDevice((d) => d ?? { w: el.naturalWidth, h: el.naturalHeight }); if (!showVideo) setLandscape(el.naturalWidth > el.naturalHeight) } }}
           {...pointer}
         />
       )}
