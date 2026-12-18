@@ -78,6 +78,14 @@ func (s *Service) applyBattery(ctx context.Context, id, name string, v map[strin
 		seedLevel, charging, lowAt = b.Level, b.Charging, b.LowAt
 	}
 	s.seedBattery(id, batteryState{Level: seedLevel, TempDeci: seedTemp, Charging: charging, LowAt: lowAt})
+	b := batteryState{Level: seedLevel, TempDeci: seedTemp, Charging: charging, LowAt: lowAt}
+	if ok, err := s.pushVirtualBattery(ctx, id, name, b); ok {
+		if err != nil {
+			return []string{fmt.Sprintf("电池同步失败 %v", err)}
+		}
+		s.persistBattery(id, b)
+		return nil
+	}
 	// 电量一定要先设（档案没填就用起始值 50）：Redroid 刚开机电量是 0，后面设 present=1 时
 	// 如果还是 0 且没插电，安卓会当成没电马上关机（实测 3 秒内容器退出，踩坑 #47）。
 	run("set", "level", strconv.Itoa(seedLevel))
@@ -250,7 +258,9 @@ func (s *Service) applySettings(ctx context.Context, id string) {
 	// 走 adb（shell 域）、一次性，marker 防重复；失败不影响别的。**后台 goroutine**：它要分把钟（content
 	// insert 每条经 adb 1~2s + 等 telephony 发短信），绝不能阻塞 applySettings 里后面的设置（尤其预装 #191）。
 	// 用自己的 context.Background()（+ 内部 5min 超时），免得 applySettings 一返回就被取消（踩坑 #192）。
-	go s.seedLifeTraces(context.Background(), id, *p)
+	if !managed(*p) {
+		go s.seedLifeTraces(context.Background(), id, *p)
+	}
 	// 蓝牙：这台有模拟的蓝牙芯片（bluetooth.go）就不管，开关随用户；没有就关掉——安卓默认 bluetooth_on=1，
 	// 开机自动开蓝牙，没芯片时蓝牙 HAL 和 com.android.bluetooth 会连崩几次才放弃（踩坑 #48）。
 	if cur, _ := s.run.Run(ctx, "docker", "exec", name, "settings", "get", "global", "bluetooth_on"); strings.TrimSpace(cur) != "0" && !s.btRunning(ctx, id) {

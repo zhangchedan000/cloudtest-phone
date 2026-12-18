@@ -33,6 +33,9 @@ func (s *Service) Reset(ctx context.Context, id string, req ResetRequest) error 
 			return fmt.Errorf("%w：这台机器没有 Android %d 的镜像", ErrInvalid, req.AndroidVersion)
 		}
 	}
+	if err := s.endGMS(id); err != nil {
+		return err
+	}
 	wasRunning := s.isRunning(ctx, id)
 	s.beforeStopWifi(ctx, id)
 	if err := s.docker.RemoveContainer(ctx, containerName(id)); err != nil {

@@ -428,7 +428,7 @@ var mcpTools = []map[string]any{
 	{"name": "list_apps", "title": "列出应用", "description": "列出手机上有桌面图标的应用（名字和包名）。",
 		"inputSchema": schema(map[string]any{"phone": pPhone}, "phone"), "annotations": map[string]any{"readOnlyHint": true}},
 	{"name": "launch_app", "title": "打开应用", "description": "按包名打开一个应用（包名从 list_apps 里拿）。",
-		"inputSchema": schema(map[string]any{"phone": pPhone, "package": map[string]any{"type": "string"}, "then_screenshot": pThenImg}, "phone", "package")},
+		"inputSchema": schema(map[string]any{"phone": pPhone, "package": map[string]any{"type": "string"}, "require_network": map[string]any{"type": "boolean", "description": "联网任务需等手机内 HTTPS 和默认网络验证通过"}, "then_screenshot": pThenImg}, "phone", "package")},
 	{"name": "wait", "title": "等待", "description": "等几秒（等页面加载、动画结束），最多 30 秒。",
 		"inputSchema": schema(map[string]any{"seconds": map[string]any{"type": "number"}}, "seconds"), "annotations": map[string]any{"readOnlyHint": true}},
 }
@@ -743,6 +743,11 @@ func (s *Server) mcpCall(ctx context.Context, k aiKey, name string, a map[string
 		return toolText(b.String()), nil
 	case "launch_app":
 		pkg, _ := a["package"].(string)
+		if need, _ := a["require_network"].(bool); need && strings.TrimSpace(pkg) != "com.android.vending" {
+			if err := s.svc.WaitOnline(ctx, id); err != nil {
+				return nil, err
+			}
+		}
 		if err := s.svc.LaunchApp(ctx, id, strings.TrimSpace(pkg), ""); err != nil {
 			return nil, err
 		}

@@ -220,7 +220,7 @@ func (s *Service) imageFeatures(ctx context.Context, image string) (map[string]i
 }
 
 // featureBinds 机型录了真机特性列表时，开机前挂进去的特性文件。androidVersion 用来钳 deqp.level（踩坑 #167）。
-func (s *Service) featureBinds(ctx context.Context, id, image string, m *Model, androidVersion int) []string {
+func (s *Service) featureBinds(ctx context.Context, id, image string, m *Model, androidVersion int, gms bool, steps bool) []string {
 	if m == nil {
 		return nil
 	}
@@ -236,6 +236,34 @@ func (s *Service) featureBinds(ctx context.Context, id, image string, m *Model, 
 	} else if _, ok := img["android.hardware.ethernet"]; ok {
 		// 没录真机特性的（内置机型）：至少去掉「有线网口」，手机没有（检测器 #154）
 		remove = []string{"android.hardware.ethernet"}
+	}
+	if gms && (androidVersion == 15 || androidVersion == 16) {
+		storeOnlyFeatures(add)
+		if add == nil {
+			add = make(map[string]int)
+		}
+		if len(m.Features) > 0 {
+			remove = planStoreNFC(androidVersion, gms, s.imageLabel(ctx, image, "prism.nfc") == "1", m.Features, img, add, remove)
+		}
+		enabled := sensorFeatures(sensorMask(m))
+		if len(m.Features) == 0 && btAvailable() && s.cfg.Sensors && s.imageHasBT(ctx, image) {
+			enabled["android.hardware.bluetooth_le"] = true
+		}
+		if _, ok := img["android.hardware.camera"]; ok {
+			enabled["android.hardware.camera.any"] = true
+		}
+		if motionPlan(m).Hinge > 0 {
+			enabled["android.hardware.sensor.hinge_angle"] = true
+		}
+		if steps {
+			enabled["android.hardware.sensor.stepcounter"] = true
+			enabled["android.hardware.sensor.stepdetector"] = true
+		}
+		for name, ok := range enabled {
+			if _, exists := img[name]; ok && !exists {
+				add[name] = 0
+			}
+		}
 	}
 	// A14 老 NFC 栈没硬件会 enableInternal 崩溃死循环（踩坑 #202，nfc.go 盖掉了 NfcNci App）：
 	// 这里同步把 nfc 一家子特性标成没有，hasSystemFeature(NFC)=false，和「没 NFC 的真机」一致。

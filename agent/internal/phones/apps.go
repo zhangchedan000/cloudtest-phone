@@ -149,6 +149,11 @@ func (s *Service) LaunchApp(ctx context.Context, id, pkg, activity string) error
 	if err := s.requireRunning(ctx, id, true); err != nil {
 		return err
 	}
+	if pkg == "com.android.vending" {
+		if err := s.WaitOnline(ctx, id); err != nil {
+			return err
+		}
+	}
 	comp := pkg
 	if activity != "" {
 		a := activity

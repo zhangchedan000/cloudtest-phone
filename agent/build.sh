@@ -8,6 +8,10 @@ rm -rf internal/assets/profiles internal/assets/web internal/assets/tools
 cp -r "$root/profiles" internal/assets/profiles
 # 导入机型包要用的脚本（管理页「导入机型包」由管家调 python3 跑）
 mkdir -p internal/assets/tools && cp "$root/host/models/import-model.py" "$root/host/extract-buildprops.py" internal/assets/tools/
+# Android 15/16 GMS 虚拟计步和 Health 服务，仅用于 ARM64。
+q1hal="$root/host/sensors/q1-arm64"
+(cd "$q1hal" && sha256sum -c SHA256SUMS)
+cp "$q1hal/sensors.virtual_steps.so" "$q1hal/q1-health" internal/assets/tools/
 # 主音频 HAL 随管家打包。交叉编译机器可以先运行 host/build-audio-hal.sh。
 if [ "${PP_AUDIO_PREBUILT:-0}" != 1 ] || [ "${PP_CAMERA_PREBUILT:-0}" != 1 ]; then
     source "$root/host/android-toolchain.sh"
@@ -26,8 +30,12 @@ if sh "$root/host/image/sensorshim/build.sh" >/dev/null 2>&1; then cp "$root/hos
 else echo "警告：传感器转接库没编出来（要 clang + lld），传感器清单不会照真机" >&2; fi
 if sh "$root/host/image/vkshim/build.sh" >/dev/null 2>&1; then cp "$root/host/image/vkshim/out/arm64/libvulkan_pp.so" internal/assets/tools/
 else echo "警告：Vulkan 转接库没编出来（要 clang + lld），伪装档机型的 Vulkan 显卡名不会改" >&2; fi
+qa="$root/host/q1-regression"
+(cd "$qa" && sha256sum -c SHA256SUMS)
+cp "$qa/q1check.apk" "$qa/q1-runner.py" internal/assets/tools/
 if [ -d "$root/web/dist" ]; then cp -r "$root/web/dist" internal/assets/web; else mkdir -p internal/assets/web && echo '<p>管理页没有编译（web/dist 不存在）</p>' > internal/assets/web/index.html; fi
 ver=$(git -C "$root" describe --always --dirty 2>/dev/null || echo dev)
 out=${1:-bin/prism-phone-agent}
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -X main.version=$ver" -o "$out" .
+# 与 Q1 已验证的构建一致。pp_binder 加载完成后才收紧运行时的指针读取限制。
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags "-s -w -X main.version=$ver -X github.com/zhangchedan000/prism-phone/agent/internal/hostguard.strictAfterBinder=on" -o "$out" .
 echo "编译完成：$out（$ver）"

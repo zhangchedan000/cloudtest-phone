@@ -20,6 +20,7 @@ type ProxySwitchResult struct {
 
 // SwitchProxy 把这台手机当前用的代理换成 proxyID（不在它的代理列表里就顺便加进去）。
 func (s *Service) SwitchProxy(ctx context.Context, id, proxyID string) (ProxySwitchResult, error) {
+	defer s.plocks.lock(id)()
 	res := ProxySwitchResult{ProxyID: proxyID}
 	err := s.store.Update(func(st *store.State) error {
 		p, err := st.Phone(id)
@@ -44,6 +45,8 @@ func (s *Service) SwitchProxy(ctx context.Context, id, proxyID string) (ProxySwi
 	if err != nil {
 		return res, err
 	}
+	s.proxyChanged(id)
+	defer s.proxyChanged(id)
 	// 网络模块马上按新代理分流（netGuard 会同步一次 mihomo 配置）
 	if s.netGuard != nil {
 		if err := s.netGuard(id); err != nil {

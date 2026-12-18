@@ -24,10 +24,15 @@ var PowerSupplyDir = "/sys/class/power_supply"
 
 // Battery 起始电池状态（管家按机型档案的随机值给）。
 type Battery struct {
+	Health    int    `json:"health,omitempty"`
+	Private   bool   `json:"private,omitempty"`
 	Level     int    `json:"level"`
 	TempDeci  int    `json:"temp"`   // 0.1℃
 	Charging  string `json:"charge"` // ac / usb / none
 	Tech      string `json:"tech,omitempty"`
+	Average   int    `json:"average,omitempty"`
+	SoH       int    `json:"soh,omitempty"`
+	Cycles    int    `json:"cycles,omitempty"`
 	DesignUAh int    `json:"design,omitempty"` // 设计容量（微安时）
 }
 
@@ -65,6 +70,37 @@ func SetupPowerSupply(b Battery) error {
 	}
 	if PowerSupplyDir == "/sys/class/power_supply" {
 		// 内核已有真电池节点（myt test_power）时什么都不做：留给健康 HAL + 宿主机打标签（见文件顶注释、踩坑 #243）。
+		if b.Private {
+			const dir = "/vendor/etc/q1-power"
+			if _, err := os.Stat(dir + "/battery/virtual_source"); err != nil {
+				return err
+			}
+			// Leave the board directories intact. Only mount files in this guest's private namespace.
+			for _, kind := range []string{"battery", "ac", "usb"} {
+				root := filepath.Join(dir, kind)
+				files, err := os.ReadDir(root)
+				if err != nil {
+					return err
+				}
+				dst := filepath.Join("/sys/devices/virtual/power_supply", "test_"+kind)
+				for _, f := range files {
+					if f.Name() == "type" || f.Name() == "technology" || f.Name() == "present" || f.Name() == "health" {
+						continue
+					}
+					if !f.Type().IsRegular() {
+						continue
+					}
+					target := filepath.Join(dst, f.Name())
+					if x, e := os.Lstat(target); e != nil || !x.Mode().IsRegular() {
+						continue
+					}
+					if err := syscall.Mount(filepath.Join(root, f.Name()), target, "", syscall.MS_BIND, ""); err != nil {
+						return fmt.Errorf("%s %w", target, err)
+					}
+				}
+			}
+			return nil
+		}
 		if hasRealBattery(PowerSupplyDir) {
 			return nil
 		}
@@ -72,6 +108,17 @@ func SetupPowerSupply(b Battery) error {
 		if err := syscall.Mount("tmpfs", PowerSupplyDir, "tmpfs", syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC, "mode=755,size=1m"); err != nil {
 			return fmt.Errorf("挂 tmpfs：%w", err)
 		}
+	}
+	return WriteSupply(PowerSupplyDir, b)
+}
+
+// WriteSupply writes a private per-instance battery tree. The guest only reads it.
+func WriteSupply(dirPath string, b Battery) error {
+	if err := os.MkdirAll(dirPath, 0755); err != nil {
+		return err
+	}
+	if err := os.Chmod(dirPath, 0755); err != nil {
+		return err
 	}
 	tech := b.Tech
 	if tech == "" {
@@ -99,17 +146,62 @@ func SetupPowerSupply(b Battery) error {
 		"usb": {"type": "USB", "online": online("usb"), "present": "1", "voltage_max": "5000000", "current_max": "500000"},
 		"ac":  {"type": "Mains", "online": online("ac"), "present": "1"},
 	}
+	if b.Private {
+		// Private mount only, never update shared board power_supply nodes.
+		bat := files["battery"]
+		full := design
+		if b.SoH > 0 && b.SoH <= 100 {
+			full = design * b.SoH / 100
+		}
+		bat["charge_full"] = fmt.Sprint(full)
+		bat["charge_counter"] = fmt.Sprint(full * b.Level / 100)
+		bat["cycle_count"] = fmt.Sprint(b.Cycles)
+		if b.Health == 3 {
+			bat["health"] = "Overheat"
+		} else if b.Health == 7 {
+			bat["health"] = "Cold"
+		}
+		bat["current_now"] = fmt.Sprint(BatteryMicroamps(b.Level, b.Charging))
+		bat["current_avg"] = fmt.Sprint(b.Average)
+		bat["capacity_level"] = "Normal"
+		files["ac"]["voltage_max"] = "5000000"
+		files["ac"]["current_max"] = "2000000"
+		files["battery"]["virtual_source"] = "per-instance"
+	}
 	for dir, kv := range files {
-		d := filepath.Join(PowerSupplyDir, dir)
+		d := filepath.Join(dirPath, dir)
 		if err := os.MkdirAll(d, 0o755); err != nil {
+			return err
+		}
+		if err := os.Chmod(d, 0755); err != nil {
 			return err
 		}
 		for k, v := range kv {
 			// 电池驱动要能改（root 写），App 只读
-			if err := os.WriteFile(filepath.Join(d, k), []byte(v+"\n"), 0o644); err != nil {
+			path := filepath.Join(d, k)
+			if prev, err := os.ReadFile(path); err == nil && string(prev) == v+"\n" {
+				continue
+			}
+			if err := os.WriteFile(path, []byte(v+"\n"), 0644); err != nil {
+				return err
+			}
+			if err := os.Chmod(path, 0644); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+func BatteryMicroamps(level int, plug string) int {
+	if plug == "ac" || plug == "usb" {
+		if level >= 100 {
+			return 0
+		}
+		if plug == "ac" {
+			return 1500000
+		}
+		return 450000
+	}
+	return -310000
 }

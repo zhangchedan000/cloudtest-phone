@@ -36,7 +36,16 @@ func (s *Service) ResumeRunning(ctx context.Context) int {
 			// 内核模块后，登记会全丢，只有在这里补登记才能自愈（否则要逐台重启手机，踩坑 #80）。都是幂等的。
 			s.applyMounts(ctx, id)
 			s.guardLocalPorts(ctx, id)
-			s.applySettings(ctx, id)
+			if managed(p) && s.async {
+				func() {
+					defer s.plocks.lock(id)()
+					if s.isRunning(ctx, id) && s.State(ctx, id) != "suspended" {
+						s.beginGMS(p, true)
+					}
+				}()
+			} else {
+				s.applySettings(ctx, id)
+			}
 			s.resumeFakes(ctx, id)
 		}
 		if s.async {

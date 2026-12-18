@@ -20,6 +20,7 @@ import (
 	"io"
 	"math"
 	"math/rand"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -57,10 +58,11 @@ const DefaultMask = 1<<Accel | 1<<Gyro | 1<<Mag | 1<<Prox | 1<<Light | 1<<MagUnc
 
 // Spec 一台手机的传感器配置（管家开机时算好，经 pp-init 传进容器）。
 type Spec struct {
-	Mask     uint32     `json:"mask"`
-	Seed     int64      `json:"seed"`
-	MagWorld [3]float64 `json:"mag"`      // 当地地磁（微特斯拉）：北、东、下
-	TZOffset int        `json:"tzOffset"` // 当地时区相对 UTC 的秒数（光线按当地时间）
+	VirtualMotion bool       `json:"virtualMotion,omitempty"`
+	Mask          uint32     `json:"mask"`
+	Seed          int64      `json:"seed"`
+	MagWorld      [3]float64 `json:"mag"`      // 当地地磁（微特斯拉）：北、东、下
+	TZOffset      int        `json:"tzOffset"` // 当地时区相对 UTC 的秒数（光线按当地时间）
 	// 虚拟触摸屏（internal/touch，同一个小助手进程负责）：屏幕像素和触控芯片名；W 为 0 不建
 	W         int    `json:"w,omitempty"`
 	H         int    `json:"h,omitempty"`
@@ -145,18 +147,21 @@ var magByCountry = map[string][3]float64{
 
 // model 一台手机的「物理状态」。
 type model struct {
-	mu       sync.Mutex
-	rnd      *rand.Rand
-	pitch    float64 // 绕 x 轴倾斜（弧度）
-	roll     float64 // 绕 y 轴倾斜
-	heading  float64 // 屏幕朝上平放时，手机顶部朝哪（弧度，0=北）
-	gyroBias [3]float64
-	accBias  [3]float64
-	magHard  [3]float64 // 硬铁偏移（手机自身磁性部件）
-	spec       Spec
-	pressure   float64
-	lux        float64
-	shakeUntil time.Time // 摇一摇：这个时刻之前，加速度计输出大幅抖动
+	lastPose    time.Time
+	dynamicGyro [3]float64
+	impulse     float64
+	mu          sync.Mutex
+	rnd         *rand.Rand
+	pitch       float64 // 绕 x 轴倾斜（弧度）
+	roll        float64 // 绕 y 轴倾斜
+	heading     float64 // 屏幕朝上平放时，手机顶部朝哪（弧度，0=北）
+	gyroBias    [3]float64
+	accBias     [3]float64
+	magHard     [3]float64 // 硬铁偏移（手机自身磁性部件）
+	spec        Spec
+	pressure    float64
+	lux         float64
+	shakeUntil  time.Time // 摇一摇：这个时刻之前，加速度计输出大幅抖动
 }
 
 func newModel(spec Spec) *model {
@@ -199,9 +204,32 @@ func (m *model) step(dt float64) {
 
 const g = 9.80665
 
+func (m *model) readVirtualMotion(now time.Time) {
+	age := now.Sub(m.lastPose)
+	if age < 40*time.Millisecond {
+		return
+	}
+	b, err := os.ReadFile("/vendor/etc/sensors/q1_state")
+	if err != nil {
+		return
+	}
+	var sig, tilt, pick, motion, q int
+	var x, y, z, angle, impulse float64
+	if _, err := fmt.Sscan(string(b), &sig, &tilt, &pick, &motion, &q, &x, &y, &z, &angle, &impulse); err != nil {
+		return
+	}
+	pitch, roll := -math.Asin(math.Max(-1, math.Min(1, y))), math.Atan2(x, z)
+	if age < time.Second {
+		m.dynamicGyro = [3]float64{(pitch - m.pitch) / age.Seconds(), (roll - m.roll) / age.Seconds(), 0}
+	} else {
+		m.dynamicGyro = [3]float64{}
+	}
+	m.lastPose = now
+	m.pitch, m.roll, m.impulse = pitch, roll, impulse
+}
 func (m *model) accel() [3]float64 {
 	// 加速度计量的是「比力」：静止时 = 向上的 g
-	a := m.rotate([3]float64{0, 0, -g})
+	a := m.rotate([3]float64{0, 0, -g - m.impulse})
 	for i := range a {
 		a[i] += m.accBias[i] + m.rnd.NormFloat64()*0.012
 	}
@@ -217,7 +245,7 @@ func (m *model) accel() [3]float64 {
 func (m *model) gyro() [3]float64 {
 	var w [3]float64
 	for i := range w {
-		w[i] = m.rnd.NormFloat64() * 0.0012 // 校准后零偏已去掉
+		w[i] = m.dynamicGyro[i] + m.rnd.NormFloat64()*0.0012 // 校准后零偏已去掉
 	}
 	return w
 }
@@ -264,6 +292,7 @@ type Feeder struct {
 	m       *model
 	w       io.Writer
 	wmu     sync.Mutex
+	near    bool
 	enabled map[int]bool
 	delay   time.Duration
 	mu      sync.Mutex
@@ -323,10 +352,10 @@ func (f *Feeder) Handle(msg string) {
 			if n == parts[1] {
 				f.mu.Lock()
 				f.enabled[id] = parts[2] == "1"
-				f.mu.Unlock()
-				if id == Prox && parts[2] == "1" {
-					_ = f.send("proximity:5.0") // 一开就报一次「远」（变化型传感器）
+				if id == Prox && f.enabled[id] {
+					_ = f.sendProximity()
 				}
+				f.mu.Unlock()
 				if id == Light && parts[2] == "1" {
 					f.m.lux = f.m.luxAt(time.Now())
 					_ = f.send(fmt.Sprintf("light:%.1f", f.m.lux))
@@ -353,6 +382,9 @@ func (f *Feeder) Tick(now time.Time, dt float64) error {
 	defer m.mu.Unlock()
 	m.step(dt)
 	var msgs []string
+	if m.spec.VirtualMotion {
+		m.readVirtualMotion(now)
+	}
 	if en[Accel] {
 		msgs = append(msgs, vec("acceleration", m.accel()))
 	}
@@ -422,4 +454,23 @@ func Frames(buf []byte, handle func(string)) []byte {
 		handle(string(buf[4 : 4+n]))
 		buf = buf[4+n:]
 	}
+}
+
+func (f *Feeder) sendProximity() error {
+	if f.near {
+		return f.send("proximity:0.0")
+	}
+	return f.send("proximity:5.0")
+}
+func (f *Feeder) Proximity(near bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.near == near {
+		return nil
+	}
+	f.near = near
+	if f.enabled[Prox] {
+		return f.sendProximity()
+	}
+	return nil
 }

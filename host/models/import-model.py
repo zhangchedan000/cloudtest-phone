@@ -920,6 +920,183 @@ def slug(s):
     return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")
 
 
+import math
+
+def reconcile_hardware(j, v):
+    # Canonical Model fields are top-level. Accept older nested profiles, but
+    # never silently pick one of two incompatible hardware inventories.
+    for key in ("features", "sensors", "androidVersions", "batteryDesignMah"):
+        if key not in v:
+            continue
+        if key in j and j[key] != v[key]:
+            raise ValueError(f"{key} 与 values.{key} 冲突，请只保留一种定义")
+        j[key] = v.pop(key)
+        print(f"• 已将 values.{key} 规范到机型顶层")
+    if "batteryDesignMah" in j:
+        n = j["batteryDesignMah"]
+        if type(n) is not int or not 100 <= n <= 50000:
+            raise ValueError("batteryDesignMah 应为 100 至 50000 之间的整数，单位 mAh")
+    for key in ("features", "sensors", "androidVersions"):
+        entries = j.get(key)
+        if entries is None:
+            j.pop(key, None)
+            continue
+        if not isinstance(entries, list):
+            raise ValueError(f"{key} 必须为列表")
+        for i, x in enumerate(entries):
+            if key == "sensors":
+                if not isinstance(x, dict) or type(x.get("type")) is not int or not 0 < x["type"] <= 2147483647:
+                    raise ValueError(f"sensors[{i}].type 必须为正整数")
+                for field in ("name", "vendor"):
+                    if field in x and not isinstance(x[field], str):
+                        raise ValueError(f"sensors[{i}].{field} 必须为字符串")
+                for field in ("flags","minDelay","maxDelay","fifoRes","fifoMax","version"):
+                    if field in x and type(x[field]) is not int:
+                        raise ValueError(f"sensors[{i}].{field} 必须为整数")
+                for field in ("resolution","power","maxRange"):
+                    if field in x and (type(x[field]) not in (float,int) or not math.isfinite(x[field])):
+                        raise ValueError(f"sensors[{i}].{field} 必须为有限数值")
+            elif key == "features":
+                if not isinstance(x, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.:+/-]*(?:=-?[0-9]+)?", x):
+                    raise ValueError(f"features[{i}] 需要特性名称或 名称=版本")
+            elif type(x) is not int or x <= 0:
+                raise ValueError(f"androidVersions[{i}] 必须为正整数")
+
+
+def gms_power(pkg, prof):
+    if not set(prof.get("androidVersions") or []) & {15,16}:return
+    sources=[prof,prof.get("values") or {}]
+    for name in ("device_info.json","battery.json"):
+        raw=pkg.files.get(name)
+        if raw and len(raw)<=8*1024*1024:
+            try:
+                obj=json.loads(raw)
+                if isinstance(obj,dict):sources.append(obj)
+            except (ValueError,UnicodeError):pass
+    found=set()
+    for key in ("charge_full_design","sys/class/power_supply/battery/charge_full_design"):
+        if key in pkg.files:sources.append({"charge_full_design":pkg.files[key].decode("ascii","replace").strip()})
+    for obj in sources:
+        for x in (obj,obj.get("battery"),obj.get("gmsPower")):
+            if not isinstance(x,dict):continue
+            for k,scale in (("batteryDesignMah",1),("designCapacityMah",1),("chargeFullDesignUah",1000),("charge_full_design",1000)):
+                if k not in x:continue
+                n=x[k]
+                if isinstance(n,str) and re.fullmatch(r"[0-9]{1,9}",n.strip()):n=int(n)
+                if type(n)!=int or not 100*scale<=n<=50000*scale:
+                    raise ValueError("商店版容量字段无效 "+k)
+                found.add((n+scale//2)//scale)
+    g=prof.get("gmsPower",{})
+    if not isinstance(g,dict):raise ValueError("gmsPower 应为对象")
+    if len(found)>1:raise ValueError("商店版设计容量冲突，请核对 mAh 与 µAh")
+    out={}
+    if found and not prof.get("batteryDesignMah"):out["designCapacityMah"]=next(iter(found))
+    for k,lo,hi in (("healthPercent",1,100),("cycles",0,100000)):
+        if k in g:
+            if type(g[k])!=int or not lo<=g[k]<=hi:raise ValueError("gmsPower."+k+" 超出范围")
+            out[k]=g[k]
+    if out:prof["gmsPower"]=out
+    if not found:print("⚠ 15/16 商店版未采集设计容量，将使用 5000 mAh 测试值")
+
+
+def q1_preflight(prof):
+    # Shared library: retain the original profile. Results gate only managed boots.
+    targets=sorted(set(prof.get("androidVersions") or []) & {15,16})
+    if not targets:
+        return None
+    warnings,errors,skipped=[],[],[]
+    v=prof.get("values") or {}
+    if not v.get("model"):warnings.append("缺机型名称，核对基础信息")
+    for k in ("dpi","refreshRate"):
+        n=v.get(k)
+        if n is None:warnings.append(k+" 缺失，使用默认值")
+        elif type(n) not in (int,float) or not math.isfinite(n) or n<=0:errors.append(k+" 必须为正数")
+    sz=v.get("resolution")
+    if sz is None:warnings.append("缺分辨率，沿用系统配置")
+    elif not isinstance(sz,dict) or any(type(sz.get(k))!=int or sz[k]<=0 for k in ("w","h")):errors.append("分辨率需要正整数 w、h")
+    seen=set()
+    modes={}
+    for s in prof.get("sensors",[]):
+        t=s["type"]; f=s.get("flags",0)
+        if not 0<=f<=0xffffffff or s.get("resolution",0)<0 or s.get("maxRange",0)<0:
+            errors.append("无效的传感器标记、量程或精度 type="+str(t))
+        if (t,f) in seen and t<65536:warnings.append("同模式传感器重复 type="+str(t))
+        seen.add((t,f));modes.setdefault(t,set()).add(f&1)
+    for t in (1,2,4,5,6,8,14,16,18,19,35):
+        if len(modes.get(t,()))>1:warnings.append("多种唤醒模式仅按现有通道注册 type="+str(t))
+    fallback=sorted({1,2,4,5,8}-set(modes))
+    if fallback:warnings.append("基础传感器按默认配置补齐 "+str(fallback))
+    if 32 in modes:skipped.append("动态外设未接入时不验收类型 32")
+    cams=prof.get("cameras") or []
+    if len(cams)>32:errors.append("相机数超过 32")
+    if not cams:warnings.append("未提供镜头清单，使用镜像配置")
+    for idx,c in enumerate(cams):
+        if not c.get("apertures") or not c.get("focalLengths"):warnings.append("镜头 %d 缺焦距或光圈，使用模板"%idx)
+        if not (640<=c.get("width",0)<=12000 and 480<=c.get("height",0)<=12000):warnings.append("镜头 %d 的分辨率将回退"%idx)
+    mics=(prof.get("audio") or {}).get("microphones") or []
+    if not mics:warnings.append("未提供麦克风参数")
+    if len(mics)>1:skipped.append("多麦条目共用单声道")
+    if any(not m.get("address") for m in mics):warnings.append("麦克风缺位置，按默认路由")
+    feats={}
+    for s in prof.get("features",[]):
+        k,_,ver=s.partition("=")
+        if k in feats and feats[k]!=ver:errors.append("系统特性版本冲突 "+k)
+        feats[k]=ver
+    fs={k[17:] for k in feats if k.startswith("android.hardware.")}
+    if "nfc" not in fs and any(k.startswith("nfc.") for k in fs):warnings.append("缺基础 NFC，单独子特性不启用")
+    if "nfc" in fs:skipped.append("按镜像自动补充 NFC 启动依赖")
+    pending=sorted(fs & {"camera.concurrent","audio.pro","audio.low_latency","wifi.passpoint","wifi.direct","wifi.aware","wifi.rtt","usb.host","bluetooth_le.channel_sounding","fingerprint","biometrics.face","telephony.ims","telephony.satellite","telephony.euicc"})
+    if pending:skipped.append("按后端支持情况开放 "+", ".join(pending))
+    if not (prof.get("batteryDesignMah") or prof.get("gmsPower",{}).get("designCapacityMah")):warnings.append("设计容量未采集，采用 5000 mAh")
+    return dict(id=prof["id"],targets=targets,warnings=list(dict.fromkeys(warnings)),blocked=list(dict.fromkeys(errors)),limits=skipped)
+
+def show_q1(prof):
+    prof.pop("q1Validation",None)
+    result=q1_preflight(prof)
+    if result is None:return
+    prof["q1Validation"]=result
+    print("• 商店版校验 "+result["id"]+" 适用版本 "+str(result["targets"]))
+    for kind,prefix in [("blocked","⚠ 商店版禁止启动"),("warnings","⚠ 商店版提醒"),("limits","• 能力范围")]:
+        for msg in result[kind]:print(prefix+" · "+msg)
+
+
+def hardware_report(prof):
+    missing = [k for k in ("sensors", "features", "cameras", "audio") if not prof.get(k)]
+    if missing:
+        print("⚠ 参数缺失，将使用镜像或设备默认配置 " + ", ".join(missing))
+    types = {x["type"] for x in prof.get("sensors", [])}
+    extra = sorted(t for t in types if t < 65536 and t not in {1,2,3,4,5,6,8,9,10,11,14,15,16,17,18,19,20,22,25,27,29,30,35,36})
+    motion = {17:5,22:7,25:5,27:2,29:4,30:4,36:3}
+    if set(prof.get("androidVersions") or []) & {15,16}:
+        seen=set()
+        for s in prof.get("sensors", []):
+            t=s["type"]
+            if t not in motion:
+                continue
+            flags=s.get("flags",0)
+            if flags<0 or flags>0xffffffff:
+                raise ValueError(f"类型 {t} flags 超出范围")
+            if t==36 and not 0 <= s.get("maxRange",0) <= 360:
+                raise ValueError("铰链角度量程应为 0 至 360 度")
+            mode=motion[t] | (flags & 1 if t in (27,29,30) else 0)
+            if flags & 7 != mode:
+                print(f"⚠ 类型 {t} 原始标记保留，虚拟事件按模式 {mode} 配置")
+            if (t,mode) in seen:
+                print(f"⚠ 类型 {t} 同变体重复，合并为一个虚拟通道")
+            seen.add((t,mode))
+        if seen:
+            print("• 15/16 商店版虚拟事件（类型/模式）", sorted(seen))
+        if 36 not in types and any(f.split("=")[0]=="android.hardware.sensor.hinge_angle" for f in prof.get("features",[])):
+            print("⚠ 仅有铰链特性，缺少传感器清单，暂不启用")
+    if extra:
+        print("⚠ 当前 15/16 商店版无直接数据源的标准传感器类型 " + ", ".join(map(str,extra)))
+    if any(t >= 65536 for t in types):
+        print("⚠ 厂商私有传感器已保留在档案中，不自动注册")
+    print("• 硬件清单 传感器 %d 类，系统特性 %d 项，镜头 %d 个，麦克风 %d 条" % (
+        len(types), len(prof.get("features") or []), len(prof.get("cameras") or []),
+        len((prof.get("audio") or {}).get("microphones") or [])))
+
+
 def normalize_model_json(j, host_gpu, src):
     """兜底导入：已经是机型档的 JSON，补齐必要字段直接用（缺的按板子默认）。"""
     v = j.get("values")
@@ -936,6 +1113,7 @@ def normalize_model_json(j, host_gpu, src):
     if isinstance(j.get("powerAnimation"), dict):
         v["powerAnimation"] = j.pop("powerAnimation")
     j["values"] = v
+    reconcile_hardware(j, v)
     if not isinstance(mid, str) or not mid or mid in (".", "..") or "/" in mid or "\\" in mid or "\x00" in mid:
         raise ValueError("机型 ID 无效")
     j["id"] = mid
@@ -951,6 +1129,11 @@ def normalize_model_json(j, host_gpu, src):
     j.setdefault("tier", "consistent" if j.get("gpuFamily") == host_gpu else "disguised")
     j.setdefault("verifyNote", f"兜底导入自 {os.path.basename(src)}")
     j.setdefault("market", "GLOBAL")
+    if set(j.get("androidVersions") or []) & {15,16}:
+        for key in ("cameras","audio","gmsPower"):
+            if key in j and key in v and j[key]!=v[key]:
+                raise ValueError(key+" 与 values."+key+" 冲突")
+        if "gmsPower" in v and "gmsPower" not in j:j["gmsPower"]=v["gmsPower"]
     camera_source = j if j.get("cameras") is not None or j.get("camera") is not None else v
     entries = camera_entries(camera_source)
     if not entries and camera_source.get("cameras"):
@@ -1141,9 +1324,13 @@ def main():
         try:
             pkg = Pkg(p)
             prof, cpu = convert(p, tac, a.host_gpu, a.host_cpus, a.loose, pkg)
+            reconcile_hardware(prof, prof.get("values") or {})
+            gms_power(pkg, prof)
+            hardware_report(prof)
+            show_q1(prof)
             if not a.dry_run:
                 import_power(pkg, prof, a.out)
-        except (SystemExit, zipfile.BadZipFile, KeyError, ValueError) as e:
+        except (SystemExit, zipfile.BadZipFile, KeyError, ValueError, TypeError, OverflowError) as e:
             print(f"✗ {os.path.basename(p.rstrip('/'))}：{e}"); continue
         bp = next(iter(prof.get("buildProps", {}).values()), {})
         mkt = (prof.get("values") or {}).get("marketName", "") or (prof.get("values") or {}).get("model", "")

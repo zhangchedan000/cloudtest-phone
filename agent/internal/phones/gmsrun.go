@@ -1,0 +1,176 @@
+package phones
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/zhangchedan000/prism-phone/agent/internal/store"
+)
+
+func managed(p store.Phone) bool {
+	return p.Gapps && (p.AndroidVersion == 15 || p.AndroidVersion == 16)
+}
+
+type GMSInit struct {
+	Boot     string `json:"boot"`
+	State    string `json:"state"`
+	Detail   string `json:"detail"`
+	Attempts int    `json:"attempts"`
+	Elapsed  int64  `json:"elapsedMs"`
+	Legacy   string `json:"optionalHistory"`
+}
+type gmsRun struct {
+	health          *StoreHealth
+	recheck         chan struct{}
+	hardware        *HardwareCheck
+	mu, sample      sync.Mutex
+	id, proxy, boot string
+	revision        uint64
+	since           time.Time
+	ctx             context.Context
+	cancel          context.CancelFunc
+	done            chan struct{}
+	wake            chan struct{}
+	net             NetStatus
+	init            GMSInit
+}
+
+func (s *Service) currentGMS(id string) *gmsRun {
+	if v := s.gmsRuns.get(id); v != nil {
+		return *v
+	}
+	return nil
+}
+func (r *gmsRun) view() (NetStatus, GMSInit) { r.mu.Lock(); defer r.mu.Unlock(); return r.net, r.init }
+func (r *gmsRun) matches(proxy string, rev uint64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.ctx.Err() == nil && r.proxy == proxy && r.revision == rev
+}
+func (r *gmsRun) signal() {
+	select {
+	case r.wake <- struct{}{}:
+	default:
+	}
+}
+func (r *gmsRun) reset(proxy string) {
+	r.mu.Lock()
+	r.proxy = proxy
+	r.revision++
+	r.since = time.Now()
+	r.net = NetStatus{Boot: r.boot, Revision: r.revision, At: r.since.UTC(), State: "checking", Error: "等待网络确认"}
+	r.mu.Unlock()
+}
+func (s *Service) proxyChanged(id string) {
+	st := s.store.Snapshot()
+	p, e := st.Phone(id)
+	if e != nil || !managed(*p) {
+		return
+	}
+	if r := s.currentGMS(id); r != nil {
+		r.reset(p.ProxyID)
+		r.signal()
+	}
+	s.resetNetCounts(id)
+}
+func (s *Service) resetNetCounts(id string) {
+	s.nf.mu.Lock()
+	defer s.nf.mu.Unlock()
+	delete(s.nf.fails, id)
+	delete(s.nf.oks, id)
+	delete(s.nf.confirm, id)
+}
+func (s *Service) endGMS(id string) error {
+	r := s.currentGMS(id)
+	if r == nil {
+		return nil
+	}
+	r.cancel()
+	select {
+	case <-r.done:
+		s.gmsRuns.drop(id)
+		s.netStat.drop(id)
+		s.resetNetCounts(id)
+		return nil
+	case <-time.After(10 * time.Second):
+		return fmt.Errorf("等待上轮设备任务退出超时，请重试")
+	}
+}
+func (s *Service) beginGMS(p store.Phone, apply bool) {
+	ctx, cancel := context.WithCancel(context.Background())
+	r := &gmsRun{recheck: make(chan struct{}, 1), id: p.ID, ctx: ctx, cancel: cancel, boot: fmt.Sprintf("%x", time.Now().UnixNano()), done: make(chan struct{}), wake: make(chan struct{}, 1)}
+	r.init = GMSInit{Boot: r.boot, State: "pending", Legacy: "skipped", Detail: "等待系统设置"}
+	r.reset(p.ProxyID)
+	if !s.gmsRuns.putIf(p.ID, r, func(old *gmsRun) bool { return true }) {
+		cancel()
+		return
+	}
+	go func() {
+		defer close(r.done)
+		if apply {
+			s.applySettings(ctx, p.ID)
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		r.mu.Lock()
+		r.since = time.Now()
+		r.mu.Unlock()
+		done := make(chan struct{})
+		go func() { defer close(done); s.checkGMS(r) }()
+		auditDone := make(chan struct{})
+		go func() { defer close(auditDone); s.monitorStore(r, p) }()
+		s.watchGMS(r)
+		<-auditDone
+		<-done
+	}()
+}
+func waitGMS(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
+	}
+}
+func (s *Service) checkGMS(r *gmsRun) {
+	ctx, cancel := context.WithTimeout(r.ctx, 90*time.Second)
+	defer cancel()
+	started := time.Now()
+	for i := 1; ; i++ {
+		state, detail := "complete", "商店和 Google 服务就绪"
+		for _, pkg := range []string{"com.google.android.gms", "com.android.vending"} {
+			out, err := s.run.Run(ctx, "docker", "exec", containerName(r.id), "pm", "path", pkg)
+			if err != nil || !strings.Contains(out, "package:") {
+				state, detail = "waiting", "等待软件包 "+pkg
+				break
+			}
+		}
+		if state == "complete" {
+			out, err := s.run.Run(ctx, "docker", "exec", containerName(r.id), "pidof", "com.google.android.gms")
+			if err != nil || strings.TrimSpace(out) == "" {
+				state, detail = "waiting", "等待 Google 服务进程"
+			}
+		}
+		if r.ctx.Err() != nil {
+			state, detail = "cancelled", "设备已停止或待机"
+		} else if ctx.Err() != nil {
+			state, detail = "timeout", detail+" 超时"
+		}
+		r.mu.Lock()
+		r.init.State = state
+		r.init.Detail = detail
+		r.init.Elapsed = time.Since(started).Milliseconds()
+		r.init.Attempts = i
+		r.mu.Unlock()
+		if state != "waiting" {
+			log.Printf("GMS readiness %s run=%s state=%s attempts=%d elapsed=%s", r.id, r.boot, state, i, time.Since(started).Round(time.Millisecond))
+			return
+		}
+		waitGMS(ctx, 2*time.Second)
+	}
+}

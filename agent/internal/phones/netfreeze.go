@@ -41,11 +41,12 @@ type netFreezeOps struct {
 }
 
 type netFreezer struct {
-	mu    sync.Mutex
-	probe NodeProbe
-	ops   *netFreezeOps
-	fails map[string]int
-	oks   map[string]int
+	confirm map[string]int
+	mu      sync.Mutex
+	probe   NodeProbe
+	ops     *netFreezeOps
+	fails   map[string]int
+	oks     map[string]int
 }
 
 // SetNodeProbe 接上节点检测（main 里用网络模块的 NodeDelay）。没接就不做断网自动待机。
@@ -81,7 +82,9 @@ func (s *Service) SetNetFreeze(ctx context.Context, on bool) error {
 		return err
 	}
 	s.nf.mu.Lock()
-	s.nf.fails, s.nf.oks = nil, nil
+	clear(s.nf.fails)
+	clear(s.nf.oks)
+	clear(s.nf.confirm)
 	s.nf.mu.Unlock()
 	if on {
 		return nil
@@ -129,6 +132,7 @@ func (s *Service) clearNetFrozen(id string) {
 	s.nf.mu.Lock()
 	delete(s.nf.fails, id)
 	delete(s.nf.oks, id)
+	delete(s.nf.confirm, id)
 	s.nf.mu.Unlock()
 }
 
@@ -187,6 +191,25 @@ func (s *Service) netFreezeRound(ctx context.Context) {
 			return
 		}
 		state := ops.state(ctx, p.ID)
+		if managed(p) {
+			if (state == "running" && !p.NetFrozen) || p.NetFrozen && (state == "suspended" || state == "stopped" && p.StandbyMode == "cold") {
+				r := s.currentGMS(p.ID)
+				var rev uint64
+				if r != nil {
+					n, _ := r.view()
+					rev = n.Revision
+				}
+				ok, sure := true, true
+				if p.ProxyID != "" && p.ProxyID != DirectDevProxyID {
+					t := test(p.ProxyID)
+					ok, sure = t.ok, t.sure
+				}
+				s.gmsDecision(ctx, p, state, r, rev, ok, sure)
+			} else {
+				s.resetNetCounts(p.ID)
+			}
+			continue
+		}
 		direct := p.ProxyID == "" || p.ProxyID == DirectDevProxyID
 		switch {
 		case !p.NetFrozen && state == "running":

@@ -178,6 +178,31 @@ func cameraConfig(base map[string][]string, c CameraInfo) map[string][]string {
 		}
 		out[key] = nv
 	}
+	// A scene mode must point at a published processed output size. Small
+	// secondary lenses may have lost the emulator's 1856x1392 stream above.
+	scene := out["android.control.availableExtendedSceneModeMaxSizes"]
+	streams := out["android.scaler.availableStreamConfigurations"]
+	for j := 0; j+2 < len(scene); j += 3 {
+		if scene[j] == "0" {
+			continue
+		}
+		mw, _ := strconv.Atoi(scene[j+1])
+		mh, _ := strconv.Atoi(scene[j+2])
+		best, bw, bh := 0, "", ""
+		for i := 0; i+3 < len(streams); i += 4 {
+			if streams[i] != "35" || streams[i+3] != "OUTPUT" {
+				continue
+			}
+			x, _ := strconv.Atoi(streams[i+1])
+			y, _ := strconv.Atoi(streams[i+2])
+			if x > 0 && y > 0 && x <= mw && y <= mh && x*y > best {
+				best, bw, bh = x*y, streams[i+1], streams[i+2]
+			}
+		}
+		if best > 0 {
+			scene[j+1], scene[j+2] = bw, bh
+		}
+	}
 	return out
 }
 

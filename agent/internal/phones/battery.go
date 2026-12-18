@@ -3,6 +3,8 @@ package phones
 import (
 	"context"
 	"fmt"
+	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -91,6 +93,15 @@ func (s *Service) driftBattery(ctx context.Context, id string) {
 		next.TempDeci = 430
 	}
 	name := containerName(id)
+	if ok, err := s.pushVirtualBattery(ctx, id, name, next); ok {
+		if err != nil {
+			log.Printf("设备 %s 电池同步失败 %v", id, err)
+			return
+		}
+		s.batt.put(id, next)
+		s.persistBattery(id, next)
+		return
+	}
 	// 插口状态变了（自动插上/拔下）要同步给 dumpsys，否则会「电量在涨但 status 还是放电中」自相矛盾。
 	if next.Charging != cur.Charging {
 		s.setPlug(ctx, name, next.Charging)
@@ -249,4 +260,86 @@ func (s *Service) RunBatteryDrift(ctx context.Context, every time.Duration) {
 			s.SampleBattery(ctx)
 		}
 	}
+}
+
+func (s *Service) pushVirtualBattery(ctx context.Context, id, name string, b batteryState) (bool, error) {
+	if s.store == nil {
+		return false, nil
+	}
+	st := s.store.Snapshot()
+	p, e := st.Phone(id)
+	if e != nil || !managed(*p) {
+		return false, nil
+	}
+	spec := sensors.Battery{Level: b.Level, TempDeci: b.TempDeci, Charging: b.Charging, Private: true, Tech: "Li-ion"}
+	spec.Health = healthValue(s.resolvedValues(*p, st)["batteryHealth"])
+	configurePower(s.model(p.ModelID), &spec, filepath.Join(s.phoneDir(id), "q1-power"))
+	if err := sensors.WriteSupply(filepath.Join(s.phoneDir(id), "q1-power"), spec); err != nil {
+		return true, err
+	}
+
+	if err := syncZones(filepath.Join(s.phoneDir(id), "q1-power"), spec.TempDeci); err != nil {
+		return true, err
+	}
+	return true, writePowerRecord(filepath.Join(s.phoneDir(id), "q1-power"), spec)
+}
+func healthValue(v any) int {
+	switch fmt.Sprint(v) {
+	case "overheat":
+		return 3
+	case "cold":
+		return 7
+	}
+	return 2
+}
+
+// The record is read through a read-only vendor config bind. Keep the inode
+// and record length fixed, so a running HAL observes the next sample.
+func writePowerRecord(dir string, b sensors.Battery) error {
+	design := b.DesignUAh
+	if design == 0 {
+		design = 5000000
+	}
+	plug := map[string]int{"ac": 1, "usb": 2}[b.Charging]
+	health := b.Health
+	if health == 0 {
+		health = 2
+	}
+	line := fmt.Sprintf("%03d %+06d %d %08d %04d %+09d %d\n", b.Level, b.TempDeci, plug, design, 3500+9*b.Level, sensors.BatteryMicroamps(b.Level, b.Charging), health)
+	if b.Private {
+		line = fmt.Sprintf("%s %+09d %03d %06d\n", line[:len(line)-1], b.Average, b.SoH, b.Cycles)
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "health.conf"), os.O_CREATE|os.O_WRONLY, 0644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := f.Chmod(0644); err != nil {
+		return err
+	}
+	_, err = f.WriteAt([]byte(line), 0)
+	return err
+}
+func (s *Service) preparePower(dir string, b sensors.Battery) ([]string, error) {
+	if s.cfg.Tools == nil {
+		return nil, fmt.Errorf("缺少电池服务")
+	}
+	binary, err := fs.ReadFile(s.cfg.Tools, "q1-health")
+	if err != nil {
+		return nil, err
+	}
+	if err := writePowerRecord(dir, b); err != nil {
+		return nil, err
+	}
+	exe := filepath.Join(dir, "q1-health")
+	if err := os.WriteFile(exe, binary, 0755); err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(exe, 0755); err != nil {
+		return nil, err
+	}
+	return []string{
+		exe + ":/vendor/bin/hw/android.hardware.health-service.example:ro",
+		filepath.Join(dir, "health.conf") + ":/vendor/etc/q1_health.conf:ro",
+	}, nil
 }

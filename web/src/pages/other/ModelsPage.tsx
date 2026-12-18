@@ -69,7 +69,8 @@ export function ModelsPage() {
       setOutput(r.output)
       setFiles([])
       await ws.refreshModels()
-      message.success(`导入完成：现在内置 ${r.builtin} 款、本地 ${r.local} 款`)
+      if (r.output.some(l=>l.startsWith('✗')||l.includes('商店版禁止启动'))) message.warning('有档案未通过校验，请查看导入明细')
+      else message.success(`导入完成：现在内置 ${r.builtin} 款、本地 ${r.local} 款`)
     } catch (error) {
       setOutput((error as Error).message.split('\n'))
       message.error('导入失败，看下面的输出')

@@ -1,12 +1,12 @@
 package main
 
 import (
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
-	"encoding/base64"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,7 +35,7 @@ func startSensors(spec string) {
 			}
 		}
 		if len(sp.Thermal) > 0 { // 热区的 sysfs（踩坑 #86）
-			if err := sensors.SetupThermal(sp.Thermal); err != nil {
+			if err := sensors.SetupThermal(sp.Thermal, sp.Battery != nil && sp.Battery.Private); err != nil {
 				fmt.Fprintf(os.Stderr, "pp-init：热区目录没造好（照常开机）：%v\n", err)
 			}
 		}
@@ -156,7 +156,9 @@ func runSensors() {
 		}
 	}
 	// 管家的命令通道：触摸 + 系统属性（开机后藏 ro.boot.redroid_* 等，踩坑 #63）
-	go func() { _ = touch.Serve(dev, func(cmd string) error { return helperCommand(dev, cmd) }, func(string) {}) }()
+	go func() {
+		_ = touch.Serve(dev, func(cmd string) error { return helperCommand(dev, cmd) }, func(string) {})
+	}()
 	sensors.Serve(spec, os.NewFile(3, "ptmx"), os.NewFile(4, "pts"), func(string) {})
 }
 
@@ -167,6 +169,13 @@ var activeModem atomic.Pointer[modem.Modem]
 func helperCommand(dev *touch.Device, cmd string) error {
 	f := strings.Fields(cmd)
 	// 摇一摇：往加速度计灌一段抖动
+	if len(f) == 2 && f[0] == "proximity" && (f[1] == "near" || f[1] == "far") {
+		ff := sensors.Active()
+		if ff == nil {
+			return fmt.Errorf("传感器未就绪")
+		}
+		return ff.Proximity(f[1] == "near")
+	}
 	if len(f) == 1 && f[0] == "shake" {
 		ff := sensors.Active()
 		if ff == nil {

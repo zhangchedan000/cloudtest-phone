@@ -142,6 +142,8 @@ export interface AIKeyInput { name?: string; phones?: string[]; groups?: string[
 export type ImportResult = { added: number; duplicates: number; updated?: number; removed?: number; skipped?: string[] }
 
 export const api = {
+  healthCheck: (id:string)=>call('POST', `/phones/${id}/health-check`),
+  regression: (mode?:string,serverId?:string)=>call<import('./r6').Run>(mode?'POST':'GET','/store-regression',mode?{mode}:undefined,serverId),
   ai: (probe = false) => call<AIInfo>('GET', `/ai${probe ? '?probe=1' : ''}`),
   setAIEnabled: (enabled: boolean) => call<{ enabled: boolean }>('PUT', '/ai', { enabled }),
   /** 新建一把钥匙（备注名 + 权限 + 有效期）。 */

@@ -15,7 +15,7 @@ import (
 var ThermalDir = "/sys/class/thermal"
 
 // SetupThermal 挂 tmpfs 并写热区文件。出错只返回错误，不影响开机。
-func SetupThermal(zones []ThermalZone) error {
+func SetupThermal(zones []ThermalZone, private ...bool) error {
 	if len(zones) == 0 {
 		return nil
 	}
@@ -38,6 +38,16 @@ func SetupThermal(zones []ThermalZone) error {
 		}
 		for k, v := range files {
 			if err := os.WriteFile(filepath.Join(d, k), []byte(v+"\n"), 0o644); err != nil {
+				return err
+			}
+		}
+		if len(private) > 0 && private[0] && ThermalDir == "/sys/class/thermal" {
+			src := fmt.Sprintf("/vendor/etc/q1-power/zone%d", i)
+			dst := filepath.Join(d, "temp")
+			if err := syscall.Mount(src, dst, "", syscall.MS_BIND, ""); err != nil {
+				return err
+			}
+			if err := syscall.Mount("", dst, "", syscall.MS_BIND|syscall.MS_REMOUNT|syscall.MS_RDONLY, ""); err != nil {
 				return err
 			}
 		}

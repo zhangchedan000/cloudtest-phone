@@ -29,6 +29,9 @@ import (
 // 拿着这台的锁：不会和开机 / 关机 / 恢复同时进行，挤内存（reclaimPaused）时也不会被恢复插进来。
 func (s *Service) Suspend(ctx context.Context, id string) error {
 	defer s.plocks.lock(id)()
+	return s.suspendLocked(ctx, id)
+}
+func (s *Service) suspendLocked(ctx context.Context, id string) error {
 	st := s.store.Snapshot()
 	if _, err := st.Phone(id); err != nil {
 		return err
@@ -43,7 +46,13 @@ func (s *Service) Suspend(ctx context.Context, id string) error {
 		return fmt.Errorf("%w：这台还在开机，等开机完成再待机", ErrInvalid)
 	}
 	name := containerName(id)
+	if err := s.endGMS(id); err != nil {
+		return err
+	}
 	if out, err := s.run.Run(ctx, "docker", "pause", name); err != nil {
+		if p, e := st.Phone(id); e == nil && managed(*p) && s.async {
+			s.beginGMS(*p, false)
+		}
 		return fmt.Errorf("待机失败（暂停容器）：%v %s", err, strings.TrimSpace(out))
 	}
 	_ = s.markStandby(id, "warm") // 标成待机池（UI 显示「待机」，秒开）
@@ -68,8 +77,14 @@ func (s *Service) Hibernate(ctx context.Context, id string) error {
 // Resume 从待机恢复：先确认运行名额 / 内存够（待机时让出去了，可能被别人占了），再 docker unpause。
 // 拿着这台的锁（腾位置 makeRoom 对别的台只 tryLock，不会互相等死）。
 func (s *Service) Resume(ctx context.Context, id string) error {
-	s.clearNetFrozen(id) // 用户自己操作了：断网自动待机不再替它做主
 	defer s.plocks.lock(id)()
+	err := s.resumeLocked(ctx, id)
+	if err == nil {
+		s.clearNetFrozen(id)
+	}
+	return err
+}
+func (s *Service) resumeLocked(ctx context.Context, id string) error {
 	st := s.store.Snapshot()
 	p, err := st.Phone(id)
 	if err != nil {
@@ -105,6 +120,9 @@ func (s *Service) Resume(ctx context.Context, id string) error {
 		return fmt.Errorf("恢复失败（解冻容器）：%v %s", err, strings.TrimSpace(out))
 	}
 	s.touchActive(id)
+	if managed(*p) && s.async {
+		s.beginGMS(*p, false)
+	}
 	// 冻结期间时间跳了一大截，补一次时间广播，减少 app 因时间跳变出问题（尽力而为，不卡主流程）。
 	go func() {
 		c, cancel := context.WithTimeout(context.Background(), 8*time.Second)

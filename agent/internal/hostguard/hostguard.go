@@ -50,6 +50,22 @@ var mu sync.Mutex
 
 func path(key string) string { return filepath.Join(Root, strings.ReplaceAll(key, ".", "/")) }
 
+// strictAfterBinder is an opt-in build flag for hosts sharing sysctls with Android.
+// Keep the boot configuration unchanged until the host finishes loading pp_binder.
+var strictAfterBinder = "off"
+
+func target(key, current string, ready bool) string {
+	if key == "kernel.kptr_restrict" && strictAfterBinder == "on" {
+		if current == "3" || current == "4" {
+			return current
+		}
+		if ready || current == "2" {
+			return "2"
+		}
+	}
+	return Wanted[key]
+}
+
 // Fix 检查一遍，被改掉的改回来。返回改了哪些（"键 旧值→新值"）。内核没有的键跳过。
 func Fix() []string {
 	mu.Lock()
@@ -60,6 +76,7 @@ func Fix() []string {
 	}
 	sort.Strings(keys)
 	var fixed []string
+	_, binderErr := os.Stat("/sys/module/pp_binder")
 	for _, k := range keys {
 		p := path(k)
 		b, err := os.ReadFile(p)
@@ -67,17 +84,18 @@ func Fix() []string {
 			continue
 		}
 		cur := strings.TrimSpace(string(b))
-		if cur == Wanted[k] {
+		want := target(k, cur, binderErr == nil)
+		if cur == want {
 			continue
 		}
-		if err := os.WriteFile(p, []byte(Wanted[k]+"\n"), 0); err != nil {
-			log.Printf("宿主机内核设置 %s=%q 改不回 %s：%v", k, cur, Wanted[k], err)
+		if err := os.WriteFile(p, []byte(want+"\n"), 0); err != nil {
+			log.Printf("宿主机内核设置 %s=%q 改不回 %s：%v", k, cur, want, err)
 			continue
 		}
-		fixed = append(fixed, fmt.Sprintf("%s %q→%s", k, cur, Wanted[k]))
+		fixed = append(fixed, fmt.Sprintf("%s %q→%s", k, cur, want))
 	}
 	if len(fixed) > 0 {
-		log.Printf("宿主机内核设置被手机改过，已改回：%s", strings.Join(fixed, "，"))
+		log.Printf("宿主机内核设置已对齐：%s", strings.Join(fixed, "，"))
 	}
 	return fixed
 }

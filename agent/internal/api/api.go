@@ -113,6 +113,9 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.health)
+	mux.HandleFunc("GET /api/store-regression", s.storeRegression)
+	mux.HandleFunc("POST /api/store-regression", s.storeRegression)
+	mux.HandleFunc("POST /api/phones/{id}/health-check", s.action(func(_ *http.Request, id string) error { return s.svc.RecheckStore(id) }))
 	mux.HandleFunc("GET /api/host", s.host)
 	mux.HandleFunc("PUT /api/host", s.setHostName)
 	mux.HandleFunc("GET /api/fields", s.fields)
@@ -163,6 +166,42 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/phones/{id}/location", s.setLocation)
 	mux.HandleFunc("DELETE /api/phones/{id}/location", s.action(func(r *http.Request, id string) error { return s.svc.ClearLocation(r.Context(), id) }))
 	mux.HandleFunc("POST /api/phones/{id}/sms", s.sendSMS)
+	mux.HandleFunc("POST /api/phones/{id}/thermal", s.action(func(r *http.Request, id string) error {
+		var body struct {
+			Rise *int `json:"riseC"`
+		}
+		if err := decode(r, &body); err != nil {
+			return err
+		}
+		if body.Rise == nil {
+			return phones.ErrInvalid
+		}
+		return s.svc.TestHeat(r.Context(), id, *body.Rise)
+	}))
+	mux.HandleFunc("POST /api/phones/{id}/motion", s.action(func(r *http.Request, id string) error {
+		var body phones.TestMotion
+		if err := decode(r, &body); err != nil {
+			return err
+		}
+		return s.svc.PlayMotion(r.Context(), id, body)
+	}))
+	mux.HandleFunc("POST /api/phones/{id}/steps", s.action(func(r *http.Request, id string) error {
+		var body struct{ Count int }
+		if err := decode(r, &body); err != nil {
+			return err
+		}
+		return s.svc.QueueSteps(r.Context(), id, body.Count)
+	}))
+	mux.HandleFunc("POST /api/phones/{id}/proximity", s.action(func(r *http.Request, id string) error {
+		var body struct{ Near *bool }
+		if err := decode(r, &body); err != nil {
+			return err
+		}
+		if body.Near == nil {
+			return phones.ErrInvalid
+		}
+		return s.svc.SetProximity(r.Context(), id, *body.Near)
+	}))
 	mux.HandleFunc("POST /api/phones/{id}/shake", s.action(func(r *http.Request, id string) error { return s.svc.Shake(r.Context(), id) }))
 	mux.HandleFunc("POST /api/phones/{id}/adb-key", s.authorizeADB)
 	mux.HandleFunc("POST /api/phones/{id}/apk", s.installAPK)

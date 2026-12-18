@@ -15,6 +15,7 @@ import { FloatWindow, FLOAT_PCT_MAX, FLOAT_PCT_MIN, floatPct, setFloatPct } from
 import { PhoneDrawer } from './PhoneDrawer'
 import { proxyOptions } from './ProxySwitcher'
 import { usePhoneActions } from '@/actions/phones'
+import { Health,Regression } from './Regression'
 import { ConsolePage } from './ConsolePage'
 
 /** 状态筛选标签各自的判断（「有问题」= 异常、上不了网、或检查出错误）。 */
@@ -22,7 +23,7 @@ const STATUS_TESTS: Record<string, (p: Phone, issues: Issue[]) => boolean> = {
   running: (p) => p.status === 'running' || p.status === 'starting',
   sleep: (p) => p.status === 'suspended' || p.status === 'hibernated',
   stopped: (p) => p.status === 'stopped',
-  problem: (p, issues) => p.status === 'error' || (p.status === 'running' && !!p.net && !p.net.ok) || issues.some((i) => i.level === 'error')
+  problem: (p, issues) => p.storeHealth?.state==='error' || p.status === 'error' || (p.status === 'running' && !!p.net && !p.net.ok && p.net.state !== "checking") || issues.some((i) => i.level === 'error')
 }
 
 export function PhonesPage() {
@@ -97,7 +98,7 @@ export function PhonesPage() {
   ), [ws, groupId, hostId, query, onlyRunning, statusKey])
 
   // 上网健康检查：运行中但连不上外网的手机（管家程序每 2 分钟查一次）
-  const offline = ws.phones.filter((p) => p.status === 'running' && p.net && !p.net.ok)
+  const offline = ws.phones.filter((p) => p.status === 'running' && p.net && !p.net.ok && p.net.state !== "checking")
 
   // 开机、关机、新机、重置、删除、装 APK / 传文件都接 actions/phones.tsx（全软件同一份）
   const start = pa.start
@@ -181,7 +182,7 @@ export function PhonesPage() {
   // 顶上一行 编号 + 名字 + 状态，底下一行 机型 / 安卓版本 + 按钮，卡片默认更小、一行放更多台）
   const renderPhoneCard = (p: Phone, num: number) => {
     const issues = ws.issuesOf(p)
-    const noNet = p.status === 'running' && p.net && !p.net.ok
+    const noNet = p.status === 'running' && p.net && !p.net.ok && p.net.state !== "checking"
     const group = ws.groupOf(p)
     const model = String(ws.modelOf(p)?.values.marketName ?? '未选机型')
     const scr = screenOf(ws.modelOf(p)?.values) // 画面框按这台手机自己的分辨率比例（2026-12-07 用户要求：手机多大就做多大）
@@ -192,7 +193,7 @@ export function PhonesPage() {
           <span className="pp-card-num">#{num}</span>
           <StatusPip status={p.powerPhase ?? p.status} extra={p.usage ? usageText(p.usage) : undefined} />
           <b className="pp-card-name" title={p.name}>{p.name}</b>
-          {p.netFrozen ? <NetFrozenTag /> : noNet ? <Tooltip title={p.net?.error}><span className="pp-stag pp-stag-bad"><i />断网</span></Tooltip> : <IssueDot issues={issues} />}
+          {p.netFrozen ? <NetFrozenTag /> : noNet ? <Tooltip title={p.net?.error}><span className="pp-stag pp-stag-bad"><i />{p.net?.state ? "受限" : "断网"}</span></Tooltip> : <IssueDot issues={issues} />}
           <Dropdown menu={moreMenu(p, CARD_SHOWN)} trigger={['click']} placement="bottomLeft"><Button size="small" type="text" className="pp-pcard-menu" aria-label="更多操作" icon={<MoreOutlined />} /></Dropdown>
         </div>
         <Tooltip title={p.status === 'running' ? '点击打开' : p.status === 'suspended' ? '点击恢复' : p.status === 'hibernated' ? '点击开机（约45秒）' : p.status === 'stopped' || p.status === 'error' ? '点击开机' : ''}>
@@ -206,6 +207,7 @@ export function PhonesPage() {
             {model} · A{p.androidVersion}{group ? ` · ${group.name}` : ''}
           </div>
           {/* 2026-12-11 用户要求：卡片底下固定两个按钮「关机」「参数」（打开 / 开机 / 恢复都是点画面）；「···」挪到右上角 */}
+          {p.gmsInit && <div className="pp-small" style={{marginBottom:6}}><GmsStatus phone={p} /></div>}
           <div className="pp-pcard-actions">
             <Button size="small" disabled={!!p.powerPhase || !(p.status === 'running' || p.status === 'suspended' || p.status === 'starting')} onClick={() => pa.stop([p.id])}>关机</Button>
             <Button size="small" onClick={() => edit(p)}>参数</Button>
@@ -265,7 +267,7 @@ export function PhonesPage() {
     { key: 'android', title: '安卓', width: 100, sortValue: (p) => p.androidVersion, render: (_, p) => `Android ${p.androidVersion}` },
     { key: 'proxy', title: '代理', width: 160, sortValue: (p) => ws.proxyOf(p)?.name ?? '', render: (_, p) => <ProxyLink phone={p} onPick={pickProxyFor} /> },
     { key: 'exitip', title: '出口 IP', width: 130, sortValue: (p) => ws.proxyOf(p)?.check?.exitIp ?? '', render: (_, p) => { const ip = ws.proxyOf(p)?.check?.exitIp; return ip ? <span className="pp-small">{ip}</span> : <span className="pp-muted">—</span> } },
-    { key: 'net', title: '上网', width: 100, sortValue: (p) => (p.status !== 'running' || !p.net ? -1 : p.net.ok ? 1 : 0), render: (_, p) => (p.status !== 'running' || !p.net ? <span className="pp-muted">—</span> : p.net.ok ? <StatusTag tone="ok" text="正常" /> : <Tooltip title={p.net.error}><span><StatusTag tone="bad" text="上不了网" /></span></Tooltip>) },
+    { key: 'net', title: '上网与初始化', width: 182, sortValue: (p) => (p.status !== 'running' || !p.net ? -1 : p.net.ok ? 1 : 0), render: (_, p) => p.gmsInit ? <GmsStatus phone={p} /> : (p.status !== 'running' || !p.net ? <span className="pp-muted">—</span> : p.net.ok ? <StatusTag tone="ok" text="正常" /> : <Tooltip title={p.net.error}><span><StatusTag tone="bad" text="上不了网" /></span></Tooltip>) },
     { key: 'group', title: '分组', width: 110, sortValue: (p) => ws.groupOf(p)?.name ?? '', render: (_, p) => ws.groupOf(p)?.name ?? '未分组' },
     { key: 'usage', title: '占用', width: 180, sortValue: (p) => p.usage?.cpuPercent ?? -1, render: (_, p) => (p.usage ? usageText(p.usage) : '—') },
     { key: 'host', title: '机器', width: 140, sortValue: (p) => ws.hostOf(p)?.name ?? '', render: (_, p) => ws.hostOf(p)?.name },
@@ -293,6 +295,7 @@ export function PhonesPage() {
         title="云机"
         sub={`共 ${ws.phones.length} 台，运行中 ${runningCount} 台`}
         actions={<>
+          {ws.mode==='live'&&<Regression hosts={ws.hosts}/>}
           <Button type="primary" icon={<PlusOutlined />} onClick={newPhone}>新建云机</Button>
         </>}
       />
@@ -457,4 +460,35 @@ function ProxyLink({ phone, onPick, className }: { phone: Phone; onPick: (p: Pho
       <SwapOutlined className="pp-proxy-link-ico" />
     </button>
   )
+}
+
+function GmsStatus({ phone }: { phone: Phone }) {
+  const n = phone.net
+  const h = phone.hardwareCheck
+  const i = phone.gmsInit
+  if (!i) return null
+  const net = n?.ok ? '已联网' : n?.state === 'checking' ? '联网中' : n?.state === 'limited' ? '网络受限' : '网络未知'
+  const ready = i.state === 'complete'
+  const status = ready ? '服务就绪' : i.state === 'timeout' ? '服务超时' : '初始化中'
+  const hint = <div>
+    <div>{n?.error || net}</div>
+    <div>Android 验证 {n?.validated ? '通过' : '待确认'} · HTTPS {n?.https ? '通过' : '待确认'}</div>
+    <div>{i.detail} · 检查 {i.attempts} 次</div>
+    {h ? <>
+      <div>开机设备检查 · 相机 {h.cameras}/{h.expectedCameras} · 距离{h.proximity ? '可用':'未确认'} · 计步{h.steps?'已注册':'未启用'}</div>
+      <div>开机电量 {h.level}% · {h.voltageMv} mV · {h.chargeUah} µAh</div>
+      {h.motion?.length ? <div>虚拟事件配置 {h.motion.map(c=>c.type+((c.flags & 1)?"（唤醒）":"")).join("、")}</div> : null}
+      {h.hingeMax ? <div>铰链范围 0–{h.hingeMax}°</div> : null}
+      {h.issues?.map(x => <div key={x}>{x}</div>)}
+      {h.capabilities && <>
+      <div>设计容量 {h.designMah} mAh · {h.designSource} {h.healthPercent ? ' · 健康度 '+h.healthPercent+'%' : ''}</div>
+      <div>麦克风记录 {h.microphones} · 共享单声道输入</div>
+      <div>档案要求但未接入 {Object.values(h.capabilities).filter(c=>c.requested==='listed' && c.status==='no_backend').length} 项 · 暂缓声明 {Object.values(h.capabilities).filter(c=>c.status==='pending_validation').length} 项 · 已声明待实测 {Object.values(h.capabilities).filter(c=>c.declared && c.status==='unverified').length} 项</div>
+      </>}
+      {h.defaults?.length ? <div>使用默认值 {h.defaults.join('、')}</div> : null}
+      {h.unsupportedTypes?.length ? <div>未枚举的档案传感器类型 {h.unsupportedTypes.join('、')}</div> : null}
+    </> : <div>正在核对设备配置</div>}
+    <div>批次 {i.boot} · 网络版本 {n?.revision}</div>
+  </div>
+  return <><Health phone={phone}/><Tooltip title={hint}><span style={{cursor:'help'}}>{net} · {status}{h?.state === "warning" ? " · 设备异常" : ""}</span></Tooltip></>
 }

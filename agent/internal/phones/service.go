@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/zhangchedan000/prism-phone/agent/internal/docker"
+	"github.com/zhangchedan000/prism-phone/agent/internal/sensors"
 	"github.com/zhangchedan000/prism-phone/agent/internal/store"
 	"github.com/zhangchedan000/prism-phone/agent/internal/wifi"
 )
@@ -146,6 +147,7 @@ func (s *Service) assignBinderSlot(ctx context.Context, st store.State, id strin
 }
 
 type Service struct {
+	gmsRuns  tracker[*gmsRun]
 	cfg      Config
 	docker   Docker
 	store    *store.Store
@@ -351,6 +353,11 @@ func (s *Service) Create(req CreateRequest) (store.Phone, error) {
 	// 机型是比所选镜像更新的安卓版本的机器（如 PKB110 出厂安卓16），建成更老的版本时：真机指纹 / 分区属性套不上
 	// （机型库只录了它出厂那个版本的），而且老镜像的 libvintf / GPU 驱动把「更新的安卓版本」转内部 Level 枚举会越界
 	// → system_server 崩溃循环、开不了机（踩坑 #167）。挡住，提示用它出厂的版本或更高。
+	if req.Gapps && (req.AndroidVersion == 15 || req.AndroidVersion == 16) {
+		if err := storeProfileGate(m); err != nil {
+			return store.Phone{}, err
+		}
+	}
 	if min := modelMinVersion(m); min > 0 && req.AndroidVersion < min {
 		return store.Phone{}, fmt.Errorf("%w：机型 %s 是安卓 %d 的机器，建不了更老的安卓 %d（请选安卓 %d 或更高）", ErrInvalid, req.ModelID, min, req.AndroidVersion, min)
 	}
@@ -1018,6 +1025,11 @@ func (s *Service) startLocked(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	if managed(*p) {
+		if err := storeProfileGate(s.model(p.ModelID)); err != nil {
+			return err
+		}
+	}
 	// 上次代理检测失败时先允许复检。其他错误仍在任何网络操作前拦截。
 	issues := s.Check(*p, st)
 	if s.proxyChecker != nil {
@@ -1110,7 +1122,13 @@ func (s *Service) startLocked(ctx context.Context, id string) error {
 		hw = dhw
 	}
 	binds = append(binds, dBinds...)
-	binds = append(binds, s.featureBinds(ctx, p.ID, image, s.model(p.ModelID), p.AndroidVersion)...)
+	motion, err := s.stepBinds(*p)
+	if err != nil {
+		return fmt.Errorf("配置运动模块 %w", err)
+	}
+	steps := len(motion) > 0 && wantsSteps(s.model(p.ModelID))
+	binds = append(binds, motion...)
+	binds = append(binds, s.featureBinds(ctx, p.ID, image, s.model(p.ModelID), p.AndroidVersion, managed(*p), steps)...)
 	binds = append(binds, s.nfcDisableBinds(p.ID, p.AndroidVersion)...) // A14 老 NFC 栈没硬件会崩溃死循环（踩坑 #202）
 	binds = append(binds, s.sensorShimBinds(ctx, p.ID, image, s.model(p.ModelID))...)
 	binds = append(binds, s.codecBinds(ctx, p.ID, image, s.model(p.ModelID))...)
@@ -1157,6 +1175,33 @@ func (s *Service) startLocked(ctx context.Context, id string) error {
 		byKey := s.resolvedValues(*p, st)
 		spec := sensorSpec(*p, st, byKey)
 		spec.Mask = sensorMask(s.model(p.ModelID))
+		if managed(*p) && len(motion) > 0 {
+			spec.VirtualMotion = true
+		}
+		if managed(*p) && spec.Battery != nil {
+			spec.Battery.Private = true
+			spec.Battery.Tech = "Li-ion"
+
+			if b, ok := s.continuedBattery(p.ID); ok {
+				spec.Battery.Level, spec.Battery.TempDeci, spec.Battery.Charging = b.Level, b.TempDeci, b.Charging
+			}
+			dir := filepath.Join(s.phoneDir(p.ID), "q1-power")
+			spec.Battery.Health = healthValue(byKey["batteryHealth"])
+			configurePower(s.model(p.ModelID), spec.Battery, "")
+			if err := sensors.WriteSupply(dir, *spec.Battery); err != nil {
+				return fmt.Errorf("电池目录 %w", err)
+			}
+
+			if err := resetZones(dir, spec.Seed, spec.Battery.TempDeci); err != nil {
+				return err
+			}
+			power, err := s.preparePower(dir, *spec.Battery)
+			if err != nil {
+				return fmt.Errorf("准备电池服务 %w", err)
+			}
+			binds = append(binds, power...)
+			binds = append(binds, dir+":/vendor/etc/q1-power:ro")
+		}
 		if s.imageLabel(ctx, image, "prism.ril") == "1" {
 			spec.Modem = s.simSpec(*p, st, byKey)
 			if spec.Modem != nil {
@@ -1231,7 +1276,9 @@ func (s *Service) startLocked(ctx context.Context, id string) error {
 	}
 	// 先标成「设置中」，开机后设置做完之前设备都算开机中（不会在框架重启前就让人操作）。
 	s.settings.set(p.ID, SettingsStatus{State: "pending"})
-	if s.async {
+	if managed(*p) && s.async {
+		s.beginGMS(*p, true)
+	} else if s.async {
 		go s.applySettings(context.Background(), p.ID)
 	} else {
 		s.applySettings(ctx, p.ID)
@@ -1280,6 +1327,13 @@ func (s *Service) Restart(ctx context.Context, id string) error {
 
 // stopLocked 关机本体（调用方已拿着这台的锁）。
 func (s *Service) stopLocked(ctx context.Context, id string) error {
+	motionLock.Lock()
+	dropZones(filepath.Join(s.phoneDir(id), "q1-power"))
+	delete(trajectories, filepath.Join(s.phoneDir(id), "motion", "scene"))
+	motionLock.Unlock()
+	if err := s.endGMS(id); err != nil {
+		return err
+	}
 	st := s.store.Snapshot()
 	if _, err := st.Phone(id); err != nil {
 		return err
@@ -1320,6 +1374,9 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	// 先确认真有这台：id 会拼进宿主机路径，不认识的 id 一律不碰文件系统
 	snap := s.store.Snapshot()
 	if _, err := snap.Phone(id); err != nil {
+		return err
+	}
+	if err := s.endGMS(id); err != nil {
 		return err
 	}
 	s.unpauseIfPaused(ctx, containerName(id)) // 待机中的先解冻，下面 beforeStopWifi 的 exec 才不卡死
@@ -1367,6 +1424,9 @@ func (s *Service) isActive(ctx context.Context, id string) bool {
 
 // PhoneView 返回给管理页的设备：存储的数据 + 运行状态 + 检查结果 + 参数落地情况。
 type PhoneView struct {
+	StoreHealth    *StoreHealth   `json:"storeHealth,omitempty"`
+	HardwareCheck  *HardwareCheck `json:"hardwareCheck,omitempty"`
+	GMSInit        *GMSInit       `json:"gmsInit,omitempty"`
 	PowerAnimation powerAnimation `json:"powerAnimation"`
 	PowerPhase     *string        `json:"powerPhase,omitempty"`
 	store.Phone
@@ -1408,7 +1468,19 @@ func (s *Service) List(ctx context.Context) []PhoneView {
 		if u := s.usage.get(p.ID); u != nil && p.Status != "stopped" && u.MemLimitMB > 0 {
 			view.Usage = u
 		}
-		if n := s.netStat.get(p.ID); n != nil && p.Status == "running" {
+		if r := s.currentGMS(p.ID); r != nil && p.Status == "running" {
+			n, init := r.view()
+			if !r.matches(p.ProxyID, n.Revision) || n.OK && time.Since(n.At) > 120*time.Second {
+				n.OK = false
+				n.State = "checking"
+				n.Error = "网络状态待刷新"
+				r.signal()
+			}
+			view.Net = &n
+			view.GMSInit = &init
+			view.HardwareCheck = r.hardwareView()
+			view.StoreHealth = r.healthView(n, init)
+		} else if n := s.netStat.get(p.ID); n != nil && p.Status == "running" && !managed(p) {
 			view.Net = n
 		}
 		out = append(out, view)
@@ -1431,7 +1503,13 @@ type SaveRequest struct {
 }
 
 func (s *Service) Save(id string, req SaveRequest) error {
+	if req.ProxyID != nil || req.ProxyIDs != nil {
+		defer s.plocks.lock(id)()
+	}
 	err := s.save(id, req)
+	if err == nil && (req.ProxyID != nil || req.ProxyIDs != nil) {
+		s.proxyChanged(id)
+	}
 	if err == nil && req.Adb != nil {
 		if s.async {
 			go s.applyAdb(context.Background(), id)

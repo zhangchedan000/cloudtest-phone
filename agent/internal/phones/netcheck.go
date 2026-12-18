@@ -16,9 +16,15 @@ import (
 
 // NetStatus 一台手机最近一次上网检查的结果。
 type NetStatus struct {
-	OK    bool      `json:"ok"`
-	Error string    `json:"error,omitempty"`
-	At    time.Time `json:"at"`
+	State       string    `json:"state,omitempty"`
+	Boot        string    `json:"boot,omitempty"`
+	Revision    uint64    `json:"revision,omitempty"`
+	Validated   bool      `json:"validated"`
+	HTTPS       bool      `json:"https"`
+	DualFailure bool      `json:"dualFailure,omitempty"`
+	OK          bool      `json:"ok"`
+	Error       string    `json:"error,omitempty"`
+	At          time.Time `json:"at"`
 }
 
 // netProbe 发完请求后让输入再保持 10 秒：toybox nc 读到输入结束就断开，不等回应（-q 参数在这个版本里不起作用，
@@ -108,6 +114,9 @@ func (s *Service) SampleInternet(ctx context.Context) {
 	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
 	for _, p := range s.store.Snapshot().Phones {
+		if managed(p) {
+			continue
+		}
 		wg.Add(1)
 		go func(id string) {
 			defer wg.Done()
