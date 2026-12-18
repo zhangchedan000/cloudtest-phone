@@ -382,16 +382,194 @@ def boot(m):
  r['boots'].append(dict(seconds=round(time.monotonic()-t,1),run=p['gmsInit']['boot']))
  health(p,r,'启动'+str(len(r['boots']))+' ')
 pkg='test.qphone.qa'
+class QAInstall:
+ """One signed QA APK, one disposable phone. Keep only structured diagnostics."""
+ def __init__(self,m):
+  self.m=m
+  self.start=time.monotonic()
+  self.deadline=self.start+330
+  self.file=out/(m['name']+'-install.json')
+  self.socket=str(root.parent/'phones'/m['id']/'ppc/s')
+  self.agent=['/opt/prism-phone/prism-phone-agent','pp-cmdc',self.socket,'--']
+  self.docker=['docker','exec','pp-'+m['id']]
+  self.report=m['result']['installation']=dict(file=self.file.name,package=pkg,expectedSHA256=rep['apk'],
+      started=now(),state='pending',steps=[],attempts=[],snapshots=[])
+ def save(self):
+  self.report['seconds']=round(time.monotonic()-self.start,2)
+  write(self.file,self.report)
+ def execute(self,stage,args,limit):
+  remaining=self.deadline-time.monotonic()
+  require(remaining>0,'验收安装总等待时间已到')
+  start=time.monotonic()
+  step=dict(stage=stage,at=round(start-self.start,2))
+  self.report['steps'].append(step)
+  try:
+   x=subprocess.run(args,capture_output=True,text=True,errors='replace',
+                    env=clean,timeout=min(limit,remaining))
+   step['exit']=x.returncode
+   # Capture error classes only. Never put a command, full log or package listing in the report.
+   error=re.search(r'\b(?:INSTALL_(?:FAILED|PARSE_FAILED)_[A-Z0-9_]+|DeadObjectException|SecurityException|RemoteException)\b',
+                   x.stdout+'\n'+x.stderr)
+   if error:step['error']=error[0]
+   return x.stdout if x.returncode==0 or error else ''
+  except subprocess.TimeoutExpired:
+   step['timeout']=True
+   return ''
+  except OSError as exc:
+   step['error']=type(exc).__name__
+   return ''
+  finally:
+   step['seconds']=round(time.monotonic()-start,2)
+ def status(self):
+  # Require a valid package listing even to declare absence. Compare the whole
+  # signed base.apk, including its manifest, version and signing block.
+  raw=self.execute('packages',self.agent+['cmd','package','list','packages','-f','--show-versioncode'],8)
+  if not re.search(r'=com\.android\.vending(?:\s|$)',raw):return 'unknown'
+  lines=[s for s in raw.splitlines() if re.search('='+re.escape(pkg)+r'(?:\s|$)',s)]
+  if not lines:return 'absent'
+  if len(lines)!=1:return 'unknown'
+  match=re.fullmatch(r'package:(/data/app/\S+/base\.apk)='+re.escape(pkg)+r'\s+versionCode:(\d+)',lines[0].strip())
+  if not match:return 'unknown'
+  self.report['versionCode']=int(match[2])
+  raw=self.execute('signedApk',self.agent+['sha256sum',match[1]],8)
+  if not re.match(r'^[0-9a-f]{64}\s',raw):return 'unknown'
+  self.report['installedSHA256']=raw[:64]
+  return 'verified' if raw[:64]==rep['apk'] else 'mismatch'
+ @staticmethod
+ def session(text,sid):
+  # Ignore historical sessions. Missing/truncated sections must not look idle.
+  active=re.search(r'(?ims)^[ \t]*Active install sessions:[ \t]*\r?\n(.*?)^[ \t]*(?:Finalized|Historical) install sessions:',text)
+  if not active:return 'unknown'
+  body=active[1].strip()
+  ids=re.findall(r'(?im)^[ \t]*(?:Active +)?Session +(\d+)\s*:',body)
+  if str(sid) in ids or pkg in body:return 'active'
+  if body and not ids:return 'unknown'
+  # Other Play updates may coexist on a fresh boot. A known session ID
+  # distinguishes our commit, but unparsed session headers are inconclusive.
+  if ids and len(ids)!=len(re.findall(r'(?im)^[ \t]*(?:Active +)?Session\b',body)):return 'unknown'
+  return 'idle'
+ def snapshot(self,attempt,reason):
+  d=dict(reason=reason,at=now(),sessionId=attempt.get('sessionId'),session='unknown',focus='unknown',
+         verification=[],load=self.m['board'].rows[-1] if self.m['board'].rows else None)
+  self.report['snapshots'].append(d)
+  try:
+   raw=self.execute('sessions',self.agent+['sh','-c',
+      "dumpsys -t 5 package | sed -n '/Active install sessions:/,/Historical install sessions:/p' | head -c 65536"],7)
+   d['session']=self.session(raw,d['sessionId'])
+   d['parseComplete']=d['session']!='unknown'
+   raw=self.execute('focus',self.agent+['sh','-c','dumpsys -t 4 window displays | grep mCurrentFocus | head -1'],5)
+   focus=next((s for s in raw.splitlines() if 'mCurrentFocus=' in s),'')
+   name=re.search(r'([\w.]+/[\w.$]+)',focus)
+   if name:
+    d['focus']=name[1][:180] if name[1].startswith(('com.android.','com.google.android.',pkg+'/','android/')) else 'other'
+   raw=self.execute('verification',self.docker+['sh','-c',
+      'logcat -d -b main -b system -v brief -t 12000 | grep -F "test.qphone.qa" | tail -40'],7)
+   # Keep normalized observations. A scan failure alone is not a rejection.
+   for pattern,label in [(r'VerifyApps.*verification requested','requested'),(r'Analysis scan failed','scanFailed'),
+      (r'VerifyApps.*(?:response=|verification complete)','response'),
+      (r'INSTALL_FAILED_VERIFICATION_FAILURE|INSTALL_FAILED_USER_RESTRICTED|INSTALL_FAILED_ABORTED','denied'),
+      (r'PENDING_USER_ACTION|waiting for user','confirmation')]:
+    if re.search(pattern,raw,re.I):d['verification'].append(label)
+   if re.search('PlayProtect|PackageInstallerActivity|ConfirmInstall|VerifyApps.*Dialog',d['focus'],re.I):
+    d['verification'].append('confirmation')
+   attempt['blocked']=attempt.get('blocked',False) or bool(set(d['verification'])&{'denied','confirmation'})
+  except Exception as ex:
+   d['captureError']=type(ex).__name__
+  self.save()
+  return d
+ def commit(self,attempt):
+  args=self.agent+['cmd','package','install-commit',attempt['sessionId']]
+  # Take a snapshot while a slow commit is still in progress, not only after
+  # the command client has been stopped by the subprocess deadline.
+  with concurrent.futures.ThreadPoolExecutor(1) as pool:
+   pending=pool.submit(self.execute,'commit',args,155)
+   try:raw=pending.result(timeout=20)
+   except concurrent.futures.TimeoutError:
+    self.snapshot(attempt,'slow')
+    raw=pending.result()
+  step=next(x for x in reversed(self.report['steps']) if x['stage']=='commit')
+  if step.get('timeout'):return 'timeout'
+  if step.get('error'):return step['error']
+  if step.get('exit')==0 and raw.strip()=='Success':return 'success'
+  return 'unknown'
+ def reconcile(self,attempt):
+  # Only a verified signed APK can advance. A pending/ambiguous session
+  # never permits another commit. Two consecutive idle checks close races.
+  outcome=attempt['outcome']
+  idle=0
+  for index in range(4):
+   if index:time.sleep(4)
+   state=self.status()
+   attempt['packageState']=state
+   self.save()
+   if state=='mismatch':raise RuntimeError('验收应用版本或签名包不符')
+   if state=='verified':return True
+   info=self.snapshot(attempt,'recheck')
+   if attempt.get('blocked'):raise RuntimeError('验收应用被拒绝或等待用户确认')
+   if state=='absent' and info['session']=='idle':
+    idle+=1
+    if idle>=2 and outcome in ('timeout','INSTALL_FAILED_VERIFICATION_TIMEOUT','DeadObjectException','RemoteException'):
+     return False
+   else:idle=0
+   if time.monotonic()+5>=self.deadline:break
+  raise RuntimeError('验收安装未确认，未重复提交')
+ def run(self):
+  m=self.m
+  remote='/data/local/tmp/Q1Test.apk'
+  report=self.report
+  try:
+   owned(m)
+   require(sha('q1check.apk')==rep['apk'],'验收 APK 内容发生变化')
+   for stage,args in [('copy',['docker','cp','q1check.apk','pp-'+m['id']+':'+remote]),
+                      ('chmod',self.docker+['chmod','644',remote])]:
+    self.execute(stage,args,25)
+    require(report['steps'][-1].get('exit')==0,'验收安装准备失败 '+stage)
+   for number in (1,2):
+    owned(m)
+    attempt=dict(number=number)
+    report['attempts'].append(attempt)
+    self.save()
+    created=self.execute('create',self.agent+['cmd','package','install-create','-r'],15)
+    match=re.fullmatch(r'Success: created install session \[(\d+)\]',created.strip())
+    require(match and report['steps'][-1].get('exit')==0,'验收安装会话创建失败')
+    sid=attempt['sessionId']=match[1]
+    self.save()
+    written=self.execute('write',self.agent+['cmd','package','install-write',sid,'base',remote],25)
+    if not written.startswith('Success') or report['steps'][-1].get('exit')!=0:
+     self.execute('abandon',self.agent+['cmd','package','install-abandon',sid],6)
+     raise RuntimeError('验收安装会话写入失败')
+    self.save()
+    result=attempt['outcome']=self.commit(attempt)
+    if result!='success':
+     self.m['result']['warnings'].append('验收安装第 %d 次提交异常 %s'%(number,result))
+     self.snapshot(attempt,'commitFailure')
+     require(result in ('timeout','INSTALL_FAILED_VERIFICATION_TIMEOUT','DeadObjectException','RemoteException'),
+             '验收安装未通过 '+result)
+    if self.reconcile(attempt):
+     report['state']='verified'
+     return
+    require(number==1 and time.monotonic()+35<self.deadline,'验收应用安装未完成，已达重试或时间上限')
+    # Revalidate ownership and state immediately before re-submission.
+    owned(m)
+    require(self.snapshot(attempt,'beforeRetry')['session']=='idle' and not attempt.get('blocked'),
+            '验收安装会话状态变化，取消重试')
+    state=self.status()
+    if state=='verified':
+     report['state']='verified'
+     return
+    require(state=='absent','验收包状态变化，取消重试')
+  except Exception as exc:
+   report['state']='failed'
+   report['error']=err(exc)
+   if report['attempts'] and self.deadline>time.monotonic():
+    self.snapshot(report['attempts'][-1],'beforeCleanup')
+   raise
+  finally:
+   report['finished']=now()
+   self.save()
+
 def install(m):
- owned(m)
- dest='/data/local/tmp/Q1Test.apk'
- subprocess.run(['docker','cp','q1check.apk','pp-'+m['id']+':'+dest],capture_output=True,timeout=25,env=clean,check=True)
- cmd(m,'chmod','644',dest)
- for attempt in range(2):
-  status=agent(m,'pm','install','-r',dest,timeout=155)
-  if agent(m,'pm','path',pkg).startswith('package:'):break
-  m['result']['warnings'].append('安装等待超时或未通过，第 '+str(attempt+1)+' 次')
- else:raise RuntimeError('验收应用安装失败')
+ QAInstall(m).run()
 def grant_for_probe(m):
  # Only the disposable test package on a verified, owned instance.
  owned(m)

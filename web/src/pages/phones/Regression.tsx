@@ -56,6 +56,12 @@ export function Regression({hosts}:{hosts:Host[]}){
  <div style={{maxHeight:'42vh',overflow:'auto'}}>{run.rows?.map((r,i)=><details key={i} open={!!r.errors.length} style={{padding:'9px 0',borderTop:'1px solid #8883'}}>
  <summary style={{cursor:'pointer'}}>Android {r.os} · {r.model} {r.scenario} · {r.checks.filter(c=>c[3]).length}/{r.checks.length} 项通过 {r.errors.length?' · 有异常':''}</summary>
  {r.boots.length>0&&<p>就绪用时 {r.boots.map(b=>b.seconds+' 秒').join(' / ')}</p>}
+ {r.installation&&<details open={r.installation.state==='failed'} style={{overflowWrap:'anywhere'}}>
+ <summary>验收应用 · {r.installation.state==='verified'?'已核对安装包':r.installation.state==='failed'?'安装未通过':'检查中'} · {r.installation.seconds} 秒 · {r.installation.attempts.length} 次尝试</summary>
+ {r.installation.attempts.map(a=><div key={a.number}>第 {a.number} 次 · 会话 {a.sessionId??'未建立'} · {a.outcome??'未提交'} · {a.packageState??'待核对'}</div>)}
+ {r.installation.snapshots.map((s,n)=><div key={n}>{s.at} · 会话 {s.session} · 焦点 {s.focus} · 验证 {s.verification.join(' / ')||'暂无记录'}</div>)}
+ <div>{r.installation.file}</div>
+ </details>}
  {r.diagnostics?.map((d,j)=><div key={j} style={{overflowWrap:'anywhere'}}>
  <div>启动 {j+1} · 事件采样 {d.samples} 次 · 故障 {d.events.length} · {d.file}</div>
  {d.events.map((e,k)=><details key={k}><summary>{e.kind} · {e.process||'进程未确认'} · {e.reason||'原因未确认'}</summary>
