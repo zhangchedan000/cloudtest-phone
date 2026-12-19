@@ -10,19 +10,24 @@ import (
 )
 
 type StoreHealth struct {
-	State    string            `json:"state"`
-	Checked  int64             `json:"checkedAt"`
-	Samples  int               `json:"samples"`
-	Pids     map[string]string `json:"pids"`
-	Crash    int               `json:"crashes"`
-	ANR      int               `json:"anr"`
-	Fatal    int               `json:"fatal"`
-	Restarts int               `json:"restarts"`
-	Issues   []string          `json:"issues,omitempty"`
-	Notes    []string          `json:"notes,omitempty"`
-	Media    string            `json:"media"`
-	Audio    string            `json:"audio"`
-	GPU      string            `json:"gpu"`
+	Region             string `json:"nodeRegion,omitempty"`
+	ProxyZone          string `json:"nodeZone,omitempty"`
+	googleMissingSince int64
+	GoogleRestarts     int               `json:"googleRestarts"`
+	HomeFreezes        int               `json:"homeFreezes"`
+	State              string            `json:"state"`
+	Checked            int64             `json:"checkedAt"`
+	Samples            int               `json:"samples"`
+	Pids               map[string]string `json:"pids"`
+	Crash              int               `json:"crashes"`
+	ANR                int               `json:"anr"`
+	Fatal              int               `json:"fatal"`
+	Restarts           int               `json:"restarts"`
+	Issues             []string          `json:"issues,omitempty"`
+	Notes              []string          `json:"notes,omitempty"`
+	Media              string            `json:"media"`
+	Audio              string            `json:"audio"`
+	GPU                string            `json:"gpu"`
 }
 
 const storeProbe = `echo "boot $(getprop sys.boot_completed)"
@@ -34,6 +39,9 @@ service check media.audio_flinger | grep -q ': found' && echo audio
 service list | grep -Eq 'media.codec|media.player|media.extractor' && echo media
 logcat -b events -d -v brief -t 2400 2>/dev/null | awk '/\/am_crash *\(/{c++}/\/am_anr *\(/{a++} END{print "events",NR,c+0,a+0}'
 logcat -b crash -d -v brief -t 800 2>/dev/null | awk '/FATAL EXCEPTION|Fatal signal/{f++} END{print "fatal",f+0}'
+echo google $(pidof com.google.android.gms)
+logcat -d -b events -v brief -t 2400 2>/dev/null | awk '/am_proc_died.*[0-9],com[.]google[.]android[.]gms,/ {n++} END{print "gdied",n+0}'
+logcat -d -b system -v brief -t 1500 2>/dev/null | awk '/Package com[.]android[.]launcher3 is currently frozen/ {n++} END{print "homefreeze",n+0}'
 echo end`
 
 func evalStore(raw string, h *HardwareCheck, prev *StoreHealth, nfc bool) *StoreHealth {
@@ -41,6 +49,8 @@ func evalStore(raw string, h *HardwareCheck, prev *StoreHealth, nfc bool) *Store
 	if prev != nil {
 		t.Samples += prev.Samples
 		t.Restarts = prev.Restarts
+		t.GoogleRestarts = prev.GoogleRestarts
+		t.HomeFreezes = prev.HomeFreezes
 	}
 	boot, done, events := false, false, false
 	for _, l := range strings.Split(raw, "\n") {
@@ -52,6 +62,21 @@ func evalStore(raw string, h *HardwareCheck, prev *StoreHealth, nfc bool) *Store
 		case "pid":
 			if len(f) >= 3 {
 				t.Pids[f[1]] = f[2]
+			}
+		case "google":
+			if len(f) == 2 {
+				if pid, err := strconv.Atoi(f[1]); err == nil && pid > 0 {
+					t.Pids["com.google.android.gms"] = f[1]
+				}
+			}
+		case "gdied", "homefreeze":
+			if len(f) == 2 {
+				n, _ := strconv.Atoi(f[1])
+				if f[0] == "gdied" {
+					t.GoogleRestarts = max(t.GoogleRestarts, n)
+				} else {
+					t.HomeFreezes = max(t.HomeFreezes, n)
+				}
 			}
 		case "boot":
 			boot = len(f) == 2 && f[1] == "1"
@@ -74,6 +99,22 @@ func evalStore(raw string, h *HardwareCheck, prev *StoreHealth, nfc bool) *Store
 				t.Fatal, _ = strconv.Atoi(f[1])
 			}
 		}
+	}
+	if prev != nil && prev.Pids["com.google.android.gms"] != "" && t.Pids["com.google.android.gms"] != "" && prev.Pids["com.google.android.gms"] != t.Pids["com.google.android.gms"] {
+		t.GoogleRestarts = max(t.GoogleRestarts, prev.GoogleRestarts+1)
+	}
+	const pending = "Google 服务未运行，等待启动或更新后恢复"
+	if t.Pids["com.google.android.gms"] == "" {
+		t.googleMissingSince = t.Checked
+		if prev != nil && prev.googleMissingSince > 0 {
+			t.googleMissingSince = prev.googleMissingSince
+		}
+		t.Issues = append(t.Issues, pending)
+	} else if t.GoogleRestarts > 0 {
+		t.Notes = append(t.Notes, "曾观察到 Google 服务进程退出，当前进程在运行")
+	}
+	if t.HomeFreezes > 0 {
+		t.Notes = append(t.Notes, "日志中出现过桌面包临时冻结")
 	}
 	if !boot || !done {
 		t.Issues = append(t.Issues, "启动或服务采样未完成")
@@ -109,8 +150,17 @@ func evalStore(raw string, h *HardwareCheck, prev *StoreHealth, nfc bool) *Store
 		t.Issues = append(t.Issues, "设备自检未返回")
 	} else {
 		t.Issues = append(t.Issues, h.Issues...)
-		if len(h.Defaults) > 0 || len(h.Unsupported) > 0 {
-			t.Notes = append(t.Notes, "有默认参数或未枚举项目")
+		if len(h.Defaults) > 0 {
+			t.Notes = append(t.Notes, fmt.Sprintf("设备参数有 %d 项使用模板或兼容配置", len(h.Defaults)))
+		}
+		if h.MissingDynamicManager {
+			t.Notes = append(t.Notes, "动态传感器管理器（类型 32）未枚举，未验证外接传感器热插拔")
+		}
+		if len(h.Unsupported) > 0 {
+			t.Notes = append(t.Notes, fmt.Sprintf("未枚举传感器类型 %v", h.Unsupported))
+		}
+		if len(h.ReferenceMissing) > 0 {
+			t.Notes = append(t.Notes, "规格参考中系统未声明的项目 "+strings.Join(h.ReferenceMissing, "、"))
 		}
 	}
 	if len(t.Notes) > 0 {
@@ -121,7 +171,7 @@ func evalStore(raw string, h *HardwareCheck, prev *StoreHealth, nfc bool) *Store
 		if prev != nil && len(prev.Issues) > 0 {
 			for _, a := range prev.Issues {
 				for _, b := range t.Issues {
-					if a == b {
+					if a == b && (a != pending || t.Checked-t.googleMissingSince >= 120) {
 						t.State = "error"
 					}
 				}
@@ -138,6 +188,7 @@ func (r *gmsRun) healthView(net NetStatus, i GMSInit) *StoreHealth {
 	}
 	t := *r.health
 	t.Issues = append([]string{}, t.Issues...)
+	t.Notes = append([]string{}, t.Notes...)
 	if i.State == "timeout" || (!net.OK && net.State != "checking" && net.State != "unknown" && time.Since(r.since) > 90*time.Second) {
 		t.State = "error"
 		t.Issues = append(t.Issues, "联网或商店初始化异常")
@@ -188,7 +239,7 @@ func (s *Service) monitorStore(r *gmsRun, p store.Phone) {
 		r.health = v
 		r.mu.Unlock()
 		delay := 5 * time.Minute
-		if v.Samples == 1 || v.State == "checking" {
+		if v.Samples <= 3 || v.State == "checking" || v.googleMissingSince > 0 {
 			delay = 12 * time.Second
 		} else if v.State == "error" {
 			delay = time.Minute
@@ -206,6 +257,7 @@ func (s *Service) monitorStore(r *gmsRun, p store.Phone) {
 }
 
 type StoreValidation struct {
+	Targets  []int    `json:"targets"`
 	Blocked  []string `json:"blocked"`
 	Warnings []string `json:"warnings"`
 	Limits   []string `json:"limits"`

@@ -78,31 +78,73 @@ def save(phase=None):
  if phase:rep['phase']=phase
  write(out/'result.json',rep);write('latest.json',rep)
 save()
+def install_progress(ms,phase):
+ # Only the coordinator writes latest.json. Read the workers' atomic snapshots
+ # so a pending system confirmation is visible before the commit timeout.
+ awaiting=[]
+ for m in ms:
+  try:
+   detail=read(out/(m['name']+'-install.json'))
+  except (OSError,ValueError):continue
+  if detail.get('state')!='pending' or not detail.get('snapshots'):continue
+  s=detail['snapshots'][-1]
+  if 'confirmation' in s.get('verification',[]) and 'denied' not in s.get('verification',[]):
+   awaiting.append('安卓 '+str(m['os']))
+ label=phase+(' · '+'、'.join(awaiting)+' 检测到系统确认请求，请查看临时机' if awaiting else '')
+ if label!=rep['phase']:
+  status=read(out/'result.json')
+  status['phase']=label
+  write(out/'result.json',status)
+  write('latest.json',status)
+  rep['phase']=label
+
 def pair(fn,ms):
  with concurrent.futures.ThreadPoolExecutor(2) as ex:
   jobs=[ex.submit(fn,m) for m in ms]
+  if fn is install:
+   phase=rep['phase']
+   while concurrent.futures.wait(jobs,timeout=3).not_done:
+    install_progress(ms,phase)
   for job,m in zip(jobs,ms):
    try:job.result()
    except Exception as e:m['result']['errors'].append(err(e))
-def select():
+def profile_hash(j):
+ return hashlib.sha256(json.dumps(j,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+def source_hash(m):
+ if m['path'] is not None:return sha(m['path'])
+ j=next(x for x in api('/models') if x['id']==m['model'])
+ return profile_hash(j)
+def select(catalog=None):
  by={15:[],16:[]};skipped=0
- for f in sorted(folder.glob('*.json')):
+ entries=[(f,None) for f in sorted(folder.glob('*.json'))] if catalog is None else [(None,j) for j in catalog]
+ for f,j in entries:
   try:
-   j=read(f)
-   if j.get('id')!=f.stem or (j.get("q1Validation") or {}).get("blocked"):continue
-   ts={s['type'] for s in j.get('sensors',[])}
-   fs={x.split('=')[0] for x in j.get('features',[])}
+   if j is None:j=read(f)
+   ident=j['id']
+   if not ident or ident in ('.','..') or '/' in ident or chr(92) in ident:raise ValueError('model')
+   if f is None and j.get('local'):f=folder/(ident+'.json')
+   versions=j.get('androidVersions') or []
+   if f is not None and not f.is_file():raise ValueError('profile')
+   if (f is not None and ident!=f.stem) or (j.get("q1Validation") or {}).get("blocked"):continue
+   ts={s['type'] for s in j.get('sensors') or []}
+   fs={x.split('=')[0] for x in j.get('features') or []}
    for v in (15,16):
-    if v not in j.get('androidVersions',[]):continue
-    by[v].append(dict(model=f.stem,os=v,path=f,mtime=f.stat().st_mtime_ns,nfc='android.hardware.nfc' in fs,cam=len(j.get('cameras',[])),mics=len((j.get('audio') or {}).get('microphones',[])),hinge=36 in ts,steps=bool({18,19}&ts or {'android.hardware.sensor.stepcounter','android.hardware.sensor.stepdetector'}&fs),types=len(ts),features=bool(fs)))
+    native=v in versions
+    if v<min(versions,default=0):continue
+    if not native and mode!='full':continue
+    by[v].append(dict(model=ident,os=v,graphicsProfile={k:j.get(k) for k in ('gpuFamily','gpu')},path=f,mtime=f.stat().st_mtime_ns if f else 0,native=native,builtin=f is None,nfc='android.hardware.nfc' in fs,cam=len(j.get('cameras') or []),mics=len((j.get('audio') or {}).get('microphones') or []),hinge=36 in ts,steps=bool({18,19}&ts or {'android.hardware.sensor.stepcounter','android.hardware.sensor.stepdetector'}&fs),types=len(ts),features=bool(fs)))
   except Exception:skipped+=1
  if skipped:rep['warnings'].append('跳过无法解析的档案 '+str(skipped))
  def pick(a):
   require(a,'缺少对应版本的可用机型')
-  best=max(a,key=lambda x:(x['steps'],x['nfc'],x['hinge'],x['mics']>1,x['cam'],x['types']))
+  original=[x for x in a if x['native']] or a
+  best=max(original,key=lambda x:(x['steps'],x['nfc'],x['hinge'],x['mics']>1,x['cam'],x['types']))
   chosen=[best]
   if mode=='full':
-   for other in [max(a,key=lambda x:x['mtime']),min(a,key=lambda x:(x['nfc'],x['types'])),max(a,key=lambda x:x['cam'])]:
+   options=[max(original,key=lambda x:x['mtime']),min(original,key=lambda x:(x['nfc'],x['types'])),max(original,key=lambda x:x['cam'])]
+   for group in ([x for x in a if x['builtin']], [x for x in a if not x['native']]):
+    if group:options.append(max(group,key=lambda x:(x['mtime'],x['types'],x['model'])))
+   for other in options:
     if other not in chosen:chosen.append(other)
   return chosen
  a,b=map(pick,[by[15],by[16]])
@@ -341,6 +383,8 @@ def health(p,r,label):
  for a in ['crashes','fatal','anr','restarts']:check(r,label+a,t.get(a),0)
  r['warnings']=sorted(set(r['warnings']+t.get('notes',[])+h.get('defaults',[])+t.get('issues',[])+h.get('issues',[])))
  r['status']=t
+ r['runtime']=h.get('readings',{})
+
 def quick(p):
  r=addrow(p['androidVersion'],p['modelId'])
  initial=(p.get('storeHealth') or {}).get('samples',0)
@@ -349,6 +393,27 @@ def quick(p):
   time.sleep(1);q=next(z for z in phones() if z['id']==p['id'])
   if (q.get('storeHealth') or {}).get('samples',0)>initial:health(q,r,'重查');return
  r['errors'].append("刷新超时")
+def live_services(m,stage):
+ # Require the current HOME and GMS processes even after initialization.
+ start=time.monotonic()
+ previous=''
+ consecutive=0
+ while time.monotonic()-start<125:
+  p=owned(m)
+  require(p['status']=='running','设备不在运行')
+  pair=agent(m,'sh','-c',"""home=$(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tail -1)
+case "$home" in */*) home=${home%%/*};; *) exit 1;; esac
+case "$home" in ""|android|*[!a-zA-Z0-9_.]*) exit 1;; esac
+echo "$(pidof com.google.android.gms)|$(pidof "$home")" """,timeout=12)
+  ok=(p.get('gmsInit') or {}).get('state')=='complete' and re.fullmatch(r'[1-9][0-9]*[|][1-9][0-9]*',pair)
+  consecutive=(consecutive+1 if previous==pair else 1) if ok else 0
+  previous=pair
+  if consecutive>=3:
+   m['result'].setdefault('serviceChecks',[]).append(dict(stage=stage,seconds=round(time.monotonic()-start,1)))
+   return p
+  time.sleep(2)
+ raise RuntimeError(stage+' Google 服务或桌面未恢复')
+
 def boot(m):
  r=m['result'];t=time.monotonic();p=owned(m)
  require(p['status']=='stopped','非停止状态')
@@ -370,13 +435,14 @@ def boot(m):
    for k in ('anr','crashes'):
     w.d[k]=max(w.d.get(k,0),status.get(k,0))
    if status.get('samples'):w.mark('health')
-  if p['status']=='running' and (p.get('settings') or {}).get('state')=='applied' and (p.get('gmsInit') or {}).get('state')=='complete' and p['gmsInit']['boot']!=last and (p.get('storeHealth') or {}).get('samples',0)>=2 and (p.get('net') or {}).get('ok'):break
+  if p['status']=='running' and (p.get('settings') or {}).get('state')=='applied' and (p.get('gmsInit') or {}).get('state')=='complete' and p['gmsInit']['boot']!=last and (p.get('storeHealth') or {}).get('samples',0)>=2 and (p.get('storeHealth') or {}).get('state') in ('ok','notice') and (p.get('net') or {}).get('ok'):break
   time.sleep(3)
  else:raise RuntimeError('开机、设备自检或联网未就绪')
  im=run('docker','inspect','--format','{{.Image}}','pp-'+m['id'])
  require(im and im==m['image'],'镜像校验失败')
  require(all(agent(m,'pm','path',k).startswith('package:') for k in ['com.android.vending','com.google.android.gms']),'商店包不存在')
  require(cmd(m,'getprop','ro.build.version.release')==str(m['os']),'安卓版本不符')
+ p=live_services(m,'启动')
  w.mark('ready')
  w.persist()
  r['boots'].append(dict(seconds=round(time.monotonic()-t,1),run=p['gmsInit']['boot']))
@@ -475,6 +541,8 @@ class QAInstall:
    attempt['blocked']=attempt.get('blocked',False) or bool(set(d['verification'])&{'denied','confirmation'})
   except Exception as ex:
    d['captureError']=type(ex).__name__
+  if reason=='slow' and 'confirmation' in d.get('verification',[]):
+   self.m['result']['warnings'].append('安装时检测到系统确认请求，已保留系统验证设置')
   self.save()
   return d
  def commit(self,attempt):
@@ -613,12 +681,97 @@ def collect(m):
    _,t,v,stamp=s.split();m['events'][stamp]=(int(t),int(float(v)))
   if s.startswith('INFO '):data['info']=json.loads(s[5:])
   if s.startswith('T ') and '=' in s:
-   k,v=s[2:].split('=',1);data[k]=v[:96]
+   k,v=s[2:].split('=',1);data[k]=v[:1024] if k=='graphics' else v[:96]
   if s.startswith('B '):m['battery'].add(tuple(map(int,s[2:].split())))
   if s.startswith('ACC '):data['acc']=s[4:]
   if s=='DONE':data['done']=True
+def standalone_graphics(m):
+ # Run the standalone process under Android shell's numeric UID, never as root.
+ r=m['result']
+ start=time.monotonic()
+ folder=None
+ name='q1-gles-arm64'
+ r['standaloneGraphics']=dict(state='failed')
+ try:
+  p=owned(m)
+  require(targets(p) and p['status']=='running','仅支持运行中的安卓 15/16 商店版')
+  expected=rep['standaloneSHA256']
+  require(sha(name)==expected,'独立程序校验失败')
+  tmp=cmd(m,'mktemp','-d','/data/local/tmp/q1-gfx-XXXXXXXX')
+  require(re.fullmatch(r'/data/local/tmp/q1-gfx-[a-zA-Z0-9]{8}',tmp),'临时目录创建失败')
+  folder=tmp
+  path=folder+'/'+name
+  target='pp-'+m['id']
+  run('docker','cp',name,target+':'+path)
+  require(cmd(m,'sha256sum',path).split()[:1]==[expected],'独立程序复制或校验失败')
+  cmd(m,'chmod','0555',path)
+  cmd(m,'chmod','0711',folder)
+  owned(m)
+  data=run('docker','exec','--user','2000:2000',target,path,timeout=20)
+  require(data,'独立程序未正常退出或未返回结果')
+  graphics_result(r,data,m['graphicsProfile'],'standaloneGraphics','独立程序')
+ except Exception as e:
+  reason=err(e)
+  r['standaloneGraphics'].update(state='failed',reason=reason)
+  r['errors'].append('独立程序 · '+reason)
+ finally:
+  row=r['standaloneGraphics']
+  row['elapsedMs']=round((time.monotonic()-start)*1000)
+  if folder:
+   row['clean']=False
+   try:
+    owned(m)
+    cmd(m,'rm','-f',path)
+    cmd(m,'rmdir',folder)
+    row['clean']=cmd(m,'sh','-c','test ! -e "$1" && echo clean','sh',folder)=='clean'
+   finally:
+    if not row['clean']:r['errors'].append('独立程序临时目录清理未确认')
+
+def graphics_result(r,data,profile,key,label):
+ gpu=profile.get('gpu') or {}
+ expected=profile.get('gpuFamily') or gpu.get('renderer') or ''
+ limit=(gpu.get('glParams') or {}).get('MAX_TEXTURE_SIZE')
+ row=r[key]=dict(state='failed',declared=expected,declaredMaxTexture=limit,requestedGLES=2)
+ try:sample=json.loads(data)
+ except (ValueError,TypeError):sample=None
+ if not isinstance(sample,dict):sample={}
+ for field in ('renderer','version'):
+  if isinstance(sample.get(field),str):row[field]=sample[field][:128]
+ for field in ('pixels','different','errors','changed','control','maxTexture'):
+  n=sample.get(field)
+  if type(n) is int and 0<=n<=2147483647:row[field]=n
+ ok=(row.get('pixels')==16384 and row.get('errors')==row.get('changed')==0 and
+     row.get('control')==1 and row.get('maxTexture',0)>=128 and row.get('different',16385)<=16384
+     and bool(row.get('renderer') and row.get('version')))
+ if ok:
+  row['state']='passed'
+  if row['different']:r['warnings'].append(label+' GLES 标准色块存在 1 级色差，详见差异像素数')
+  if type(limit) is int and limit>row['maxTexture']:
+   r['warnings'].append(label+' GLES 纹理上限低于档案声明')
+ else:
+  stage=sample.get('failure')
+  row['reason']=('EGL/GLES · '+stage if stage in ('initialize','config','context','surface','query','readback')
+                 else '未返回有效数据' if not sample else '标准图、重绘或对照异常')
+ check(r,label+' GLES 标准图、重绘和单像素对照',row['state'],'passed')
+
+def native_graphics(r,data,profile,surface):
+ graphics_result(r,data,profile,'nativeGraphics','已安装 APK')
+ row=r['nativeGraphics']
+ expected=row['declared']
+ match=re.search(r'GLES:\s*[^,\n]+,\s*([^,\n]+),\s*OpenGL ES\s+(\d+\.\d+)',surface)
+ if match:
+  board=match[1].strip()
+  row.update(systemRenderer=board,systemGLES=match[2])
+  def family(name):
+   return re.sub(r'[^a-z0-9]','',re.sub(r'\s+M[CP]\d+$','',name.replace('(TM)',''),flags=re.I).lower())
+  if expected and family(expected)!=family(board):
+   r['warnings'].append('档案 GPU 与系统合成器不同，按实际能力验收')
+ else:r['warnings'].append('系统合成器 GPU 未核实')
+
 def result(m):
- r=m['result'];d=m['logs'];i=d['info'];p=owned(m)
+ r=m['result'];d=m['logs'];p=owned(m)
+ native_graphics(r,d.get('graphics'),m['graphicsProfile'],agent(m,'sh','-c','dumpsys SurfaceFlinger | grep -m1 GLES:',timeout=12))
+ i=d['info']
  h=p['hardwareCheck']
  r['appErrors']={k:v for k,v in d.items() if isinstance(v,str) and v.startswith('ERR')}
  for k,v in r['appErrors'].items():r['errors'].append(k+' '+v)
@@ -631,7 +784,6 @@ def result(m):
  if m['mics']:check(r,'内置麦克风',sum(x.startswith('15:') for x in i.get('mics',[])),m['mics'])
  else:r['warnings'].append('麦克风无档案，采用默认路由')
  check(r,'音频写入和读取',d.get('audioIO','').split(',')[:2],['9600','4800'])
- check(r,'GLES 像素回读',d.get('gl',''),"255 / 无错误",d.get('gl','').endswith(':255:0'))
  for k in ('video/avc','video/hevc'):
   for suffix in ('enc','dec'):
    v=d.get(k+suffix,'');check(r,k+' '+suffix,v,'4 帧',v.endswith(':4'))
@@ -680,7 +832,10 @@ def perform(batch,idx,scenario=''):
   for m,x in zip(ms,ps):
    v=m['os'];r=m['result']=addrow(v,m['model'])
    if scenario:r['scenario']=scenario
-   r['profileSHA256']=sha(m['path'])
+   r['profileSHA256']=source_hash(m)
+   r['profileSource']='builtin' if m['builtin'] else 'local'
+   r['crossVersion']=not m['native']
+   if not m['native']:r['warnings'].append('跨版本档案，按实际运行版本验收')
    if mode=='startup':
     require(all(x['profileSHA256']==r['profileSHA256'] for x in rep['rows'] if x['os']==v),'对照档案发生变化')
    r['image']=m['image']=run('docker','image','inspect','--format','{{.Id}}',sys.argv[3 if v==15 else 4])
@@ -700,24 +855,45 @@ def perform(batch,idx,scenario=''):
     save('第 %d 组 · 错峰启动安卓 16'%idx)
     pair(boot,ms[1:])
    else:pair(boot,ms)
-   for m in ms:check(m['result'],'来源档案未变',sha(m['path'])==m['result']['profileSHA256'],True)
+   for m in ms:check(m['result'],'来源档案未变',source_hash(m)==m['result']['profileSHA256'],True)
    return
-  for stage,fn in [('首次开机',boot),('安装验收应用',install),('二次开机',reboot),('应用采样',launch)]:
-   save('第 %d 组 · '%idx+stage);pair(fn,ms)
-   if failed():return
-  save('第 %d 组 · 验证传感器和多媒体'%idx)
+  save('第 %d 组 · 首次开机'%idx)
+  pair(boot,ms)
+  if failed():return
+  def test_apps():
+   for stage,fn in [('安装验收应用',install),('二次开机',reboot),('应用采样',launch)]:
+    save('第 %d 组 · '%idx+stage)
+    if fn in (install,launch):
+     pair(lambda m:live_services(m,stage+'前'),ms)
+     if failed():return
+    pair(fn,ms)
+    if failed():return
+   save('第 %d 组 · 验证传感器和多媒体'%idx)
+   for m in ms:
+    m['stepsSent']=3 if m['os']==15 else 7
+    action(m,'proximity',{'near':True})
+    if m['steps']:action(m,'steps',{'count':m['stepsSent']})
+    time.sleep(2.6);action(m,'proximity',{'near':False});time.sleep(.6)
+    pair(collect,ms)
+   for _ in range(70):
+    pair(collect,ms)
+    if all(m['logs'].get('done') for m in ms):break
+    time.sleep(1)
+   pair(result,ms)
+  # APK installation, permissions and sampling do not decide the other verdicts.
+  test_apps()
   for m in ms:
-   m['stepsSent']=3 if m['os']==15 else 7
-   action(m,'proximity',{'near':True})
-   if m['steps']:action(m,'steps',{'count':m['stepsSent']})
-   time.sleep(2.6);action(m,'proximity',{'near':False});time.sleep(.6)
-   pair(collect,ms)
-  for _ in range(70):
-   pair(collect,ms)
-   if all(m['logs'].get('done') for m in ms):break
-   time.sleep(1)
-  pair(result,ms)
-  for m in ms:check(m['result'],'来源档案未变',sha(m['path'])==m['result']['profileSHA256'],True)
+   if 'nativeGraphics' not in m['result']:
+    m['result']['nativeGraphics']=dict(state='skipped',reason='应用采样未完成')
+  save('第 %d 组 · 独立程序 GLES'%idx)
+  pair(standalone_graphics,ms)
+  if mode=='full':
+   save('第 %d 组 · Chrome 和本地 WebGL'%idx)
+   def browser(m):
+    live_services(m,'浏览器启动前')
+    web_qa(m)
+   pair(browser,ms)
+  for m in ms:check(m['result'],'来源档案未变',source_hash(m)==m['result']['profileSHA256'],True)
  finally:
   try:save('第 %d 组 · 清理临时实例'%idx)
   except OSError:rep['errors'].append('写入中间报告失败')
@@ -735,8 +911,16 @@ try:
   for p in candidates:quick(p)
   rep['clean']=True
  else:
-  rep['apk']=sha('q1check.apk')
-  selected=select()
+  if mode in ('standard','full'):
+   rep['apk']=sha('q1check.apk')
+   rep['standaloneSHA256']=sha('q1-gles-arm64')
+  if mode=='full' and 'web_qa' not in globals():
+   # Direct runs from the source tree. The agent embeds this module in memory.
+   import runpy
+   probe=runpy.run_path(str(P(__file__).resolve().with_name('web_qa.py')))
+   probe['web_qa'].__globals__.update({k:globals()[k] for k in ('owned','agent','api','run','require','clean','root','out','err')})
+   web_qa=probe['web_qa']
+  selected=select(api('/models'))
   if mode=='startup':
    a,b=selected[0]
    for idx,(name,batch) in enumerate([('并发一',[a,b]),('单开 15',[a]),('单开 16',[b]),('错峰',[a,b]),('并发二',[a,b])],1):

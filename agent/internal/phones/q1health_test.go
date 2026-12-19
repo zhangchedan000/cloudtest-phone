@@ -6,7 +6,7 @@ import (
 )
 
 func TestStoreHealthR6(t *testing.T) {
-	good := "boot 1\npid system_server 1\npid surfaceflinger 2\npid cameraserver 3\npid audioserver 4\npid com.android.phone 5\ngpu\naudio\nmedia\nevents 3 0 0\nfatal 0\nend"
+	good := "boot 1\ngoogle 19\npid system_server 1\npid surfaceflinger 2\npid cameraserver 3\npid audioserver 4\npid com.android.phone 5\ngpu\naudio\nmedia\nevents 3 0 0\nfatal 0\nend"
 	h := &HardwareCheck{}
 	x := evalStore(good, h, nil, false)
 	if x.State != "ok" {

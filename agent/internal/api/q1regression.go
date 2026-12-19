@@ -34,20 +34,30 @@ func (s *Server) launchR6(mode string) error {
 	if e != nil {
 		return e
 	}
-	apk, e := fs.ReadFile(cfg.Tools, "q1check.apk")
-	if e != nil {
-		return e
+	if mode == "full" {
+		probe, err := fs.ReadFile(cfg.Tools, "web_qa.py")
+		if err != nil {
+			return err
+		}
+		code = append(append(probe, '\n'), code...)
 	}
 	dir := s.r6dir()
 	if e = os.MkdirAll(dir, 0700); e != nil {
 		return e
 	}
-	if mode != "recover" {
-		if e = os.WriteFile(filepath.Join(dir, "q1check.apk.new"), apk, 0600); e != nil {
-			return e
-		}
-		if e = os.Rename(filepath.Join(dir, "q1check.apk.new"), filepath.Join(dir, "q1check.apk")); e != nil {
-			return e
+	if mode == "standard" || mode == "full" {
+		for _, name := range []string{"q1check.apk", "q1-gles-arm64"} {
+			data, err := fs.ReadFile(cfg.Tools, name)
+			if err != nil {
+				return err
+			}
+			dest := filepath.Join(dir, name)
+			if e = os.WriteFile(dest+".new", data, 0600); e != nil {
+				return e
+			}
+			if e = os.Rename(dest+".new", dest); e != nil {
+				return e
+			}
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)

@@ -16,6 +16,7 @@ func managed(p store.Phone) bool {
 }
 
 type GMSInit struct {
+	Changes  int    `json:"startupChanges,omitempty"`
 	Boot     string `json:"boot"`
 	State    string `json:"state"`
 	Detail   string `json:"detail"`
@@ -138,7 +139,52 @@ func waitGMS(ctx context.Context, d time.Duration) bool {
 	}
 }
 func (s *Service) checkGMS(r *gmsRun) {
-	ctx, cancel := context.WithTimeout(r.ctx, 90*time.Second)
+	var stable stableServices
+	start := time.Now()
+	for r.ctx.Err() == nil {
+		s.waitStoreReady(r, &stable)
+		if r.ctx.Err() != nil {
+			return
+		}
+		// Initialization is a milestone. Package upgrades can replace either
+		// process later, without an am_proc_died event.
+		select {
+		case r.recheck <- struct{}{}:
+		default:
+		}
+		for {
+			delay := time.Minute
+			if time.Since(start) < 5*time.Minute {
+				delay = 12 * time.Second
+			}
+			if !waitGMS(r.ctx, delay) {
+				return
+			}
+			ctx, cancel := context.WithTimeout(r.ctx, 8*time.Second)
+			out, err := s.run.Run(ctx, "docker", "exec", containerName(r.id), "sh", "-c", storeReadyProbe)
+			cancel()
+			if r.ctx.Err() != nil {
+				return
+			}
+			if err == nil && stable.samples >= 3 && strings.TrimSpace(out) == stable.last {
+				continue
+			}
+			stable.samples = 0
+			r.mu.Lock()
+			r.init.State = "waiting"
+			r.init.Detail = "正在复核 Google 服务与桌面"
+			r.mu.Unlock()
+			select {
+			case r.recheck <- struct{}{}:
+			default:
+			}
+			break
+		}
+	}
+}
+
+func (s *Service) waitStoreReady(r *gmsRun, stable *stableServices) {
+	ctx, cancel := context.WithTimeout(r.ctx, 120*time.Second)
 	defer cancel()
 	started := time.Now()
 	for i := 1; ; i++ {
@@ -151,18 +197,25 @@ func (s *Service) checkGMS(r *gmsRun) {
 			}
 		}
 		if state == "complete" {
-			out, err := s.run.Run(ctx, "docker", "exec", containerName(r.id), "pidof", "com.google.android.gms")
-			if err != nil || strings.TrimSpace(out) == "" {
-				state, detail = "waiting", "等待 Google 服务进程"
+			out, err := s.run.Run(ctx, "docker", "exec", containerName(r.id), "sh", "-c", storeReadyProbe)
+			if err != nil {
+				out = ""
 			}
+			if ok, msg := stable.observe(out); !ok {
+				state, detail = "waiting", msg
+			}
+		} else {
+			stable.observe("")
 		}
 		if r.ctx.Err() != nil {
 			state, detail = "cancelled", "设备已停止或待机"
 		} else if ctx.Err() != nil {
+			stable.samples = 0
 			state, detail = "timeout", detail+" 超时"
 		}
 		r.mu.Lock()
 		r.init.State = state
+		r.init.Changes = stable.changes
 		r.init.Detail = detail
 		r.init.Elapsed = time.Since(started).Milliseconds()
 		r.init.Attempts = i

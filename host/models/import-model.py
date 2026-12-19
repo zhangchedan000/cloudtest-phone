@@ -963,8 +963,16 @@ def reconcile_hardware(j, v):
                 raise ValueError(f"androidVersions[{i}] 必须为正整数")
 
 
+def store_targets(prof):
+    # Model Android versions describe captured releases. Creation permits upgrades.
+    versions = prof.get("androidVersions") or (prof.get("values") or {}).get("androidVersions") or []
+    if not isinstance(versions, list) or any(type(v) is not int or v < 1 for v in versions):
+        raise ValueError("androidVersions 必须为正整数列表")
+    return [v for v in (15, 16) if v >= min(versions, default=0)]
+
+
 def gms_power(pkg, prof):
-    if not set(prof.get("androidVersions") or []) & {15,16}:return
+    if not store_targets(prof):return
     sources=[prof,prof.get("values") or {}]
     for name in ("device_info.json","battery.json"):
         raw=pkg.files.get(name)
@@ -996,15 +1004,46 @@ def gms_power(pkg, prof):
             if type(g[k])!=int or not lo<=g[k]<=hi:raise ValueError("gmsPower."+k+" 超出范围")
             out[k]=g[k]
     if out:prof["gmsPower"]=out
+    elif "gmsPower" in prof:prof.pop("gmsPower")
     if not found:print("⚠ 15/16 商店版未采集设计容量，将使用 5000 mAh 测试值")
 
 
-def q1_preflight(prof):
+def check_store_graphics(prof, host_gpu, warnings, errors):
+    # Declarations are metadata. Never overwrite them with a board default.
+    gpu = prof.get("gpu", {})
+    if not isinstance(gpu, dict):
+        errors.append("gpu 必须为对象")
+        return
+    family = prof.get("gpuFamily") or gpu.get("renderer")
+    if not isinstance(family, str) or family.strip().lower() in ("", "unknown"):
+        warnings.append("缺 GPU 型号，需运行图形验收")
+    elif host_gpu and family.strip().casefold() != host_gpu.strip().casefold():
+        warnings.append("档案 GPU 与主机配置不同，需核对实际图形能力")
+    params = gpu.get("glParams", {})
+    if not isinstance(params, dict):
+        errors.append("gpu.glParams 必须为对象")
+        return
+    if "MAX_TEXTURE_SIZE" not in params:
+        warnings.append("缺纹理上限，按运行时实测记录")
+    else:
+        limit = params["MAX_TEXTURE_SIZE"]
+        if type(limit) is not int or not 0 < limit <= 2147483647:
+            errors.append("MAX_TEXTURE_SIZE 需要正整数且不超过 2147483647")
+        elif host_gpu == "Mali-G610" and limit > 16383:
+            warnings.append("纹理上限超过当前板型参考值，需实测复核")
+
+
+def q1_preflight(prof, host_gpu=None):
     # Shared library: retain the original profile. Results gate only managed boots.
-    targets=sorted(set(prof.get("androidVersions") or []) & {15,16})
+    targets=store_targets(prof)
     if not targets:
         return None
     warnings,errors,skipped=[],[],[]
+    check_store_graphics(prof, host_gpu, warnings, errors)
+    if not prof.get("androidVersions"):
+        warnings.append("未记录采集安卓版本，需实机确认")
+    if not prof.get("features"):
+        warnings.append("缺系统特性清单，使用镜像配置")
     v=prof.get("values") or {}
     if not v.get("model"):warnings.append("缺机型名称，核对基础信息")
     for k in ("dpi","refreshRate"):
@@ -1020,6 +1059,8 @@ def q1_preflight(prof):
         t=s["type"]; f=s.get("flags",0)
         if not 0<=f<=0xffffffff or s.get("resolution",0)<0 or s.get("maxRange",0)<0:
             errors.append("无效的传感器标记、量程或精度 type="+str(t))
+        if t == 36 and not 0 <= s.get("maxRange", 0) <= 360:
+            errors.append("铰链角度超出范围")
         if (t,f) in seen and t<65536:warnings.append("同模式传感器重复 type="+str(t))
         seen.add((t,f));modes.setdefault(t,set()).add(f&1)
     for t in (1,2,4,5,6,8,14,16,18,19,35):
@@ -1050,9 +1091,9 @@ def q1_preflight(prof):
     if not (prof.get("batteryDesignMah") or prof.get("gmsPower",{}).get("designCapacityMah")):warnings.append("设计容量未采集，采用 5000 mAh")
     return dict(id=prof["id"],targets=targets,warnings=list(dict.fromkeys(warnings)),blocked=list(dict.fromkeys(errors)),limits=skipped)
 
-def show_q1(prof):
+def show_q1(prof, host_gpu=None):
     prof.pop("q1Validation",None)
-    result=q1_preflight(prof)
+    result=q1_preflight(prof, host_gpu)
     if result is None:return
     prof["q1Validation"]=result
     print("• 商店版校验 "+result["id"]+" 适用版本 "+str(result["targets"]))
@@ -1067,7 +1108,7 @@ def hardware_report(prof):
     types = {x["type"] for x in prof.get("sensors", [])}
     extra = sorted(t for t in types if t < 65536 and t not in {1,2,3,4,5,6,8,9,10,11,14,15,16,17,18,19,20,22,25,27,29,30,35,36})
     motion = {17:5,22:7,25:5,27:2,29:4,30:4,36:3}
-    if set(prof.get("androidVersions") or []) & {15,16}:
+    if store_targets(prof):
         seen=set()
         for s in prof.get("sensors", []):
             t=s["type"]
@@ -1129,8 +1170,11 @@ def normalize_model_json(j, host_gpu, src):
     j.setdefault("tier", "consistent" if j.get("gpuFamily") == host_gpu else "disguised")
     j.setdefault("verifyNote", f"兜底导入自 {os.path.basename(src)}")
     j.setdefault("market", "GLOBAL")
-    if set(j.get("androidVersions") or []) & {15,16}:
-        for key in ("cameras","audio","gmsPower"):
+    if store_targets(j):
+        # Legacy captures can intentionally inherit audio defaults and override
+        # a single route at top level. Keep that established merge contract.
+        keys = ("cameras", "audio", "gmsPower") if set(j.get("androidVersions") or []) & {15, 16} else ("cameras", "gmsPower")
+        for key in keys:
             if key in j and key in v and j[key]!=v[key]:
                 raise ValueError(key+" 与 values."+key+" 冲突")
         if "gmsPower" in v and "gmsPower" not in j:j["gmsPower"]=v["gmsPower"]
@@ -1327,7 +1371,7 @@ def main():
             reconcile_hardware(prof, prof.get("values") or {})
             gms_power(pkg, prof)
             hardware_report(prof)
-            show_q1(prof)
+            show_q1(prof, a.host_gpu)
             if not a.dry_run:
                 import_power(pkg, prof, a.out)
         except (SystemExit, zipfile.BadZipFile, KeyError, ValueError, TypeError, OverflowError) as e:

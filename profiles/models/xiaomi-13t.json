@@ -1,4 +1,5 @@
 {
+ "storeReference": {"typicalMah": 5000, "source": "https://www.mi.com/global/product/xiaomi-13t-leica/specs/", "features": ["nfc", "sensor.accelerometer", "sensor.compass", "sensor.gyroscope", "sensor.light", "sensor.proximity"]},
   "id": "xiaomi-13t",
   "schema": 1,
   "verified": false,

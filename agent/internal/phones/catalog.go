@@ -79,6 +79,7 @@ type Model struct {
 	// Features 真机的系统特性列表（pm list features：「名字」或「名字=版本」；见 features.go）
 	Validation       *StoreValidation `json:"q1Validation,omitempty"`
 	StorePower       StorePower       `json:"gmsPower,omitempty"`
+	Reference        *StoreReference  `json:"storeReference,omitempty"`
 	BatteryDesignMah int              `json:"batteryDesignMah,omitempty"`
 	Features         []string         `json:"features,omitempty"`
 	// SystemLibs 真机的系统共享库名（getSystemSharedLibraryNames / pm list libraries；见 syslibs.go）。
@@ -163,6 +164,24 @@ func readModels(fsys fs.FS, dir string, strict bool) ([]Model, error) {
 			continue
 		}
 		m.Raw = data
+		if !strict {
+			m.Reference = nil
+		}
+		validateStoreModel(&m)
+		// Keep unknown extension fields, and never rewrite a user's source file.
+		var public map[string]json.RawMessage
+		if json.Unmarshal(data, &public) == nil {
+			if m.Validation != nil {
+				public["q1Validation"], _ = json.Marshal(m.Validation)
+			}
+			public["local"], _ = json.Marshal(!strict)
+			if m.Reference != nil {
+				public["storeReference"], _ = json.Marshal(m.Reference)
+			} else if !strict {
+				delete(public, "storeReference")
+			}
+			m.Raw, _ = json.Marshal(public)
+		}
 		models = append(models, m)
 	}
 	sort.Slice(models, func(i, j int) bool { return models[i].ID < models[j].ID })

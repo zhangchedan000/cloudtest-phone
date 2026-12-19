@@ -1,4 +1,5 @@
 {
+ "storeReference": {"typicalMah": 5000, "source": "https://checkout.nothing.tech/pages/phone-2a", "features": ["nfc"]},
  "id": "nothing-phone-2a",
  "schema": 1,
  "verified": false,

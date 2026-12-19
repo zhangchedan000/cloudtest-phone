@@ -120,6 +120,9 @@ func rated(m *Model) (int, string) {
 		if n := m.StorePower.Capacity; n >= 100 && n <= 50000 {
 			return n, "商店版采集值"
 		}
+		if ref := m.Reference; ref != nil && ref.Typical >= 100 && ref.Typical <= 50000 {
+			return ref.Typical, "规格典型值（未采集设计容量）"
+		}
 	}
 	return 0, "测试默认值"
 }

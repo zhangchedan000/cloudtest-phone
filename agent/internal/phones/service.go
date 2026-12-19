@@ -1480,6 +1480,7 @@ func (s *Service) List(ctx context.Context) []PhoneView {
 			view.GMSInit = &init
 			view.HardwareCheck = r.hardwareView()
 			view.StoreHealth = r.healthView(n, init)
+			s.explainStore(&view, st)
 		} else if n := s.netStat.get(p.ID); n != nil && p.Status == "running" && !managed(p) {
 			view.Net = n
 		}

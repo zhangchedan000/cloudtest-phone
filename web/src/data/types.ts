@@ -117,9 +117,10 @@ export interface Phone {
   usage?: { cpuPercent: number; memMB: number; memLimitMB: number }
   /** 管家程序返回：最近一次上网检查（每 2 分钟从手机里试连外网）。 */
   net?: { ok: boolean; error?: string; at: string; state?: string; boot?: string; revision?: number; validated?: boolean; https?: boolean }
-  storeHealth?: {state:string; checkedAt:number; samples:number; pids:Record<string,string>; crashes:number; anr:number; fatal:number; restarts:number; issues?:string[]; notes?:string[]; audio:string; media:string; gpu:string}
-  hardwareCheck?: {state: string; cameras: number; expectedCameras: number; steps: boolean; proximity: boolean; level: number; voltageMv: number; chargeUah: number; issues?: string[]; defaults?: string[]; unsupportedTypes?: number[]; designMah?:number; designSource?:string; healthPercent?:number; microphones?:number; capabilities?:Record<string,{requested:string;declared:boolean;status:string;evidence:string}>; motion?: {type:number;flags:number}[]; hingeMax?:number}
-  gmsInit?: { boot: string; state: string; detail: string; attempts: number; elapsedMs: number; optionalHistory: string }
+  resolved?: {key:string;value:unknown;applied:boolean;reason?:string}[]
+  storeHealth?: {googleRestarts?:number;homeFreezes?:number;nodeRegion?:string;nodeZone?:string;state:string; checkedAt:number; samples:number; pids:Record<string,string>; crashes:number; anr:number; fatal:number; restarts:number; issues?:string[]; notes?:string[]; audio:string; media:string; gpu:string}
+  hardwareCheck?: {readings?:{zone?:string;peakHz?:number;renderHz?:number;slots?:number;dataBytes?:number;sdk?:number};state: string; cameras: number; expectedCameras: number; steps: boolean; proximity: boolean; level: number; voltageMv: number; chargeUah: number; issues?: string[]; defaults?: string[]; unsupportedTypes?: number[]; designMah?:number; designSource?:string; healthPercent?:number; microphones?:number; capabilities?:Record<string,{requested:string;declared:boolean;status:string;evidence:string}>; motion?: {type:number;flags:number}[]; hingeMax?:number}
+  gmsInit?: {startupChanges?:number; boot: string; state: string; detail: string; attempts: number; elapsedMs: number; optionalHistory: string }
   /** 管家程序返回：正在做 / 最近做完的备份或恢复（后台做，几十秒到几分钟）。 */
   dataJob?: { kind: 'backup' | 'restore'; state: 'running' | 'done' | 'failed'; error?: string; backupId?: string; at: string }
 }

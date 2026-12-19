@@ -1,4 +1,5 @@
 {
+ "storeReference": {"typicalMah": 5000, "source": "https://www.mi.com/global/product/xiaomi-12t/specs/", "features": ["nfc", "sensor.accelerometer", "sensor.compass", "sensor.gyroscope", "sensor.light", "sensor.proximity"]},
   "id": "xiaomi-12t",
   "schema": 1,
   "verified": false,

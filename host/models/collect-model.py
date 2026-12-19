@@ -116,6 +116,11 @@ def main():
     try:
         w("props.txt", sh(serial, "getprop"))
         collect_power(serial, w)
+        # Linux power_supply reports design charge in µAh. Ignore current charge
+        # and learned full charge: neither is a factory design value.
+        design = sh(serial, "cat /sys/class/power_supply/battery/charge_full_design 2>/dev/null").strip()
+        if design.isascii() and design.isdecimal() and 100000 <= int(design) <= 50000000:
+            w("charge_full_design", design)
         # 各分区 build.prop（和 host/extract-buildprops.py 的文件名约定一样：路径里的 / 换成 .）
         listing = sh(serial, "ls /system/build.prop /system/system/build.prop /system_ext/etc/build.prop /product/etc/build.prop "
                              "/vendor/build.prop /vendor/*_build.prop /odm/etc/build.prop /odm/etc/*build*.prop /vendor/odm/etc/build.prop "

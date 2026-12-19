@@ -16,27 +16,30 @@ import (
 // HardwareCheck observes framework services. It never opens a camera, registers
 // a sensor listener or installs an app on the user's phone.
 type HardwareCheck struct {
-	Capabilities  map[string]DeviceCapability `json:"capabilities"`
-	CheckedAt     int64                       `json:"checkedAt"`
-	Microphones   int                         `json:"microphones"`
-	Design        int                         `json:"designMah"`
-	DesignSource  string                      `json:"designSource"`
-	HealthPercent int                         `json:"healthPercent,omitempty"`
-	Cycles        int                         `json:"cycles,omitempty"`
+	Readings         RuntimeReadings             `json:"readings"`
+	ReferenceMissing []string                    `json:"referenceMissing,omitempty"`
+	Capabilities     map[string]DeviceCapability `json:"capabilities"`
+	CheckedAt        int64                       `json:"checkedAt"`
+	Microphones      int                         `json:"microphones"`
+	Design           int                         `json:"designMah"`
+	DesignSource     string                      `json:"designSource"`
+	HealthPercent    int                         `json:"healthPercent,omitempty"`
+	Cycles           int                         `json:"cycles,omitempty"`
 
-	Motion      []MotionChannel `json:"motion,omitempty"`
-	Hinge       float64         `json:"hingeMax,omitempty"`
-	State       string          `json:"state"`
-	Cameras     int             `json:"cameras"`
-	Expected    int             `json:"expectedCameras"`
-	Steps       bool            `json:"steps"`
-	Proximity   bool            `json:"proximity"`
-	Level       int             `json:"level"`
-	Counter     int             `json:"chargeUah"`
-	Voltage     int             `json:"voltageMv"`
-	Issues      []string        `json:"issues,omitempty"`
-	Defaults    []string        `json:"defaults,omitempty"`
-	Unsupported []int           `json:"unsupportedTypes,omitempty"`
+	Motion                []MotionChannel `json:"motion,omitempty"`
+	Hinge                 float64         `json:"hingeMax,omitempty"`
+	State                 string          `json:"state"`
+	Cameras               int             `json:"cameras"`
+	Expected              int             `json:"expectedCameras"`
+	Steps                 bool            `json:"steps"`
+	Proximity             bool            `json:"proximity"`
+	Level                 int             `json:"level"`
+	Counter               int             `json:"chargeUah"`
+	Voltage               int             `json:"voltageMv"`
+	Issues                []string        `json:"issues,omitempty"`
+	Defaults              []string        `json:"defaults,omitempty"`
+	MissingDynamicManager bool            `json:"missingDynamicManager,omitempty"`
+	Unsupported           []int           `json:"unsupportedTypes,omitempty"`
 }
 
 func (r *gmsRun) hardwareView() *HardwareCheck {
@@ -158,6 +161,10 @@ func assessDevice(m *Model, features, sensorList, camera, battery, nfc string) *
 		}
 		seen[t] = true
 		if !strings.Contains(sensorList, "("+strconv.Itoa(t)+") | perm:") {
+			if t == 32 {
+				h.MissingDynamicManager = true
+				continue
+			}
 			h.Unsupported = append(h.Unsupported, t)
 		}
 	}
@@ -180,6 +187,13 @@ func assessDevice(m *Model, features, sensorList, camera, battery, nfc string) *
 		h.Issues = append(h.Issues, "电池电量、电压或电荷计数与容量不符")
 	}
 	h.inventory(m, got, nfc)
+	if m.Reference != nil {
+		for _, key := range m.Reference.Features {
+			if !got[key] {
+				h.ReferenceMissing = append(h.ReferenceMissing, key)
+			}
+		}
+	}
 	if len(h.Issues) > 0 {
 		h.State = "warning"
 	}
@@ -214,6 +228,7 @@ func (s *Service) checkHardware(r *gmsRun, p store.Phone) {
 		}
 		report := assessDevice(m, get("pm", "list", "features"), get("dumpsys", "sensorservice"), get("dumpsys", "media.camera"), get("dumpsys", "battery"), nfc)
 		report.auditStoreNFC(p.AndroidVersion)
+		report.Readings = parseReadings(get("sh", "-c", runtimeProbe))
 		if r.ctx.Err() != nil {
 			return
 		}

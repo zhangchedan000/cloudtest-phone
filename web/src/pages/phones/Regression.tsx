@@ -8,11 +8,13 @@ const labels:Record<string,string>={running:'执行中',idle:'待命',passed:'�
 export function Health({phone:p}:{phone:Phone}){
  const { message }=App.useApp()
  const h=p.storeHealth
+ const hw=p.hardwareCheck
+ const names:Record<string,string>={refreshRate:'刷新率',touchPoints:'触控点',storageTotal:'存储',androidVersion:'安卓',timezone:'时区'}
  const [busy,set]=useState(false)
  if(!p.gapps||![15,16].includes(p.androidVersion)||p.status!=='running')return null
  const state=p.settings?.state==='failed'?'error':h?.state??'checking'
  const refresh=async()=>{set(true);try{await api.healthCheck(p.id);message.success('已安排重新检查')}catch(e){message.error(String(e))}finally{set(false)}}
- return <Popover trigger="click" title="商店版设备健康" content={<div style={{maxWidth:340}}>
+ return <Popover trigger="click" title="商店版设备健康" content={<div style={{maxWidth:390,maxHeight:"65vh",overflowY:"auto"}}>
  {h&&<>
  <div>{new Date(h.checkedAt*1000).toLocaleTimeString()} · 本轮第 {h.samples} 次</div>
  <div>核心进程变化 {h.restarts} 次 · 崩溃事件 {h.crashes} · ANR {h.anr}</div>
@@ -20,7 +22,12 @@ export function Health({phone:p}:{phone:Phone}){
  <div>GPU {h.gpu} · {h.audio} · {h.media}</div>
  {h.issues?.map((x,i)=><div key={i} style={{color:'#df5144'}}>{x}</div>)}
  {h.notes?.map(x=><div key={x}>{x}</div>)}
- {p.hardwareCheck?.defaults?.map(x=><div key={x}>{x}</div>)}
+ <div>启动进程变化 {p.gmsInit?.startupChanges??'待查'} · Google 退出记录 {h.googleRestarts??'待查'} · 桌面冻结日志 {h.homeFreezes??'待查'}</div>
+ <div>节点登记 {h.nodeRegion||'未知'} / {h.nodeZone||'未知'} · 系统 {hw?.readings?.zone||'待查'}</div>
+ <div>电池 {hw?.designMah??'待查'} mAh · {hw?.designSource||'来源待查'}</div>
+ {p.resolved?.filter(x=>Object.prototype.hasOwnProperty.call(names,x.key)).map(x=><div key={x.key}>
+ {names[x.key]}配置 {String(x.value??'未填')} · {x.reason||'待采样'}{!x.applied?'（待核对）':''}</div>)}
+ {hw?.defaults?.map((x,i)=><div key={i}>{x}</div>)}
  </>}
  {p.settings?.state==='failed'&&<div>设备设置失败</div>}
  <Button size="small" loading={busy} onClick={refresh}>重新检查</Button>
@@ -48,7 +55,7 @@ export function Regression({hosts}:{hosts:Host[]}){
  </Space>}>
  <Space wrap><Select options={options} value={target} style={{minWidth:150}} disabled={busy} onChange={v=>{setSid(v);setRun(undefined)}}/>
  <Select value={mode} disabled={busy||active} onChange={setMode} options={[{label:'快速检查',value:'quick'},{label:'标准回归',value:'standard'},{label:'完整回归',value:'full'},{label:'并发启动对照',value:'startup'}]}/></Space>
- <p>{mode==='quick'?'复查运行中的商店版，不安装应用。':'只在其他云机停止后启动临时机，测试后自动清理。请保留两个可用网络节点。'+(mode==='startup'?'两轮同时启动、两版各自单开和错峰启动，记录启动阶段与板子负载。':mode==='full'?'增加最新导入、无 NFC 或多镜头等代表档案。':'两版各选一个代表档案。')}关闭页面不影响任务。</p>
+ <p>{mode==='quick'?'复查运行中的商店版，不安装应用。':'只在其他云机停止后启动临时机，测试后自动清理。请保留两个可用网络节点。'+(mode==='startup'?'两轮同时启动、两版各自单开和错峰启动，记录启动阶段与板子负载。':mode==='full'?'增加代表档案并分别校验独立程序、安装的 APK 和 Chrome（WebGL 1、2 及 PNG 导出）。':'两版各选一个代表档案，分别验证独立程序和安装的 APK。')}关闭页面不影响任务。</p>
  {run&&<><Alert showIcon type={run.state==='passed'?'success':run.state==='failed'||run.state==='interrupted'?'error':'info'} title={(labels[run.state]??run.state)+' · '+run.phase} description={run.errors?.join('、')}/>
  <p>{run.version} {run.started} {run.end&&'至 '+run.end} {run.id&&' · '+run.id}</p>
  {run.previous&&<p>上次任务 {run.previous.id} · {labels[run.previous.state]}</p>}
@@ -67,6 +74,18 @@ export function Regression({hosts}:{hosts:Host[]}){
  {d.events.map((e,k)=><details key={k}><summary>{e.kind} · {e.process||'进程未确认'} · {e.reason||'原因未确认'}</summary>
  {e.main?.map((line,n)=><div key={n}>{line}</div>)}</details>)}
  {d.missing?.map((x,k)=><div key={k}>{x}</div>)}</div>)}
+ {r.profileSource&&<div>{r.profileSource==='builtin'?'内置':'本地导入'} · {r.crossVersion?'跨版本运行':'同版本运行'}</div>}
+ {([['独立程序',r.standaloneGraphics],['已安装 APK',r.nativeGraphics]] as const).map(([label,g])=>g&&<div key={label}>
+ <div>{label} · {g.version||'GLES'} · {g.state==='passed'?'通过':g.reason||'未通过'}{g.elapsedMs!=null&&' · '+g.elapsedMs+' ms'}</div>
+ <div>标准图差异 {g.different??'待查'} / {g.pixels??'待查'} 像素 · 重绘差异 {g.changed??'待查'} 通道 · 单像素对照 {g.control??'待查'} / 1</div>
+ <div>档案 {g.declared||'未记录'} · {label} {g.renderer||'待查'}{g.systemRenderer&&' · 系统合成器 '+g.systemRenderer}</div>
+ <div>纹理边长上限 · 档案 {g.declaredMaxTexture??'未记录'} · 实测 {g.maxTexture??'待查'}</div>
+ </div>)}
+ {r.browser&&<div>Chrome {r.browser.state==='passed'?'通过':r.browser.reason||'检查中'} · 等待入口 {r.browser.readySeconds??'待查'} 秒 · {r.browser.screenshot}
+ {r.browser.contexts?Object.entries(r.browser.contexts).map(([name,g])=><div key={name}>
+ {name==='webgl2'?'WebGL 2':'WebGL 1'} 回读 {g.readState==='passed'?'通过':'未通过'} · 标准图差异 {g.readback.different??'待查'} 像素 · 重绘差异 {g.readback.changed??'待查'} 通道 · 单像素对照 {g.readback.control??'待查'} / 1 · 纹理上限 {g.readback.maxTexture??'待查'} · PNG {g.pngState==='passed'?'通过':'未通过'} · {g.png.frames??0} 帧 · 差异 {g.png.mismatches??'待查'} 通道
+ </div>):r.browser.webGL&&<div>WebGL 像素 {r.browser.webGL.pixels} · 误差超限通道 {r.browser.webGL.errors} · 重绘差异 {r.browser.webGL.changed}</div>}
+ </div>}
  {r.errors.map((x,j)=><div key={j} style={{color:'#df5144'}}>{x}</div>)}
  {r.newErrors?.length?<p>新增 {r.newErrors.join('、')}</p>:null}
  {r.resolved?.length?<p>恢复 {r.resolved.join('、')}</p>:null}

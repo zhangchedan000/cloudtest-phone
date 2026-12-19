@@ -7,6 +7,91 @@ for node in ast.parse(source.read_text(encoding='utf-8')).body:
 event='1797564749.502   339  1249 I am_anr  : [0,731,test.qphone.qa,0,Input dispatching timed out, token=private]'
 trace='----- pid 731 at 2026-12-18 -----\nCmd line: test.qphone.qa\n"main" prio=5 tid=1 Native\n  | tid=731\n  at test.qphone.qa.Main.onCreate(Main.java:9)\n\n"worker" daemon\n  at Other.x()\n'
 class Diagnostics(unittest.TestCase):
+ def test_three_graphics_paths(self):
+  sample=dict(renderer='test',version='OpenGL ES 3.2',pixels=16384,different=0,errors=0,changed=0,control=1,maxTexture=8192)
+  for fail in ('standaloneGraphics','nativeGraphics',None):
+   r=dict(checks=[],errors=[],warnings=[],browser={'state':'passed'})
+   profile={'gpu':{'renderer':'new-model','glParams':{'MAX_TEXTURE_SIZE':4096}}}
+   graphics_result(r,json.dumps({'failure':'context'} if fail=='standaloneGraphics' else sample),profile,'standaloneGraphics','独立程序')
+   native_graphics(r,None if fail=='nativeGraphics' else json.dumps(sample),profile,'GLES: ARM, new-model, OpenGL ES 3.2')
+   for k in ('standaloneGraphics','nativeGraphics','browser'):
+    self.assertEqual(r[k]['state'],'failed' if fail==k else 'passed')
+   self.assertEqual(len(r['errors']),int(bool(fail)))
+   self.assertEqual(r['standaloneGraphics']['declared'],'new-model')
+   self.assertEqual(r['nativeGraphics']['declaredMaxTexture'],4096)
+
+ def test_standalone_guards(self):
+  from unittest.mock import patch,Mock
+  for version,gapps,path in [(15,False,''),(14,True,''),(16,True,'/data/local/tmp/other'),(15,True,'/data/local/tmp/q1-gfx-abcdefgh')]:
+   phone=dict(androidVersion=version,gapps=gapps,status='running')
+   r=dict(checks=[],errors=[],warnings=[])
+   fake=Mock(return_value=path)
+   with patch.dict(globals(),dict(owned=lambda m:phone,cmd=fake,run=Mock(return_value=''),sha=lambda name:'sha',rep={'standaloneSHA256':'sha'})):
+    standalone_graphics(dict(id='a'*12,result=r))
+   self.assertEqual(r['standaloneGraphics']['state'],'failed')
+   self.assertTrue(r['errors'])
+   if not path:fake.assert_not_called()
+   elif path.endswith('other'):self.assertEqual(fake.call_count,1)
+   else:self.assertTrue(any(call.args[1]=='rmdir' for call in fake.mock_calls))
+
+ def test_new_profile_graphics_both_versions(self):
+  from unittest.mock import patch
+  with tempfile.TemporaryDirectory() as temp,patch.dict(globals(),dict(folder=P(temp),mode='full',rep={'warnings':[]})):
+   profile=dict(id='future-xyz',androidVersions=[15],local=True,gpuFamily='test-future',gpu={'glParams':{'MAX_TEXTURE_SIZE':8192}})
+   (P(temp)/'future-xyz.json').write_text(json.dumps(profile))
+   catalog=[profile,dict(id='legacy',androidVersions=[15,16],cameras=[{}])]
+   rows=[x for group in select(catalog) for x in group if x['model']==profile['id']]
+   self.assertEqual({x['os'] for x in rows},{15,16})
+   for x in rows:self.assertEqual(x['graphicsProfile'],{k:profile[k] for k in ('gpu','gpuFamily')})
+
+ def test_gles_profile_independent_of_browser(self):
+  for variant in ['normal','missing','wrong','misread','repeat','control']:
+   r=dict(checks=[],errors=[],warnings=[])
+   prof=dict(gpuFamily='Mali-test',gpu=dict(glParams=dict(MAX_TEXTURE_SIZE=16384)))
+   a=dict(renderer='test',version='OpenGL ES 3.2',pixels=16384,different=214,errors=0,changed=0,control=1,maxTexture=8192)
+   if variant=='wrong':a['pixels']=16383
+   if variant=='misread':a['errors']=1
+   if variant=='repeat':a['changed']=True
+   if variant=='control':a['control']=0
+   native_graphics(r,None if variant=='missing' else json.dumps(a),prof,'GLES: ARM, Mali-G610, OpenGL ES 3.2 xyz')
+   self.assertEqual(r['nativeGraphics']['systemRenderer'],'Mali-G610')
+   self.assertEqual(r['nativeGraphics']['state']=='passed',variant=='normal')
+   self.assertEqual(bool(r['errors']),variant!='normal')
+   if variant=='normal':
+    self.assertEqual(r['nativeGraphics']['different'],214)
+    self.assertTrue(any('纹理上限' in w for w in r['warnings']))
+
+ def test_install_confirmation_phase(self):
+  from unittest.mock import patch
+  phase='安装验收应用'
+  sample={'state':'pending','snapshots':[{'verification':['confirmation']}]}
+  files={'qa-install.json':sample,'result.json':{'phase':phase,'rows':[]}}
+  with patch.dict(globals(),rep={'phase':phase},out=P('.'),read=lambda p:files[str(p)],
+                  write=lambda p,v:files.update({str(p):dict(v)})):
+   install_progress([dict(name='qa',os=15)],phase)
+   self.assertIn('安卓 15',files['latest.json']['phase'])
+   sample['state']='verified'
+   install_progress([dict(name='qa',os=15)],phase)
+   self.assertEqual(files['latest.json']['phase'],phase)
+ def test_live_gate_after_update(self):
+  from unittest.mock import patch
+  clock=[0]
+  states=iter(['complete','complete','waiting','complete','complete','complete','complete'])
+  samples=iter(['5|7','|7','6|7','6|7','6|9','6|9','6|9'])
+  def phone(m):return dict(status='running',gmsInit=dict(state=next(states)))
+  def pause(t):clock[0]+=t
+  m={'result':{}}
+  with patch.dict(globals(),owned=phone,agent=lambda *a,**kw:next(samples)), patch.object(time,'sleep',pause),patch.object(time,'monotonic',lambda:clock[0]):
+   live_services(m,'应用采样')
+  self.assertEqual(m['result']['serviceChecks'],[dict(stage='应用采样',seconds=12)])
+ def test_live_gate_timeout(self):
+  from unittest.mock import patch
+  clock=[0]
+  def pause(t):clock[0]+=t
+  def phone(m):return dict(status='running',gmsInit=dict(state='complete'))
+  with patch.dict(globals(),owned=phone,agent=lambda *a,**kw:'|42'),patch.object(time,'sleep',pause),patch.object(time,'monotonic',lambda:clock[0]):
+   with self.assertRaisesRegex(RuntimeError,'未恢复'):
+    live_services({'result':{}},'安装前')
  def test_events(self):
   e=decode_event(event)
   self.assertEqual(e['pid'],731)
@@ -85,7 +170,13 @@ class Diagnostics(unittest.TestCase):
      p=folder/(ident+'.json')
      write(p,dict(id=ident,androidVersions=versions,q1Validation=dict(blocked=blocked),sensors=[dict(type=19)] if name=='base' else []))
      if name=='base':os.utime(p,(1,1))
-   self.assertEqual([[m['model'] for m in row] for row in select()],[['base15','base16'],['future15','future16']])
+   rows=select()
+   self.assertTrue(any(not m['native'] for row in rows for m in row))
+   self.assertTrue(all(not m['model'].startswith('blocked') for row in rows for m in row))
+   self.assertTrue(all(m['model'].startswith('base') for m in rows[0]))
+   self.assertTrue(any(m['model'].startswith('future') for row in rows for m in row))
+   combined=select([dict(id='built',androidVersions=[14]),dict(id='new',androidVersions=[15,16])])
+   self.assertTrue(all(any(m['builtin'] and not m['native'] and m['os']==v for row in combined for m in row) for v in (15,16)))
 
 
 if __name__=='__main__':unittest.main()
