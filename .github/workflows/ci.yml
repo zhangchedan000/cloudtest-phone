@@ -35,6 +35,8 @@ jobs:
         run: npm run build
       - name: 机型参数导入测试
         run: python3 -m unittest discover -s host/models -v
+      - name: Q1 安卓 15 商店镜像校验
+        run: python3 -m unittest discover -s host/image/q1-play15 -v
       - name: 管家程序：单元测试
         working-directory: agent
         run: |

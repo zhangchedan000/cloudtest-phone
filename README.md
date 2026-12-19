@@ -81,6 +81,8 @@
 
 ### 板子（魔云腾 Q1 / Alpine，正式环境）
 
+**安卓 15 带商店版** 的 Google Play 商店 55.1.11-34 和服务 26.49.34 随安卓镜像部署。已用新版镜像的板子无需重复操作。详见 [镜像校验、离线更新和回退](host/image/q1-play15/README.md)。
+
 **新板子第一次装**：老板子上 `host/board/export-dist.sh` 打包复用件到 `/mmc/pp-dist` → 拷到新板 → 新板上 `sh bootstrap.sh`（[`docs/上板流程.md`](docs/上板流程.md) 开头「换新板快速流程」）。
 
 **日常更新 / 体检**：板子上 root 执行（不用 clone 仓库）：
