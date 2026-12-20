@@ -28,10 +28,15 @@ func (s *Service) Reset(ctx context.Context, id string, req ResetRequest) error 
 	if err != nil {
 		return err
 	}
-	if req.AndroidVersion != 0 {
-		if _, ok := s.cfg.Images[req.AndroidVersion]; !ok {
-			return fmt.Errorf("%w：这台机器没有 Android %d 的镜像", ErrInvalid, req.AndroidVersion)
-		}
+	if err := s.checkRestoreJournal(id); err != nil {
+		return err
+	}
+	target := req.AndroidVersion
+	if target == 0 {
+		target = p.AndroidVersion
+	}
+	if err := s.validateTarget(p.ModelID, target, p.Gapps); err != nil {
+		return err
 	}
 	if err := s.endGMS(id); err != nil {
 		return err

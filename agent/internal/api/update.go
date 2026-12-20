@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"log"
 	"net/http"
 	"time"
 
@@ -30,24 +31,30 @@ func (s *Server) doUpdate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "正在升级中，别重复点")
 		return
 	}
+	if !s.svc.BeginMaintenance() {
+		s.upgradeMu.Unlock()
+		writeErr(w, http.StatusConflict, "请等待回归、备份或恢复完成")
+		return
+	}
 	s.upgrading = true
 	s.upgradeMu.Unlock()
-	// 升级没真正开始（下载/校验失败）要把标记复位；成功的话进程马上会被重启，无所谓。
-	started := false
-	defer func() {
-		if !started {
-			s.upgradeMu.Lock()
-			s.upgrading = false
-			s.upgradeMu.Unlock()
+	// On successful restart this process exits. On failure we still own the lease.
+	finish := func(err error) {
+		s.upgradeMu.Lock()
+		defer s.upgradeMu.Unlock()
+		s.svc.EndMaintenance()
+		s.upgrading = false
+		if err != nil {
+			log.Printf("升级未完成，请检查升级日志：%v", err)
 		}
-	}()
+	}
 
 	health := selfupdate.HealthURL(s.plainListen)
-	newVer, err := selfupdate.Start(context.WithoutCancel(r.Context()), s.version, health) // 关掉/刷新页面不打断下载
+	newVer, err := selfupdate.Start(context.WithoutCancel(r.Context()), s.version, health, finish) // 关掉/刷新页面不打断下载
 	if err != nil {
+		finish(err)
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	started = true
 	writeJSON(w, http.StatusOK, map[string]any{"from": s.version, "to": newVer, "upgrading": true})
 }

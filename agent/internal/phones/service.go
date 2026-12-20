@@ -147,26 +147,27 @@ func (s *Service) assignBinderSlot(ctx context.Context, st store.State, id strin
 }
 
 type Service struct {
-	gmsRuns  tracker[*gmsRun]
-	cfg      Config
-	docker   Docker
-	store    *store.Store
-	cat      *Catalog
-	models   []Model
-	builtin  []Model      // 程序里内置的机型（重新加载本地机型库时用）
-	modelsMu sync.RWMutex // models 会被「重新加载机型库」整个换掉
-	now      func() time.Time
-	run      Runner
-	raw      RawRunner
-	boots    bootTracker
-	power    tracker[string]
-	streams  streamTracker
-	screens  screenCache // 横竖屏（rotate.go）
-	usage    tracker[docker.Usage]
-	dataJobs tracker[DataJob]
-	backupMu sync.Mutex         // 「开始恢复」和「删除备份」互斥：不会删掉正在被恢复读着的备份（backup.go）
-	plocks   phoneLocks         // 每台手机的开机/关机/删除/重置互斥（phonelock.go）
-	netStat  tracker[NetStatus] // 上网健康检查（netcheck.go）
+	gmsRuns     tracker[*gmsRun]
+	cfg         Config
+	docker      Docker
+	store       *store.Store
+	cat         *Catalog
+	models      []Model
+	builtin     []Model      // 程序里内置的机型（重新加载本地机型库时用）
+	modelsMu    sync.RWMutex // models 会被「重新加载机型库」整个换掉
+	now         func() time.Time
+	run         Runner
+	raw         RawRunner
+	boots       bootTracker
+	power       tracker[string]
+	streams     streamTracker
+	screens     screenCache // 横竖屏（rotate.go）
+	usage       tracker[docker.Usage]
+	maintenance sync.RWMutex
+	dataJobs    tracker[DataJob]
+	backupMu    sync.Mutex         // 「开始恢复」和「删除备份」互斥：不会删掉正在被恢复读着的备份（backup.go）
+	plocks      phoneLocks         // 每台手机的开机/关机/删除/重置互斥（phonelock.go）
+	netStat     tracker[NetStatus] // 上网健康检查（netcheck.go）
 	// netRecheckAt 上网检查失败时重测代理的限频记录（netcheck.go）
 	netRecheckMu sync.Mutex
 	netRecheckAt map[string]time.Time
@@ -184,6 +185,7 @@ type Service struct {
 	// netPeek 只读网络模块的现状（不触发同步），列表页每 5 秒刷新用；没接就退回 netGuard。
 	netPeek func(id string) error
 	// starting 正在开机、容器还没建好的手机占的 binder 槽位和内存（防两台同时开机抢同一组 binder、绕过台数/内存上限）。
+	cold     coldStartGate
 	startMu  sync.Mutex
 	starting map[string]startReservation
 	// closeConns 断开某个来源 IP 的所有代理连接（切换代理后让长连接改走新节点，踩坑 #70）
@@ -339,28 +341,39 @@ func modelMinVersion(m *Model) int {
 	return min
 }
 
-func (s *Service) Create(req CreateRequest) (store.Phone, error) {
-	m := s.model(req.ModelID)
+// validateTarget checks the final model and image before any data is moved.
+func (s *Service) validateTarget(modelID string, version int, gapps bool) error {
+	m := s.model(modelID)
 	if m == nil {
-		return store.Phone{}, fmt.Errorf("%w：机型 %q 不存在", ErrInvalid, req.ModelID)
+		return fmt.Errorf("%w：机型 %q 不存在", ErrInvalid, modelID)
 	}
-	if _, ok := s.cfg.Images[req.AndroidVersion]; !ok {
-		return store.Phone{}, fmt.Errorf("%w：这台机器没有 Android %d 的镜像", ErrInvalid, req.AndroidVersion)
+	if !gapps && s.cfg.Images[version] == "" {
+		return fmt.Errorf("%w：这台机器没有 Android %d 的镜像", ErrInvalid, version)
 	}
-	if req.Gapps && s.cfg.GappsImages[req.AndroidVersion] == "" {
-		return store.Phone{}, fmt.Errorf("%w：这台机器没装 Android %d 的谷歌服务镜像（先运行 host/build-gapps-image.sh）", ErrInvalid, req.AndroidVersion)
+	if gapps && s.cfg.GappsImages[version] == "" {
+		return fmt.Errorf("%w：这台机器没装 Android %d 的谷歌服务镜像（先运行 host/build-gapps-image.sh）", ErrInvalid, version)
 	}
 	// 机型是比所选镜像更新的安卓版本的机器（如 PKB110 出厂安卓16），建成更老的版本时：真机指纹 / 分区属性套不上
 	// （机型库只录了它出厂那个版本的），而且老镜像的 libvintf / GPU 驱动把「更新的安卓版本」转内部 Level 枚举会越界
 	// → system_server 崩溃循环、开不了机（踩坑 #167）。挡住，提示用它出厂的版本或更高。
-	if req.Gapps && (req.AndroidVersion == 15 || req.AndroidVersion == 16) {
+	if gapps && (version == 15 || version == 16) {
 		if err := storeProfileGate(m); err != nil {
-			return store.Phone{}, err
+			return err
 		}
 	}
-	if min := modelMinVersion(m); min > 0 && req.AndroidVersion < min {
-		return store.Phone{}, fmt.Errorf("%w：机型 %s 是安卓 %d 的机器，建不了更老的安卓 %d（请选安卓 %d 或更高）", ErrInvalid, req.ModelID, min, req.AndroidVersion, min)
+	if min := modelMinVersion(m); min > 0 && version < min {
+		return fmt.Errorf("%w：机型 %s 是安卓 %d 的机器，建不了更老的安卓 %d（请选安卓 %d 或更高）", ErrInvalid, modelID, min, version, min)
 	}
+	return nil
+}
+
+func (s *Service) Create(req CreateRequest) (store.Phone, error) {
+	modelPublish.Lock()
+	defer modelPublish.Unlock()
+	if err := s.validateTarget(req.ModelID, req.AndroidVersion, req.Gapps); err != nil {
+		return store.Phone{}, err
+	}
+	m := s.model(req.ModelID)
 	if strings.TrimSpace(req.Name) == "" {
 		return store.Phone{}, fmt.Errorf("%w：名称不能为空", ErrInvalid)
 	}
@@ -1020,14 +1033,42 @@ func (s *Service) Start(ctx context.Context, id string) error {
 
 // startLocked 开机本体（调用方已拿着这台的锁）。
 func (s *Service) startLocked(ctx context.Context, id string) error {
+	if err := s.checkRestoreJournal(id); err != nil {
+		return err
+	}
 	st := s.store.Snapshot()
 	p, err := st.Phone(id)
 	if err != nil {
 		return err
 	}
 	if managed(*p) {
-		if err := storeProfileGate(s.model(p.ModelID)); err != nil {
+		if err := s.validateTarget(p.ModelID, p.AndroidVersion, p.Gapps); err != nil {
 			return err
+		}
+	}
+	// Q1 上限制新数据盘首次启动的峰值。等候时尚未占用 binder 或网络资源。
+	var releaseCold func()
+	if managed(*p) && s.async && s.cfg.DataDir == "/mmc/pp-data" && dirEmpty(s.dataDir(id)) {
+		if _, statErr := os.Stat(s.dataImage(id)); os.IsNotExist(statErr) {
+			releaseCold, err = s.cold.acquire(ctx)
+			if err != nil {
+				return err
+			}
+			defer func() {
+				if releaseCold != nil {
+					releaseCold()
+				}
+			}()
+			st = s.store.Snapshot()
+			if p, err = st.Phone(id); err != nil {
+				return err
+			}
+			if !managed(*p) {
+				return fmt.Errorf("%w：等待期间镜像配置变更", ErrInvalid)
+			}
+			if err := s.validateTarget(p.ModelID, p.AndroidVersion, p.Gapps); err != nil {
+				return err
+			}
 		}
 	}
 	// 上次代理检测失败时先允许复检。其他错误仍在任何网络操作前拦截。
@@ -1278,6 +1319,12 @@ func (s *Service) startLocked(ctx context.Context, id string) error {
 	s.settings.set(p.ID, SettingsStatus{State: "pending"})
 	if managed(*p) && s.async {
 		s.beginGMS(*p, true)
+		if releaseCold != nil {
+			if r := s.currentGMS(id); r != nil {
+				go holdColdStart(r.ctx, releaseCold, 65*time.Second)
+				releaseCold = nil
+			}
+		}
 	} else if s.async {
 		go s.applySettings(context.Background(), p.ID)
 	} else {
@@ -1374,6 +1421,9 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	// 先确认真有这台：id 会拼进宿主机路径，不认识的 id 一律不碰文件系统
 	snap := s.store.Snapshot()
 	if _, err := snap.Phone(id); err != nil {
+		return err
+	}
+	if err := s.checkRestoreJournal(id); err != nil {
 		return err
 	}
 	if err := s.endGMS(id); err != nil {
@@ -1504,8 +1554,13 @@ type SaveRequest struct {
 }
 
 func (s *Service) Save(id string, req SaveRequest) error {
-	if req.ProxyID != nil || req.ProxyIDs != nil {
+	targetChange := req.ModelID != nil || req.Gapps != nil
+	if targetChange || req.ProxyID != nil || req.ProxyIDs != nil {
 		defer s.plocks.lock(id)()
+	}
+	if targetChange {
+		modelPublish.Lock()
+		defer modelPublish.Unlock()
 	}
 	err := s.save(id, req)
 	if err == nil && (req.ProxyID != nil || req.ProxyIDs != nil) {
@@ -1527,11 +1582,19 @@ func (s *Service) save(id string, req SaveRequest) error {
 		if err != nil {
 			return err
 		}
-		if req.ModelID != nil {
-			if s.model(*req.ModelID) == nil {
-				return fmt.Errorf("%w：机型不存在", ErrInvalid)
+		if req.ModelID != nil || req.Gapps != nil {
+			if err := s.checkRestoreJournal(id); err != nil {
+				return err
 			}
-			p.ModelID = *req.ModelID
+			if req.ModelID != nil {
+				p.ModelID = *req.ModelID
+			}
+			if req.Gapps != nil {
+				p.Gapps = *req.Gapps
+			}
+			if err := s.validateTarget(p.ModelID, p.AndroidVersion, p.Gapps); err != nil {
+				return err
+			}
 		}
 		if req.ProxyID != nil {
 			if *req.ProxyID != "" && *req.ProxyID != DirectDevProxyID && st.Proxy(*req.ProxyID) == nil {
@@ -1569,12 +1632,6 @@ func (s *Service) save(id string, req SaveRequest) error {
 		}
 		if req.Adb != nil {
 			p.Adb = *req.Adb
-		}
-		if req.Gapps != nil {
-			if *req.Gapps && s.cfg.GappsImages[p.AndroidVersion] == "" {
-				return fmt.Errorf("%w：这台机器没装 Android %d 的谷歌服务镜像", ErrInvalid, p.AndroidVersion)
-			}
-			p.Gapps = *req.Gapps
 		}
 		for key, fs := range req.Fields {
 			f, ok := s.cat.Field(key)

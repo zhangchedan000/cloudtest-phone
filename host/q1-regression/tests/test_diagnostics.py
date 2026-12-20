@@ -7,8 +7,27 @@ for node in ast.parse(source.read_text(encoding='utf-8')).body:
 event='1797564749.502   339  1249 I am_anr  : [0,731,test.qphone.qa,0,Input dispatching timed out, token=private]'
 trace='----- pid 731 at 2026-12-18 -----\nCmd line: test.qphone.qa\n"main" prio=5 tid=1 Native\n  | tid=731\n  at test.qphone.qa.Main.onCreate(Main.java:9)\n\n"worker" daemon\n  at Other.x()\n'
 class Diagnostics(unittest.TestCase):
- def test_three_graphics_paths(self):
+ def test_plain_recreation(self):
   sample=dict(renderer='test',version='OpenGL ES 3.2',pixels=16384,different=0,errors=0,changed=0,control=1,maxTexture=8192)
+  for variant in ('same','different','missing'):
+   r=dict(checks=[],errors=[],warnings=[])
+   second={'same':sample,'different':dict(sample,maxTexture=4096),'missing':None}[variant]
+   plain_result(r,dict(first=sample,recreated=second),{'gpu':{'renderer':'test'}})
+   self.assertEqual(bool(r['errors']),variant!='same')
+   self.assertEqual(r['plainGraphics'].get('stable',False),variant=='same')
+   self.assertEqual(r['recreatedGraphics']['state']=='failed',variant=='missing')
+
+ def test_package_stats(self):
+  from unittest.mock import patch
+  raw='appPackageName = test.qphone.chart\ncreatedGlesContext = 1\nappPackageName = other\ncreatedVulkanDevice = 1'
+  def fake(m,name,*a,**kw):
+   return raw if name=='dumpsys' else '120 1 zygote64\n256 120 test.qphone.chart'
+  with patch.dict(globals(),dict(owned=lambda m:None,cmd=fake,agent=fake)):
+   result=graphics_stats({},'test.qphone.chart')
+   self.assertEqual(result,dict(scope='package',available=True,createdGlesContext=True,zygoteParent=True))
+
+ def test_three_graphics_paths(self):
+  sample=dict(driverGrid=dict(detected=256,unexpected=0,repeat=0,residual=0),renderer='test',version='OpenGL ES 3.2',pixels=16384,different=0,errors=0,changed=0,control=1,maxTexture=8192)
   for fail in ('standaloneGraphics','nativeGraphics',None):
    r=dict(checks=[],errors=[],warnings=[],browser={'state':'passed'})
    profile={'gpu':{'renderer':'new-model','glParams':{'MAX_TEXTURE_SIZE':4096}}}
@@ -19,6 +38,20 @@ class Diagnostics(unittest.TestCase):
    self.assertEqual(len(r['errors']),int(bool(fail)))
    self.assertEqual(r['standaloneGraphics']['declared'],'new-model')
    self.assertEqual(r['nativeGraphics']['declaredMaxTexture'],4096)
+
+ def test_grid_is_not_a_drawing_verdict(self):
+  for bad in ('missing','detected','repeat','unexpected','residual','boolean','good','unsupported'):
+   grid=dict(detected=256,unexpected=0,repeat=0,residual=0)
+   if bad in grid:grid[bad]=1
+   if bad=='boolean':grid['repeat']=False
+   if bad=='unsupported':grid.update(detected=0,unexpected=256)
+   a=dict(renderer='new',version='OpenGL ES 3.2',pixels=16384,different=0,errors=0,changed=0,control=1,maxTexture=4096)
+   if bad!='missing':a['driverGrid']=grid
+   r=dict(checks=[],warnings=[],errors=[])
+   native_graphics(r,json.dumps(a),{} if bad=='unsupported' else {'gpu':{'renderer':'new'}},'')
+   self.assertEqual(r['nativeGraphics']['state'],'passed')
+   self.assertEqual(r['nativeGraphics']['driverGrid']['state'],{'good':'passed','unsupported':'unavailable'}.get(bad,'failed'))
+   self.assertEqual(bool(r['errors']),bad not in ('good','unsupported'))
 
  def test_standalone_guards(self):
   from unittest.mock import patch,Mock
@@ -48,7 +81,7 @@ class Diagnostics(unittest.TestCase):
   for variant in ['normal','missing','wrong','misread','repeat','control']:
    r=dict(checks=[],errors=[],warnings=[])
    prof=dict(gpuFamily='Mali-test',gpu=dict(glParams=dict(MAX_TEXTURE_SIZE=16384)))
-   a=dict(renderer='test',version='OpenGL ES 3.2',pixels=16384,different=214,errors=0,changed=0,control=1,maxTexture=8192)
+   a=dict(driverGrid=dict(detected=256,unexpected=0,repeat=0,residual=0),renderer='test',version='OpenGL ES 3.2',pixels=16384,different=214,errors=0,changed=0,control=1,maxTexture=8192)
    if variant=='wrong':a['pixels']=16383
    if variant=='misread':a['errors']=1
    if variant=='repeat':a['changed']=True

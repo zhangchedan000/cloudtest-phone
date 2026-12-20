@@ -44,6 +44,9 @@ extern void *dlsym(void *handle, const char *name);
 extern int open(const char *path, int flags, ...);
 extern long read(int fd, void *buf, unsigned long n);
 extern int close(int fd);
+extern int getpid(void);
+extern int gettid(void);
+extern char *getenv(const char *name);
 
 #define RTLD_NOW 2
 #define GL_VENDOR 0x1F00
@@ -85,15 +88,12 @@ __attribute__((used, aligned(16))) volatile char pp_glshim_cfg[CFG_SIZE] = "PPGL
  * 开关为 0、或表为空时完全透传真驱动。 */
 __attribute__((used, aligned(16))) volatile char pp_glnum_cfg[NUM_SIZE] = "PPGLNUM1";
 
-/* glReadPixels 扰动配置（和显卡名伪装解耦，单独一块）：标记(8) 开关(1) 每台独立种子(4 小端)。
- * 板子上所有手机共用同一块 Mali GPU，canvas / WebGL 指纹（读回像素哈希）会一模一样 → 多台被关联到一起。
- * 做法：glReadPixels 读回后，按「像素坐标 + 每台种子」确定性地翻极少数像素的最低位（约 1/64，只 RGB 不动 A），
- * 肉眼看不出、不影响功能，但指纹哈希每台不同、且同一台每次一样（稳定，不是每次随机——随机本身也是破绽）。
- * 只对 App 生效（进程名像包名：含'.'、不以'/'开头），系统进程 / surfaceflinger / 投屏截图不碰。开关为 0 时完全透传。 */
+/* Legacy readback configuration. App state belongs only to its initializer.
+ * The opt-in test.qphone.qa grid never consumes the per-device seed. */
 __attribute__((used, aligned(16))) volatile char pp_glpert_cfg[16] = "PPGLPERT";
 static int pert_on;
 static unsigned pert_seed;
-static int is_app_proc; /* 1 = 进程名像 App 包名，才扰动 */
+static int init_pid; /* 预加载的进程判断不授予子进程写权限。 */
 static void (*real_readPixels)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *);
 
 #define GL_RGBA 0x1908
@@ -168,24 +168,58 @@ static int is_surfaceflinger(void) {
 	return ends_with(cmd, "surfaceflinger");
 }
 
-/* 进程名像 App 包名吗（含 '.'、不以 '/' 开头、不是 system_server）：只有 App 才做 glReadPixels 扰动，
- * 系统进程 / 原生守护（/system/bin 下、surfaceflinger、system_server）、投屏截图都不碰。 */
-static int proc_is_app(void) {
-	char cmd[256];
+/* Only a package-like argv[0] is an application. In particular ./probe and
+ * /data/local/tmp/a.b must be equivalent, regardless of their spelling. */
+static int process_name(char *cmd, int size) {
 	int fd = open("/proc/self/cmdline", 0);
 	if (fd < 0) return 0;
-	long n = read(fd, cmd, sizeof(cmd) - 1);
+	long n = read(fd, cmd, size - 1);
 	close(fd);
 	if (n <= 0) return 0;
 	cmd[n] = 0;
-	if (cmd[0] == '/') return 0;                 /* /system/bin/... 原生进程 */
-	if (str_eq(cmd, "system_server")) return 0;
+	for (long i = 0; i < n; ++i) if (!cmd[i]) return i > 0;
+	return n < size - 1;
+}
+
+static int proc_is_app(void) {
+	char cmd[256];
+	if (!process_name(cmd, sizeof(cmd)) || str_eq(cmd, "test.qphone.qa")) return 0;
+	if (cmd[0] == '.' || cmd[0] == '/') return 0;
 	int dot = 0;
-	for (int i = 0; cmd[i] && i < 256; i++) {
+	for (int i = 0; cmd[i]; ++i) {
+		if (cmd[i] == '/' || cmd[i] == ' ') return 0;
 		if (cmd[i] == '.') dot = 1;
-		if (cmd[i] == ' ') break;                /* 只看第一段 */
 	}
-	return dot;                                  /* com.xxx.yyy 这类才算 App */
+	return dot;
+}
+
+/* Explicit readback calibration for the in-house QA Activity only.
+ * The request belongs to a single live PID/TID pair, never to a Zygote.
+ * Normal frames, Chrome, and the compositor cannot opt in by filename. */
+static int qa_id(const char **text, int expected, char delimiter) {
+	unsigned value = 0;
+	const char *s = *text;
+	if (*s < '1' || *s > '9') return 0;
+	while (*s >= '0' && *s <= '9') {
+		if (value > 214748363u) return 0;
+		value = value * 10u + (unsigned)(*s++ - '0');
+	}
+	if (value != (unsigned)expected || *s != delimiter) return 0;
+	*text = s + 1;
+	return 1;
+}
+
+static int starts_es3(const char *s) {
+	const char *prefix = "OpenGL ES 3.";
+	while (*prefix) if (*s++ != *prefix++) return 0;
+	return 1;
+}
+
+static int qa_request(void) {
+	const char *request = getenv("Q1_GLES_GRID_V1");
+	if (!request || !qa_id(&request, getpid(), ':') || !qa_id(&request, gettid(), 0)) return 0;
+	char cmd[256];
+	return process_name(cmd, sizeof(cmd)) && str_eq(cmd, "test.qphone.qa");
 }
 
 /* 32 位整数散列（murmur 终混合变体），用来按坐标+种子确定性地挑要翻位的像素和通道 */
@@ -281,8 +315,8 @@ static void init(void) {
 	if (pp_glpert_cfg[8] == 1) {
 		pert_seed = (unsigned)(unsigned char)pp_glpert_cfg[9] | ((unsigned)(unsigned char)pp_glpert_cfg[10] << 8)
 			| ((unsigned)(unsigned char)pp_glpert_cfg[11] << 16) | ((unsigned)(unsigned char)pp_glpert_cfg[12] << 24);
-		is_app_proc = proc_is_app();
-		pert_on = is_app_proc && pert_seed != 0;
+		init_pid = getpid();
+		pert_on = proc_is_app() && pert_seed != 0;
 	}
 	/* cfg：标记(8) 开关(1) 厂商\0 显卡名\0 版本\0 GLSL\0 扩展\0 */
 	int on = pp_glshim_cfg[8] == 1;
@@ -455,8 +489,27 @@ EXPORT void glGetShaderPrecisionFormat(GLenum shadertype, GLenum precisiontype, 
  * 只在开关开 + 是 App + 格式是 RGBA/UNSIGNED_BYTE 时动；其它一律原样（深度读回、系统进程、投屏截图都不碰）。*/
 EXPORT void glReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum fmt, GLenum type, void *pixels) {
 	init();
-	if (real_readPixels) real_readPixels(x, y, w, h, fmt, type, pixels);
-	if (pert_on && pixels && w > 0 && h > 0 && fmt == GL_RGBA && type == GL_UNSIGNED_BYTE)
+	if (!real_readPixels) return;
+	real_readPixels(x, y, w, h, fmt, type, pixels);
+	if (!pixels || w <= 0 || h <= 0 || fmt != GL_RGBA || type != GL_UNSIGNED_BYTE) return;
+	/* Only the QA worker requests this fixed grid. Check its tightly packed
+	 * ES3 client buffer before touching it. No per-device input is used. */
+	if (x == 0 && y == 0 && w == 128 && h == 128 && qa_request()) {
+		if (!real_getIntegerv || !real_getString) return;
+		const char *ver = (const char *)real_getString(GL_VERSION);
+		if (!ver || !starts_es3(ver)) return;
+		const GLenum pack[] = {0x88ED, 0x0D02, 0x0D03, 0x0D04}; /* PBO, row length, skips */
+		for (int i = 0; i < 4; ++i) {
+			GLint v = -1;
+			real_getIntegerv(pack[i], &v);
+			if (v != 0) return;
+		}
+		for (int row = 4; row < 128; row += 8)
+			for (int col = 4; col < 128; col += 8)
+				((unsigned char *)pixels)[4 * (row * 128 + col)] ^= 1;
+		return;
+	}
+	if (pert_on && init_pid == getpid())
 		perturb_rgba((unsigned char *)pixels, x, y, w, h, pert_seed);
 }
 

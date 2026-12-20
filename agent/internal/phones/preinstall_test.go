@@ -145,8 +145,7 @@ func TestPreinstallSplit(t *testing.T) {
 	}
 }
 
-// 谷歌版 Play 保护会把预装的 OAID 组件拦下弹窗、pm install 卡死（踩坑 #212）：装之前关掉 ADB 安装验证、装完改回原样。
-func TestPreinstallTurnsOffADBVerifier(t *testing.T) {
+func TestPreinstallKeepsADBVerifier(t *testing.T) {
 	svc, _, _ := newTestService(t, true, "software")
 	ctx := context.Background()
 	r := &markerRunner{}
@@ -156,29 +155,29 @@ func TestPreinstallTurnsOffADBVerifier(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(dir, "a.apk"), []byte("a"), 0o644)
 	_ = os.WriteFile(filepath.Join(dir, "b.apk"), []byte("b"), 0o644)
 	svc.preinstall(ctx, "a")
-	off, del, firstPM, lastPM := -1, -1, -1, -1
-	for i, c := range r.calls {
-		switch {
-		case strings.HasSuffix(c, "settings put global verifier_verify_adb_installs 0"):
-			off = i
-		case strings.HasSuffix(c, "settings delete global verifier_verify_adb_installs"):
-			del = i
-		case strings.Contains(c, " pm install "):
-			if firstPM < 0 {
-				firstPM = i
-			}
-			lastPM = i
+	if r.installs != 2 {
+		t.Fatal("应尝试安装两个应用")
+	}
+	for _, c := range r.calls {
+		if strings.Contains(c, "verifier_verify_adb_installs") {
+			t.Fatal(c)
 		}
 	}
-	if off < 0 || del < 0 || firstPM < 0 || off > firstPM || del < lastPM {
-		t.Fatalf("要先关验证再装、装完改回（原来没设过就删掉）：off=%d del=%d pm=%d..%d\n%s", off, del, firstPM, lastPM, strings.Join(r.calls, "\n"))
+}
+func TestPreinstallLegacySameSize(t *testing.T) {
+	svc, _, _ := newTestService(t, true, "software")
+	r := &markerRunner{marker: "a.apk 3\n"}
+	svc.run = r
+	if err := os.MkdirAll(svc.preinstallDir(), 0755); err != nil {
+		t.Fatal(err)
 	}
-	// 都装过了：不碰这个设置
-	n := len(r.calls)
-	svc.preinstall(ctx, "a")
-	for _, c := range r.calls[n:] {
-		if strings.Contains(c, "verifier_verify_adb_installs") {
-			t.Fatalf("没东西要装时不该改设置：%s", c)
+	for i, data := range []string{"aaa", "bbb", "bbb", "aaa"} {
+		if err := os.WriteFile(filepath.Join(svc.preinstallDir(), "a.apk"), []byte(data), 0644); err != nil {
+			t.Fatal(err)
+		}
+		got, errs := svc.preinstall(context.Background(), "a")
+		if len(errs) > 0 || len(got) != i%2 {
+			t.Fatal(i, got, errs)
 		}
 	}
 }
@@ -207,5 +206,26 @@ func TestPreinstallTimeoutDoesNotBlock(t *testing.T) {
 	_, probs := svc.preinstall(context.Background(), "a")
 	if len(probs) != 1 || time.Since(start) > 5*time.Second {
 		t.Fatalf("卡住的安装应超时算失败、不拖住开机：%v（%s）", probs, time.Since(start))
+	}
+}
+
+func TestExplicitLegacyInstall(t *testing.T) {
+	svc, _, _ := newTestService(t, true, "software")
+	r := &markerRunner{}
+	svc.run = r
+	svc.WriteBuiltinPreinstalls()
+	var notes []string
+	installed, fail := svc.installDefaults(context.Background(), "a", true, &notes)
+	if len(installed) != 0 || len(fail) != 0 || len(notes) != 1 || r.installs != 0 {
+		t.Fatal(installed, fail, notes)
+	}
+	custom := filepath.Join(svc.preinstallDir(), "pp-msa.apk")
+	if e := os.WriteFile(custom, make([]byte, len(ppMsaAPK)), 0644); e != nil {
+		t.Fatal(e)
+	}
+	svc.WriteBuiltinPreinstalls()
+	installed, fail = svc.installDefaults(context.Background(), "a", true, &notes)
+	if len(installed) != 1 || len(fail) != 0 {
+		t.Fatal("custom", installed, fail)
 	}
 }

@@ -13,6 +13,10 @@ def write(p,obj):
  p=P(p);q=p.with_suffix('.tmp')
  with q.open('w') as f:json.dump(obj,f,ensure_ascii=False,separators=(',',':'));f.flush();os.fsync(f.fileno())
  q.replace(p)
+ if p.name=='owned.json' and os.name=='posix':
+  fd=os.open(str(p.parent),os.O_RDONLY)
+  try:os.fsync(fd)
+  finally:os.close(fd)
 def sha(p):return hashlib.sha256(P(p).read_bytes()).hexdigest()
 def require(ok,msg):
  if not ok:raise RuntimeError(msg)
@@ -39,20 +43,36 @@ def owned(m):
 token=os.environ.pop('PP_TOKEN')
 clean=dict(os.environ)
 folder=root.parent/'models'/'models'
+def reserve(records,m):
+ # A missing response is ambiguous. Persist intent first and never infer
+ # ownership by name, even if a matching phone has just appeared.
+ intent={k:m[k] for k in ('name','os','model')}
+ intent['priorTrash']=[t['name'] for t in api('/trash') or []]
+ records.append(intent)
+ write('owned.json',records)
+ return intent
 def trash(m):
  for t in api('/trash') or []:
-  if t.get('phoneId')==m['id'] and re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9_.-]+',t['name']):
+  if (t.get('phoneId')==m['id'] and t.get('kind')=='delete' and 'priorTrash' in m
+      and t['name'] not in m['priorTrash'] and re.fullmatch(m['id']+r'-[0-9]{8}-[0-9]{6}',t['name'])):
    api('/trash/'+t['name'],method='DELETE',timeout=120)
+def trash_clean(m):
+ return not any(t.get('phoneId')==m['id'] and t.get('kind')=='delete'
+                and t['name'] not in m.get('priorTrash',[]) for t in api('/trash') or [])
 def clear(records):
  failed=[]
  for m in records:
   try:
+   require(m.get('id'),'创建结果未确认，保留待核对记录')
    require(re.fullmatch('R6QA-[a-f0-9]{12}-(15|16)-[0-9]+',m['name']) and re.fullmatch('[0-9a-f]{12}',m['id']),'临时标识无效')
+   runID=read('latest.json').get('id')
+   require(runID and m['name'].startswith('R6QA-'+runID+'-'+str(m['os'])+'-'),'任务归属不一致')
    if any(p['id']==m['id'] for p in phones()):
     if owned(m)['status']!='stopped':api('/phones/'+m['id']+'/stop',{},timeout=120)
     require(owned(m)['status']=='stopped','未停止')
     api('/phones/'+m['id'],method='DELETE',timeout=120)
-   trash(m)
+   if 'priorTrash' in m:trash(m)
+   require(trash_clean(m),'回收站残留待核对')
    require(not (root.parent/'phones'/m['id']).exists() and all(p['id']!=m['id'] for p in phones()),'清理待确认')
   except Exception:failed.append(m)
  write('owned.json',failed)
@@ -65,11 +85,12 @@ def recovery():
   try:phones();break
   except Exception:time.sleep(3)
  cleaned=clear(pending)
- last.update(state='interrupted',phase='上次运行中断，已检查临时实例',end=now(),clean=cleaned)
+ last.update(state='interrupted',phase='上次运行中断，已检查临时实例' if cleaned else '临时实例归属或回收站待人工核对，请检查 owned.json',end=now(),clean=cleaned)
  write('latest.json',last)
 if mode=='recover':
  recovery();sys.exit()
-require(mode in ['standard','full','quick','startup'],'模式错误')
+require(mode in ['standard','full','quick','startup','six','newest'],'模式错误')
+if P('owned.json').exists() and read('owned.json'):raise RuntimeError('上次临时机未清理，请先处理')
 previous=read('latest.json') if P('latest.json').exists() else {}
 key=uuid.uuid4().hex[:12]
 rep=dict(id=key,mode=mode,version=sys.argv[2],state='running',started=now(),phase='检查资源',rows=[],errors=[],warnings=[],clean=False)
@@ -78,13 +99,13 @@ def save(phase=None):
  if phase:rep['phase']=phase
  write(out/'result.json',rep);write('latest.json',rep)
 save()
-def install_progress(ms,phase):
+def install_progress(ms,phase,plain=False):
  # Only the coordinator writes latest.json. Read the workers' atomic snapshots
  # so a pending system confirmation is visible before the commit timeout.
  awaiting=[]
  for m in ms:
   try:
-   detail=read(out/(m['name']+'-install.json'))
+   detail=read(out/(m['name']+('-plain-install.json' if plain else '-install.json')))
   except (OSError,ValueError):continue
   if detail.get('state')!='pending' or not detail.get('snapshots'):continue
   s=detail['snapshots'][-1]
@@ -99,12 +120,12 @@ def install_progress(ms,phase):
   rep['phase']=label
 
 def pair(fn,ms):
- with concurrent.futures.ThreadPoolExecutor(2) as ex:
+ with concurrent.futures.ThreadPoolExecutor(min(6,max(2,len(ms)))) as ex:
   jobs=[ex.submit(fn,m) for m in ms]
-  if fn is install:
+  if fn is install or fn is plain_graphics:
    phase=rep['phase']
    while concurrent.futures.wait(jobs,timeout=3).not_done:
-    install_progress(ms,phase)
+    install_progress(ms,phase,fn is plain_graphics)
   for job,m in zip(jobs,ms):
    try:job.result()
    except Exception as e:m['result']['errors'].append(err(e))
@@ -130,8 +151,9 @@ def select(catalog=None):
    fs={x.split('=')[0] for x in j.get('features') or []}
    for v in (15,16):
     native=v in versions
-    if v<min(versions,default=0):continue
-    if not native and mode!='full':continue
+    allowed=(j.get('q1Validation') or {}).get('targets')
+    if v<min(versions,default=0) or (allowed is not None and v not in allowed):continue
+    if not native and mode!='full' and allowed is None:continue
     by[v].append(dict(model=ident,os=v,graphicsProfile={k:j.get(k) for k in ('gpuFamily','gpu')},path=f,mtime=f.stat().st_mtime_ns if f else 0,native=native,builtin=f is None,nfc='android.hardware.nfc' in fs,cam=len(j.get('cameras') or []),mics=len((j.get('audio') or {}).get('microphones') or []),hinge=36 in ts,steps=bool({18,19}&ts or {'android.hardware.sensor.stepcounter','android.hardware.sensor.stepdetector'}&fs),types=len(ts),features=bool(fs)))
   except Exception:skipped+=1
  if skipped:rep['warnings'].append('跳过无法解析的档案 '+str(skipped))
@@ -139,6 +161,10 @@ def select(catalog=None):
   require(a,'缺少对应版本的可用机型')
   original=[x for x in a if x['native']] or a
   best=max(original,key=lambda x:(x['steps'],x['nfc'],x['hinge'],x['mics']>1,x['cam'],x['types']))
+  if mode=='newest':return [max(a,key=lambda x:(x['mtime'],x['native'],x['model']))]
+  if mode=='six':
+   choices=[best]+[x for x in sorted(a,key=lambda x:(x['native'],x['mtime']),reverse=True) if x!=best]
+   return [choices[i%len(choices)] for i in range(3)]
   chosen=[best]
   if mode=='full':
    options=[max(original,key=lambda x:x['mtime']),min(original,key=lambda x:(x['nfc'],x['types'])),max(original,key=lambda x:x['cam'])]
@@ -381,7 +407,7 @@ def health(p,r,label):
  check(r,label+'联网',bool(n.get('ok') and n.get('validated') and n.get('https') and n.get('boot')==i.get('boot')),True)
  check(r,label+'Google 服务',i.get('state'),'complete')
  for a in ['crashes','fatal','anr','restarts']:check(r,label+a,t.get(a),0)
- r['warnings']=sorted(set(r['warnings']+t.get('notes',[])+h.get('defaults',[])+t.get('issues',[])+h.get('issues',[])))
+ r['warnings']=sorted(set(r['warnings']+((p.get('settings') or {}).get('notices') or [])+t.get('notes',[])+h.get('defaults',[])+t.get('issues',[])+h.get('issues',[])))
  r['status']=t
  r['runtime']=h.get('readings',{})
 
@@ -420,9 +446,9 @@ def boot(m):
  last=(p.get('gmsInit') or {}).get('boot')
  m['previousBoot']=last
  w=m['watch']=Watch(m,t);w.thread.start()
- action(m,'start',timeout=180)
+ action(m,'start',timeout=240 if mode=='six' else 180)
  w.mark('startReturned')
- while time.monotonic()-t<235:
+ while time.monotonic()-t<(420 if mode=='six' else 235):
   p=owned(m)
   i=p.get('gmsInit') or {}
   if i.get('boot') and i['boot']!=last:
@@ -448,17 +474,43 @@ def boot(m):
  r['boots'].append(dict(seconds=round(time.monotonic()-t,1),run=p['gmsInit']['boot']))
  health(p,r,'启动'+str(len(r['boots']))+' ')
 pkg='test.qphone.qa'
+def qa_share_choice(xml,package):
+ # Only the optional sample-upload consent for our disposable regression apps.
+ import xml.etree.ElementTree as ET
+ if package not in ('test.qphone.qa','test.qphone.chart'):return
+ if not xml or len(xml)>256000 or '<!' in xml or '<hierarchy' not in xml:return
+ try:tree=ET.fromstring(xml[xml.index('<hierarchy'):])
+ except ET.ParseError:return
+ nodes=list(tree.iter('node'))
+ if any(n.get('package')!='com.android.vending' for n in nodes):return
+ texts=[n.get('text') for n in nodes if n.get('text')]
+ if len(texts)!=7 or texts[:3]!=['Google Play Protect','要傳送應用程式進行安全檢查嗎？',package]:return
+ if texts[3]!='Play Protect 無法識別此應用程式。為保障你和其他使用者，請將應用程式傳送給 Google 進行安全檢查。':return
+ if texts[-3:]!=['一律傳送不明應用程式','這次傳送','不要傳送']:return
+ buttons=[n for n in nodes if n.get('clickable')=='true']
+ if len(buttons)!=3:return
+ b=buttons[-1]
+ if b.get('enabled')!='true' or not any(n.get('text')=='不要傳送' for n in b.iter()):return
+ m=re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]',b.get('bounds',''))
+ if m:
+  x,y,r,d=map(int,m.groups())
+  if x<r and y<d:return str((x+r)//2),str((y+d)//2)
+
 class QAInstall:
  """One signed QA APK, one disposable phone. Keep only structured diagnostics."""
- def __init__(self,m):
+ def __init__(self,m,plain=False):
   self.m=m
   self.start=time.monotonic()
   self.deadline=self.start+330
-  self.file=out/(m['name']+'-install.json')
+  self.package='test.qphone.chart' if plain else pkg
+  self.apk='chart.apk' if plain else 'q1check.apk'
+  self.remote='/data/local/tmp/Q1Chart.apk' if plain else '/data/local/tmp/Q1Test.apk'
+  self.expected=rep['chart' if plain else 'apk']
+  self.file=out/(m['name']+('-plain-install.json' if plain else '-install.json'))
   self.socket=str(root.parent/'phones'/m['id']/'ppc/s')
   self.agent=['/opt/prism-phone/prism-phone-agent','pp-cmdc',self.socket,'--']
   self.docker=['docker','exec','pp-'+m['id']]
-  self.report=m['result']['installation']=dict(file=self.file.name,package=pkg,expectedSHA256=rep['apk'],
+  self.report=m['result']['plainInstallation' if plain else 'installation']=dict(file=self.file.name,package=self.package,expectedSHA256=self.expected,
       started=now(),state='pending',steps=[],attempts=[],snapshots=[])
  def save(self):
   self.report['seconds']=round(time.monotonic()-self.start,2)
@@ -491,24 +543,24 @@ class QAInstall:
   # signed base.apk, including its manifest, version and signing block.
   raw=self.execute('packages',self.agent+['cmd','package','list','packages','-f','--show-versioncode'],8)
   if not re.search(r'=com\.android\.vending(?:\s|$)',raw):return 'unknown'
-  lines=[s for s in raw.splitlines() if re.search('='+re.escape(pkg)+r'(?:\s|$)',s)]
+  lines=[s for s in raw.splitlines() if re.search('='+re.escape(self.package)+r'(?:\s|$)',s)]
   if not lines:return 'absent'
   if len(lines)!=1:return 'unknown'
-  match=re.fullmatch(r'package:(/data/app/\S+/base\.apk)='+re.escape(pkg)+r'\s+versionCode:(\d+)',lines[0].strip())
+  match=re.fullmatch(r'package:(/data/app/\S+/base\.apk)='+re.escape(self.package)+r'\s+versionCode:(\d+)',lines[0].strip())
   if not match:return 'unknown'
   self.report['versionCode']=int(match[2])
   raw=self.execute('signedApk',self.agent+['sha256sum',match[1]],8)
   if not re.match(r'^[0-9a-f]{64}\s',raw):return 'unknown'
   self.report['installedSHA256']=raw[:64]
-  return 'verified' if raw[:64]==rep['apk'] else 'mismatch'
+  return 'verified' if raw[:64]==self.expected else 'mismatch'
  @staticmethod
- def session(text,sid):
+ def session(text,sid,package=None):
   # Ignore historical sessions. Missing/truncated sections must not look idle.
   active=re.search(r'(?ims)^[ \t]*Active install sessions:[ \t]*\r?\n(.*?)^[ \t]*(?:Finalized|Historical) install sessions:',text)
   if not active:return 'unknown'
   body=active[1].strip()
   ids=re.findall(r'(?im)^[ \t]*(?:Active +)?Session +(\d+)\s*:',body)
-  if str(sid) in ids or pkg in body:return 'active'
+  if str(sid) in ids or (package or pkg) in body:return 'active'
   if body and not ids:return 'unknown'
   # Other Play updates may coexist on a fresh boot. A known session ID
   # distinguishes our commit, but unparsed session headers are inconclusive.
@@ -521,15 +573,15 @@ class QAInstall:
   try:
    raw=self.execute('sessions',self.agent+['sh','-c',
       "dumpsys -t 5 package | sed -n '/Active install sessions:/,/Historical install sessions:/p' | head -c 65536"],7)
-   d['session']=self.session(raw,d['sessionId'])
+   d['session']=self.session(raw,d['sessionId'],self.package)
    d['parseComplete']=d['session']!='unknown'
    raw=self.execute('focus',self.agent+['sh','-c','dumpsys -t 4 window displays | grep mCurrentFocus | head -1'],5)
    focus=next((s for s in raw.splitlines() if 'mCurrentFocus=' in s),'')
    name=re.search(r'([\w.]+/[\w.$]+)',focus)
    if name:
-    d['focus']=name[1][:180] if name[1].startswith(('com.android.','com.google.android.',pkg+'/','android/')) else 'other'
+    d['focus']=name[1][:180] if name[1].startswith(('com.android.','com.google.android.',self.package+'/','android/')) else 'other'
    raw=self.execute('verification',self.docker+['sh','-c',
-      'logcat -d -b main -b system -v brief -t 12000 | grep -F "test.qphone.qa" | tail -40'],7)
+      'logcat -d -b main -b system -v brief -t 12000 | grep -F "'+self.package+'" | tail -40'],7)
    # Keep normalized observations. A scan failure alone is not a rejection.
    for pattern,label in [(r'VerifyApps.*verification requested','requested'),(r'Analysis scan failed','scanFailed'),
       (r'VerifyApps.*(?:response=|verification complete)','response'),
@@ -545,6 +597,19 @@ class QAInstall:
    self.m['result']['warnings'].append('安装时检测到系统确认请求，已保留系统验证设置')
   self.save()
   return d
+ def decline_sample_upload(self,pending):
+  if pending.done() or not self.m['name'].startswith('R6QA-'+rep['id']+'-'):return
+  if self.expected not in ('7509279f3a0c4c820c479a60795339d019215e5ac1a0c75e150efff44b12aea4','81da5ede25d9b8345fa6431e4e23dd6aeb3803e57114f3e8d2c740706edfdee0'):return
+  owned(self.m)
+  script="""for f in /init.environ.rc /data/system/environ/classpath;do while read -r k n v;do [ "$k" = export ] && export "$n=$v";done < "$f";done;nsenter --mount=/proc/1/ns/mnt -- uiautomator dump /data/local/tmp/q1-qa-prompt.xml && cat /data/local/tmp/q1-qa-prompt.xml"""
+  xml=agent(self.m,'sh','-c',script,timeout=12)
+  pt=qa_share_choice(xml,self.package)
+  if not pt or pending.done():return
+  focus=agent(self.m,'sh','-c','dumpsys window | grep -m1 mCurrentFocus',timeout=6)
+  if pending.done() or 'com.android.vending/com.google.android.finsky.protectdialogs.activity.PlayProtectDialogsActivity}' not in focus:return
+  agent(self.m,'input','tap',*pt,timeout=6)
+  self.report['sampleUpload']='decline-requested'
+  self.save()
  def commit(self,attempt):
   args=self.agent+['cmd','package','install-commit',attempt['sessionId']]
   # Take a snapshot while a slow commit is still in progress, not only after
@@ -553,7 +618,10 @@ class QAInstall:
    pending=pool.submit(self.execute,'commit',args,155)
    try:raw=pending.result(timeout=20)
    except concurrent.futures.TimeoutError:
-    self.snapshot(attempt,'slow')
+    detail=self.snapshot(attempt,'slow')
+    if 'confirmation' in detail.get('verification',[]) and 'denied' not in detail['verification']:
+     try:self.decline_sample_upload(pending)
+     except Exception as e:self.report['consentCheck']=type(e).__name__
     raw=pending.result()
   step=next(x for x in reversed(self.report['steps']) if x['stage']=='commit')
   if step.get('timeout'):return 'timeout'
@@ -583,12 +651,12 @@ class QAInstall:
   raise RuntimeError('验收安装未确认，未重复提交')
  def run(self):
   m=self.m
-  remote='/data/local/tmp/Q1Test.apk'
+  remote=self.remote
   report=self.report
   try:
    owned(m)
-   require(sha('q1check.apk')==rep['apk'],'验收 APK 内容发生变化')
-   for stage,args in [('copy',['docker','cp','q1check.apk','pp-'+m['id']+':'+remote]),
+   require(sha(self.apk)==self.expected,'验收 APK 内容发生变化')
+   for stage,args in [('copy',['docker','cp',self.apk,'pp-'+m['id']+':'+remote]),
                       ('chmod',self.docker+['chmod','644',remote])]:
     self.execute(stage,args,25)
     require(report['steps'][-1].get('exit')==0,'验收安装准备失败 '+stage)
@@ -597,7 +665,7 @@ class QAInstall:
     attempt=dict(number=number)
     report['attempts'].append(attempt)
     self.save()
-    created=self.execute('create',self.agent+['cmd','package','install-create','-r'],15)
+    created=self.execute('create',self.agent+['cmd','package','install-create']+([] if self.package=='test.qphone.chart' else ['-r']),15)
     match=re.fullmatch(r'Success: created install session \[(\d+)\]',created.strip())
     require(match and report['steps'][-1].get('exit')==0,'验收安装会话创建失败')
     sid=attempt['sessionId']=match[1]
@@ -685,6 +753,95 @@ def collect(m):
   if s.startswith('B '):m['battery'].add(tuple(map(int,s[2:].split())))
   if s.startswith('ACC '):data['acc']=s[4:]
   if s=='DONE':data['done']=True
+def graphics_stats(m,package):
+ # Package counters can outlive contexts. Never infer the WebGL backend from
+ # them and never persist another application's name, PID, maps or log lines.
+ require(package in ('test.qphone.chart','test.qphone.qa','com.android.chrome'),'图形统计目标异常')
+ fields={'createdGlesContext','createdVulkanDevice','angleInUse'}
+ report={'scope':'package','available':False}
+ try:
+  owned(m)
+  # Use Android's service environment. Direct container exec can return no GPU dump.
+  raw=agent(m,'dumpsys','-t','4','gpu','--gpustats',timeout=7)
+  active=False
+  for line in raw.splitlines():
+   k,sep,v=line.partition('=')
+   k=k.strip();v=v.strip()
+   if k=='appPackageName':active=(v==package)
+   elif active and sep and k in fields and v in ('0','1'):
+    report[k]=bool(int(v))
+    report['available']=True
+  tree=cmd(m,'ps','-A','-o','PID,PPID,NAME',timeout=6)
+  rows=[s.split() for s in tree.splitlines() if len(s.split())==3]
+  parents={pid for pid,_,name in rows if name in ('zygote64','zygote')}
+  procs=[(pid,ppid) for pid,ppid,name in rows if name==package and pid.isdecimal()]
+  if len(procs)==1 and parents:
+   report['zygoteParent']=procs[0][1] in parents
+ except Exception:
+  report['incomplete']=True
+ return report
+
+def plain_result(r,sample,profile):
+ require(type(sample) is dict,'普通 APK 未返回有效样本')
+ for field,slot,label in [('first','plainGraphics','普通 APK 首次'),('recreated','recreatedGraphics','普通 APK 重建上下文')]:
+  graphics_result(r,json.dumps(sample.get(field)),profile,slot,label)
+ first=r['plainGraphics'];second=r['recreatedGraphics']
+ if first['state']==second['state']=='passed':
+  stable=all(first[x]==second[x] for x in ('renderer','version','maxTexture','pixels','different','changed','errors','control'))
+  first['stable']=stable
+  check(r,'普通 APK 上下文重建前后指标一致',stable,True)
+  if not stable:first.update(state='failed',reason='重建后指标改变')
+
+def plain_graphics(m):
+ r=m['result']
+ app='test.qphone.chart'
+ tmp='/data/local/tmp/Q1Chart.apk'
+ attempted=False
+ start=time.monotonic()
+ r['plainGraphics']={'state':'failed'}
+ try:
+  p=owned(m)
+  require(targets(p) and p['status']=='running','只支持运行中的安卓 15/16 商店版')
+  live_services(m,'普通 APK 启动前')
+  install=QAInstall(m,plain=True)
+  require(install.status()=='absent','已有同名普通 APK，未覆盖')
+  require(cmd(m,'sh','-c','test ! -e /data/local/tmp/Q1Chart.apk && echo free')=='free','普通 APK 临时文件已存在')
+  attempted=True
+  install.run()
+  owned(m)
+  nonce=uuid.uuid4().hex
+  text=agent(m,'am','start','-W','-n',app+'/.Chart','--es','k',nonce,timeout=40)
+  require('Status: ok' in text,'普通 APK 未成功启动')
+  for _ in range(30):
+   lines=cmd(m,'logcat','-d','-v','raw','-s','Q1CHART:I','*:S',timeout=6).splitlines()
+   record=next((s[len(nonce)+1:] for s in lines if s.startswith(nonce+' ')),None)
+   if record is not None:break
+   time.sleep(.4)
+  require(record and not record.startswith('ERROR '),'普通 APK 建立或重建图形上下文失败')
+  plain_result(r,json.loads(record),m['graphicsProfile'])
+  r['plainGraphics']['system']=graphics_stats(m,app)
+ except Exception as e:
+  r['plainGraphics'].update(state='failed',reason=err(e))
+  r['errors'].append('普通 APK · '+err(e))
+ finally:
+  row=r['plainGraphics']
+  row['elapsedMs']=round((time.monotonic()-start)*1000)
+  if attempted:
+   row['clean']=False
+   try:
+    owned(m)
+    install.deadline=time.monotonic()+60
+    if install.status()=='verified':
+     require('Success' in agent(m,'pm','uninstall',app,timeout=35),'普通 APK 卸载未确认')
+    if cmd(m,'sha256sum',tmp).split()[:1]==[rep['chart']]:
+     cmd(m,'rm','-f',tmp)
+    row['clean']=(install.status()=='absent' and cmd(m,'sh','-c','test ! -e /data/local/tmp/Q1Chart.apk && echo free')=='free')
+   finally:
+    if not row['clean']:r['errors'].append('普通 APK 清理未确认')
+  else:
+   install_report=r.get('plainInstallation')
+   if install_report and install_report['state']=='pending':install_report.update(state='skipped',error=row.get('reason','未安装'))
+
 def standalone_graphics(m):
  # Run the standalone process under Android shell's numeric UID, never as root.
  r=m['result']
@@ -753,6 +910,20 @@ def graphics_result(r,data,profile,key,label):
   row['reason']=('EGL/GLES · '+stage if stage in ('initialize','config','context','surface','query','readback')
                  else '未返回有效数据' if not sample else '标准图、重绘或对照异常')
  check(r,label+' GLES 标准图、重绘和单像素对照',row['state'],'passed')
+ if key=='nativeGraphics' and ok:
+  value=sample.get('driverGrid')
+  grid={k:v for k,v in value.items() if k in ('detected','unexpected','repeat','residual') and type(v) is int and 0<=v<=65536} if type(value) is dict else {}
+  expected_grid=dict(detected=256,unexpected=0,repeat=0,residual=0)
+  if grid==expected_grid:
+   state='passed'
+  elif not gpu.get('renderer') and grid==dict(detected=0,unexpected=256,repeat=0,residual=0):
+   state='unavailable'
+   r['warnings'].append('机型未提供应用渲染器，未验证转接库校准')
+  else:
+   state='failed'
+  row['driverGrid']=dict(grid,state=state)
+  if state!='unavailable':
+   check(r,'已安装 APK 转接库开关、重绘与恢复',state,'passed')
 
 def native_graphics(r,data,profile,surface):
  graphics_result(r,data,profile,'nativeGraphics','已安装 APK')
@@ -771,6 +942,7 @@ def native_graphics(r,data,profile,surface):
 def result(m):
  r=m['result'];d=m['logs'];p=owned(m)
  native_graphics(r,d.get('graphics'),m['graphicsProfile'],agent(m,'sh','-c','dumpsys SurfaceFlinger | grep -m1 GLES:',timeout=12))
+ r['nativeGraphics']['system']=graphics_stats(m,pkg)
  i=d['info']
  h=p['hardwareCheck']
  r['appErrors']={k:v for k,v in d.items() if isinstance(v,str) and v.startswith('ERR')}
@@ -820,7 +992,9 @@ def perform(batch,idx,scenario=''):
  require(all(p['status']=='stopped' for p in base),'有在用实例，深度测试已暂停')
  require(shutil.disk_usage(root).free>8*1024**3 and int(re.search(r'MemAvailable:\s+(\d+)',P('/proc/meminfo').read_text())[1])>5500000,'可用空间或内存不足')
  ps=sorted([x for x in api('/proxies') if x['protocol']=='clash' and x['id'] not in {p.get('proxyId') for p in base} and (x.get('check') or {}).get('ok') and x['check'].get('latencyMs',0)>0],key=lambda x:x['check']['latencyMs'])
- require(len(ps)>=2,'缺少两个空闲且检查通过的网络节点')
+ require(len(ps)>=max(2,len(batch)),'空闲且检查通过的网络节点不足')
+ if mode=='six':
+  require(len(batch)==6 and pressure()['freeMiB']>=16384 and shutil.disk_usage(root).free>=32*1024**3,'六机回归资源不足')
  if mode=='startup':
   if not routes:routes.update({15:ps[0]['id'],16:ps[1]['id']})
   choices={x['id']:x for x in ps}
@@ -840,14 +1014,16 @@ def perform(batch,idx,scenario=''):
     require(all(x['profileSHA256']==r['profileSHA256'] for x in rep['rows'] if x['os']==v),'对照档案发生变化')
    r['image']=m['image']=run('docker','image','inspect','--format','{{.Id}}',sys.argv[3 if v==15 else 4])
    require(m['image'].startswith('sha256:'),'镜像不可用')
-   m['name']='R6QA-'+key+'-'+str(v)+'-'+str(idx)
+   m['name']='R6QA-'+key+'-'+str(v)+'-'+str(len(records)+1 if mode=='six' else idx)
    body=dict(modelId=m['model'],name=m['name'],androidVersion=v,gapps=True,proxyId=x['id'])
+   intent=reserve(records,m)
    got=api('/phones',body);m['id']=got['id']
    require(re.fullmatch('[0-9a-f]{12}',m['id']) and all(z['id']!=m['id'] for z in base),'临时 ID 异常')
-   records.append({k:m[k] for k in ['id','name','os','model']})
+   intent['id']=m['id']
+   intent['priorTrash']=[n for n in intent['priorTrash'] if n.startswith(m['id']+'-')]
    write('owned.json',records);owned(m)
   def failed():return any(m['result']['errors'] for m in ms)
-  if mode=='startup':
+  if mode in ('startup','six'):
    save('第 %d 组 · '%idx+scenario)
    if scenario=='错峰':
     pair(boot,ms[:1])
@@ -887,11 +1063,15 @@ def perform(batch,idx,scenario=''):
     m['result']['nativeGraphics']=dict(state='skipped',reason='应用采样未完成')
   save('第 %d 组 · 独立程序 GLES'%idx)
   pair(standalone_graphics,ms)
-  if mode=='full':
+  save('第 %d 组 · 普通 APK 首次绘制和重建上下文'%idx)
+  pair(plain_graphics,ms)
+  if mode in ('full','newest'):
    save('第 %d 组 · Chrome 和本地 WebGL'%idx)
    def browser(m):
     live_services(m,'浏览器启动前')
-    web_qa(m)
+    try:web_qa(m)
+    finally:
+     if 'browser' in m['result']:m['result']['browser']['system']=graphics_stats(m,'com.android.chrome')
    pair(browser,ms)
   for m in ms:check(m['result'],'来源档案未变',source_hash(m)==m['result']['profileSHA256'],True)
  finally:
@@ -904,24 +1084,26 @@ def perform(batch,idx,scenario=''):
   finally:rep['clean']=clear(records)
   require(rep['clean'],'临时实例清理未完成')
 try:
- if P('owned.json').exists() and read('owned.json'):raise RuntimeError('上次临时机未清理，请先处理')
  if mode=='quick':
   candidates=[p for p in phones() if targets(p) and p['status']=='running']
   require(candidates,'当前没有运行中的 15/16 商店版')
   for p in candidates:quick(p)
   rep['clean']=True
  else:
-  if mode in ('standard','full'):
+  if mode in ('standard','full','newest'):
    rep['apk']=sha('q1check.apk')
+   rep['chart']=sha('chart.apk')
    rep['standaloneSHA256']=sha('q1-gles-arm64')
-  if mode=='full' and 'web_qa' not in globals():
+  if mode in ('full','newest') and 'web_qa' not in globals():
    # Direct runs from the source tree. The agent embeds this module in memory.
    import runpy
    probe=runpy.run_path(str(P(__file__).resolve().with_name('web_qa.py')))
    probe['web_qa'].__globals__.update({k:globals()[k] for k in ('owned','agent','api','run','require','clean','root','out','err')})
    web_qa=probe['web_qa']
   selected=select(api('/models'))
-  if mode=='startup':
+  if mode=='six':
+   perform([m for batch in selected for m in batch],1,'双版各三台并发')
+  elif mode=='startup':
    a,b=selected[0]
    for idx,(name,batch) in enumerate([('并发一',[a,b]),('单开 15',[a]),('单开 16',[b]),('错峰',[a,b]),('并发二',[a,b])],1):
     perform(batch,idx,name)

@@ -88,7 +88,7 @@ func findImmPlan(data []byte, start, end int64) []immSlot {
 	return nil
 }
 
-// imageRilPlan 取镜像里的 libril-modem-lib.so、算出改 IMEI 的计划，缓存在 DataDir/cache/rillib2/<镜像ID>/。
+// imageRilPlan 取镜像里的 libril-modem-lib.so、算出改 IMEI 的计划，缓存在 DataDir/cache/rillib3/<镜像ID>/。
 // 镜像没这个库（安卓16）、或定位不到 → plan.Kind=""（跳过）。
 func (s *Service) imageRilPlan(ctx context.Context, image string) (base string, plan rilPlan, err error) {
 	id, err := s.run.Run(ctx, "docker", "image", "inspect", "-f", "{{.Id}}", image)
@@ -96,26 +96,34 @@ func (s *Service) imageRilPlan(ctx context.Context, image string) (base string, 
 		return "", plan, fmt.Errorf("读镜像 ID：%v %s", err, id)
 	}
 	short := strings.TrimPrefix(strings.TrimSpace(id), "sha256:")
-	dir := filepath.Join(s.cfg.DataDir, "cache", "rillib2", short)
+	dir := filepath.Join(s.cfg.DataDir, "cache", "rillib3", short)
+	defer imageReads.lock(dir)()
 	base = filepath.Join(dir, "base.so")
 	meta := filepath.Join(dir, "plan.json")
-	if b, err := os.ReadFile(meta); err == nil {
-		_ = json.Unmarshal(b, &plan)
-		return base, plan, nil
+	if b, err := os.ReadFile(meta); err == nil && json.Unmarshal(b, &plan) == nil {
+		if _, e := os.Stat(base); e == nil || plan.Kind == "" {
+			return base, plan, nil
+		}
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	plan = rilPlan{}
+	if err := os.MkdirAll(dir, 0755); err != nil {
 		return "", plan, err
 	}
-	tmp := "pp-rillib-" + short[:12]
-	_, _ = s.run.Run(ctx, "docker", "rm", "-f", tmp)
-	if out, err := s.run.Run(ctx, "docker", "create", "--name", tmp, image); err != nil {
-		return "", plan, fmt.Errorf("建临时容器：%v %s", err, out)
+	tmp, closeReader, err := s.openImageReader(ctx, id)
+	if err != nil {
+		return "", plan, err
 	}
-	defer s.run.Run(context.Background(), "docker", "rm", "-f", tmp)
-	if _, err := s.run.Run(ctx, "docker", "cp", tmp+":"+rilLibPath, base); err != nil {
-		// 镜像没这个库（安卓16 走 libreference-ril，本就每台唯一）：记成跳过，不再重试
-		_ = writeJSON(meta, plan)
-		return base, plan, nil
+	defer closeReader()
+	pending := base + ".new"
+	defer os.Remove(pending)
+	if msg, e := s.run.Run(ctx, "docker", "cp", tmp+":"+rilLibPath, pending); e != nil {
+		if strings.Contains(msg, "Could not find the file") && strings.Contains(msg, rilLibPath) {
+			return base, plan, writeJSON(meta, plan)
+		}
+		return "", plan, fmt.Errorf("读取镜像文件失败，将在下次重试：%w", e)
+	}
+	if err := os.Rename(pending, base); err != nil {
+		return "", plan, err
 	}
 	data, err := os.ReadFile(base)
 	if err != nil {
@@ -160,7 +168,10 @@ func elfSym(path, name string) (off, size int64, ok bool) {
 
 func writeJSON(path string, v any) error {
 	b, _ := json.Marshal(v)
-	return os.WriteFile(path, b, 0o644)
+	if err := os.WriteFile(path+".pending", b, 0644); err != nil {
+		return err
+	}
+	return os.Rename(path+".pending", path)
 }
 
 // prepareImei 生成这台手机打了 IMEI 补丁的 libril-modem-lib.so，返回要加的挂载（宿主机文件:容器路径:ro）。

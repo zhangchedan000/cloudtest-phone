@@ -1,10 +1,9 @@
 #!/bin/sh
 # 【新板子第一次装】魔云腾 Q1 / Alpine + OpenRC：刷完机、SSH 进去、把老板子的 /mmc/pp-dist 拷过来之后，跑这一个脚本。
 #
-#   wget -qO /tmp/bootstrap.sh https://raw.githubusercontent.com/zhangchedan000/cloudtest-phone/main/host/board/bootstrap.sh
-#   sh /tmp/bootstrap.sh            # 装
-#   sh /tmp/bootstrap.sh --check    # 只检查前提条件，不改任何东西
-#
+#   从同一发布提交的完整仓库运行，设置 PP_REF 为发布提交，PP_DIST 指向已验证的候选包。
+#   sh host/board/bootstrap.sh --check
+#   sh host/board/bootstrap.sh
 # 前提（脚本会先查）：root；Alpine；NVMe 大盘挂在 /mmc；内核有 binder（静态 /dev/binder1.. 或 binderfs）；
 #   /mmc/pp-dist 里有老板子 export-dist.sh 导出的 android-images.tar.gz（mihomo 没有就从官方下、蓝牙包没有就从仓库下）。
 # 做的事：apk 换阿里源 + 装软件包 → Docker（数据放 /mmc）→ 导入安卓镜像 → 装 mihomo / 小屏程序 →
@@ -14,7 +13,7 @@ set -u
 REPO=${PP_REPO:-zhangchedan000/cloudtest-phone}
 REF=${PP_REF:-main}
 RAW="https://raw.githubusercontent.com/$REPO/$REF"
-D=/mmc/pp-dist
+D=${PP_DIST:-/mmc/pp-dist}
 # mihomo：/mmc/pp-dist 里没有就从官方 GitHub 发布页下（和 Q1 上在用的是同一个文件，解压后 sha256 一致）
 MIHOMO_URL=https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-linux-arm64-v1.19.34.gz
 MIHOMO_SHA=022da41e03ce70641a2f50c485b4f69ade8f1c7aeeece2cf1ec45c614a029441   # 解压后的程序
@@ -32,9 +31,13 @@ if [ -e /dev/binder1 ] || grep -q binder /proc/filesystems; then ok "内核有 b
 [ -f "$D/android-images.tar.gz" ] && ok "安卓镜像包在" || { say "✗ 没有 $D/android-images.tar.gz（从老板子拷 /mmc/pp-dist，老板子上先跑 host/board/export-dist.sh）"; bad=1; }
 [ -f "$D/mihomo-arm64.gz" ] && ok "mihomo 包在" || say "· 没有 $D/mihomo-arm64.gz：装的时候从官方 GitHub 下（校验 sha256）"
 [ -f "$D/pp-rootcanal-arm64-bundle.tgz" ] && ok "蓝牙芯片模拟器包在" || say "· 没有蓝牙芯片模拟器包：装的时候从仓库 tools/dist 下（没有就手机蓝牙关着，别的照常）"
-if [ -f "$D/MANIFEST.txt" ] && command -v sha256sum >/dev/null; then
-  # 不用 -s / --status：busybox 和 coreutils 的 sha256sum 参数不一样，只看退出码
-  if (cd "$D" && grep -E '^[0-9a-f]{64} ' MANIFEST.txt | sha256sum -c >/dev/null 2>&1); then ok "复用件校验通过（MANIFEST.txt）"; else say "✗ 复用件校验不过（拷坏了？在 $D 里跑 sha256sum -c MANIFEST.txt 看哪个）"; bad=1; fi
+[ -s "$D/store-v2.json" ] && [ -s "$D/MANIFEST.txt" ] && [ -s "$D/android-images.list" ] ||
+  die "需要 V2 的双商店包。旧包仅供历史恢复，请用 PP_DIST 指向新的候选目录。"
+helper=$(dirname "$0")/store_bundle.py
+[ -f "$(dirname "$0")/q1_inventory.py" ] && [ -f "$helper" ] && [ -f "$(dirname "$0")/../image/add-selinux.sh" ] || die "请使用完整仓库"
+
+if [ "$CHECK" = 1 ]; then
+  python3 -B "$helper" verify "$D" || die "迁移包校验失败"
 fi
 [ -e /sys/class/pwm/pwmchip1 ] && ok "风扇 PWM（pwmchip1）在" || say "· 没有 pwmchip1（不是 Q1？风扇脚本要按板子改）"
 [ "$bad" = 0 ] || die "前提条件不满足，见上面 ✗"
@@ -72,61 +75,42 @@ docker info >/dev/null 2>&1 || die "docker 起不来"
 ok "Docker"
 
 # ---------- 3. 安卓镜像 ----------
-need=0
-if [ -f "$D/android-images.list" ]; then
-  for img in $(cat "$D/android-images.list"); do docker image inspect "$img" >/dev/null 2>&1 || need=1; done
-else
-  need=1
-fi
-if [ "$need" = 1 ]; then
-  say "导入安卓镜像（几分钟）"
-  pigz -dc "$D/android-images.tar.gz" | docker load | tail -3 || die "导入镜像失败"
-fi
-[ -f "$D/build-sources.tar.gz" ] && ! docker images | grep -q 'mytos/dobox' && { say "导入重建用底子"; pigz -dc "$D/build-sources.tar.gz" | docker load | tail -2; }
-# 导出包比仓库旧时补上镜像级的小改动（重复跑会跳过）：安卓 16 电话 HAL 属性名去 qemu 字样（踩坑 #127）
-if curl -fsSL --retry 3 -o /tmp/pp-patch-modem-prop.sh "$RAW/host/image/patch-modem-prop.sh"; then
-  for img in $(cat "$D/android-images.list" 2>/dev/null); do
-    case "$img" in *:16-*) PP_BUILD=/mmc/pp-build sh /tmp/pp-patch-modem-prop.sh "$img" || say "· $img 补丁没打上（不影响开机）" ;; esac
-  done
-fi
-# 实时画面硬件 H.264 编码（踩坑 #133）：从导入的魔云腾 dobox 同版本镜像里取 Rockchip Codec2 叠进安卓 14/15/16 镜像
-if docker images | grep -q 'mytos/dobox' && curl -fsSL --retry 3 -o /tmp/pp-add-hwcodec.sh "$RAW/host/image/add-hwcodec.sh"; then
-  for img in $(cat "$D/android-images.list" 2>/dev/null); do
-    v=$(echo "$img" | sed -n 's/^prism-redroid-mali:\(1[456]\)-.*/\1/p')
-    [ -n "$v" ] || continue
-    case "$img" in *-orig*) continue ;; esac
-    PP_BUILD=/mmc/pp-build sh /tmp/pp-add-hwcodec.sh "$img" "$v" || say "· $img 没加上硬件编码（实时画面用软件编码，不影响开机）"
-  done
-fi
-# 手机里开真 SELinux（踩坑 #135）：安卓 14/15/16 镜像换回原版 SELinux 相关的库、补规则、给每层打标签。
-# 要在硬件编码之后做（标签要打到所有层上）；做过的跳过。导出包里的镜像是做好的，但 docker save / load 会丢文件标签，
-# 这里会自动按镜像自己的规则重打（不用 dobox）；没做过的镜像才要魔云腾 dobox 镜像（取原版库）
-if true; then
-  mkdir -p /tmp/pp-sel /mmc/pp-build
-  if curl -fsSL --retry 3 -o /tmp/pp-sel/add-selinux.sh "$RAW/host/image/add-selinux.sh" &&
-     curl -fsSL --retry 3 -o /tmp/pp-sel/sepatch.c "$RAW/host/image/sepatch.c" &&
-     curl -fsSL --retry 3 -o /tmp/pp-sel/selinux-rules.txt "$RAW/host/image/selinux-rules.txt"; then
-    for img in $(cat "$D/android-images.list" 2>/dev/null); do
-      v=$(echo "$img" | sed -n 's/^prism-redroid-mali:\(1[456]\)-.*/\1/p')
-      [ -n "$v" ] || continue
-      case "$img" in *-orig*) continue ;; esac
-      PP_BUILD=/mmc/pp-build sh /tmp/pp-sel/add-selinux.sh "$img" "$v" >> /mmc/pp-build/add-selinux.log 2>&1 ||
-        say "· $img 没做成 SELinux 版（这个版本的手机照旧不开 SELinux，看 /mmc/pp-build/add-selinux.log）"
-    done
-  fi
-fi
+scratch=$(mktemp -d /mmc/pp-build-bootstrap.XXXXXX) || die "创建迁移工作区失败"
+python3 -B "$helper" load "$D" || die "装载中止，未进入后续补丁阶段"
+# A V2 bundle already contains the tested components. Restore labels only.
+mkdir -p /mmc/pp-build
+cp "$(dirname "$0")/../image/add-selinux.sh" "$scratch/add-selinux.sh" || die "缺少 SELinux 恢复脚本"
+while IFS= read -r img; do
+  case "$img" in
+    prism-redroid-mali:15-gms-wifi-tel-apps) v=15 ;;
+    prism-redroid-mali:16-gms-wifi-tel-apps) v=16 ;;
+    *) die "商店镜像清单异常" ;;
+  esac
+  PP_LABEL_ONLY=1 PP_BUILD=/mmc/pp-build sh "$scratch/add-selinux.sh" "$img" "$v" >> /mmc/pp-build/add-selinux.log 2>&1 ||
+    die "$img 文件标签恢复失败，停止安装"
+done < "$D/android-images.list"
+python3 -B "$helper" installed "$D" || die "镜像与导入清单不一致"
+python3 -B - "$(dirname "$0")" <<'PY' || die "编解码组件未经验证，停止自动安装"
+import sys
+sys.path.insert(0,sys.argv[1])
+from q1_inventory import inspect_codec,inventory
+for info in inventory().values():
+    if inspect_codec(info['id'])['status'] != 'matched-261':
+        raise SystemExit(2)
+PY
 ok "安卓镜像"
 
 # ---------- 4. mihomo / 小屏程序 ----------
 if [ ! -x /usr/local/bin/mihomo ]; then
   if [ ! -f "$D/mihomo-arm64.gz" ]; then
     say "从官方 GitHub 下 mihomo"
-    mkdir -p "$D"
-    curl -fsSL --retry 3 -m 600 -o "$D/mihomo-arm64.gz.part" "$MIHOMO_URL" || die "下载 mihomo 失败（网络？）"
-    [ "$(pigz -dc "$D/mihomo-arm64.gz.part" | sha256sum | cut -d' ' -f1)" = "$MIHOMO_SHA" ] || { rm -f "$D/mihomo-arm64.gz.part"; die "mihomo 校验不对"; }
-    mv "$D/mihomo-arm64.gz.part" "$D/mihomo-arm64.gz"
+    extra=$scratch/mihomo-arm64.gz
+    curl -fsSL --retry 3 -m 600 -o "$extra" "$MIHOMO_URL" || die "下载 mihomo 失败（网络？）"
+    [ "$(pigz -dc "$extra" | sha256sum | cut -d' ' -f1)" = "$MIHOMO_SHA" ] || { rm -f "$extra"; die "mihomo 校验不对"; }
+  else
+    extra=$D/mihomo-arm64.gz
   fi
-  pigz -dc "$D/mihomo-arm64.gz" > /usr/local/bin/mihomo && chmod 755 /usr/local/bin/mihomo || die "装 mihomo 失败"
+  pigz -dc "$extra" > /usr/local/bin/mihomo && chmod 755 /usr/local/bin/mihomo || die "装 mihomo 失败"
 fi
 /usr/local/bin/mihomo -v >/dev/null 2>&1 || die "mihomo 跑不起来"
 mkdir -p /mmc/pp-data/mihomo

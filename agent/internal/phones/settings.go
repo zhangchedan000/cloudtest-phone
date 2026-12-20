@@ -35,6 +35,7 @@ func radioProps(m *Model, byKey map[string]any) map[string]string {
 
 // SettingsStatus 一台设备开机后设置的结果（给管理页看）。
 type SettingsStatus struct {
+	Notices []string  `json:"notices,omitempty"`
 	State   string    `json:"state"` // pending / applied / failed
 	Applied []string  `json:"applied,omitempty"`
 	Error   string    `json:"error,omitempty"`
@@ -244,16 +245,7 @@ func (s *Service) applySettings(ctx context.Context, id string) {
 	// 瑞芯微硬编节点 /dev/mpp_service、/dev/rga 对 App 藏起来（挪进 0710 隐藏目录 + 顶层留软链），
 	// App exists() 查不到、硬编 HAL 照常 open（devclean.go，踩坑 #236）
 	s.hideRkCodecNodes(ctx, id)
-	// Play Integrity（Tier A，过 BASIC）：机型标了 PlayIntegrity 的（Pixel 等认证指纹），开机后清一次 gms 数据，
-	// 让它用这台最终的指纹重新评估（照魔云腾 extservice2 的做法）。只清一次（marker 防重复）。DEVICE 判定要硬件
-	// keybox，不做（见 docs/调研/机型扩充计划.md）。指纹本身由机型的 fingerprints/buildProps 决定（build.prop 已改好）。
-	if m := s.model(p.ModelID); m != nil && m.PlayIntegrity {
-		const marker = "/data/local/tmp/.pp_pi_seeded"
-		if out, _ := s.run.Run(ctx, "docker", "exec", name, "sh", "-c", "[ -f "+marker+" ] && echo y"); strings.TrimSpace(out) != "y" {
-			_, _ = s.run.Run(ctx, "docker", "exec", name, "pm", "clear", "com.google.android.gms")
-			_, _ = s.run.Run(ctx, "docker", "exec", name, "sh", "-c", "touch "+marker)
-		}
-	}
+	// 启动时保留已有 Google 服务数据。
 	// 生活痕迹：新手机没有通讯录/通话/短信，灌一批假数据（对齐魔云腾 baseCfg，lifetraces.go，踩坑 #187）。
 	// 走 adb（shell 域）、一次性，marker 防重复；失败不影响别的。**后台 goroutine**：它要分把钟（content
 	// insert 每条经 adb 1~2s + 等 telephony 发短信），绝不能阻塞 applySettings 里后面的设置（尤其预装 #191）。
@@ -298,7 +290,13 @@ func (s *Service) applySettings(ctx context.Context, id string) {
 			}
 		}
 		// 用自己的 background context：applySettings 一返回，传进来的 ctx 可能就被取消（同 seedLifeTraces，踩坑 #192）。
-		go s.watchRadioProps(context.Background(), id, radio)
+		if managed(*p) {
+			if run := s.currentGMS(id); run != nil {
+				go s.watchRadioProps(run.ctx, id, radio)
+			}
+		} else {
+			go s.watchRadioProps(context.Background(), id, radio)
+		}
 	}
 	for _, prop := range cpuVariantProps {
 		if cur, _ := s.run.Run(ctx, "docker", "exec", name, "getprop", prop); cur != "" && cur != cpuVariant {
@@ -412,7 +410,8 @@ func (s *Service) applySettings(ctx context.Context, id string) {
 		}
 	}
 	// 预装应用（Chrome 等）：放在语言重启之后，免得装到一半框架被重启。
-	inst, probs := s.preinstall(ctx, id)
+	var notices []string
+	inst, probs := s.installDefaults(ctx, id, managed(*p), &notices)
 	for _, f := range inst {
 		applied = append(applied, "预装 "+f)
 	}
@@ -420,7 +419,7 @@ func (s *Service) applySettings(ctx context.Context, id string) {
 	// 确保默认输入法是原生键盘（镜像里烤了隐蔽喂字接收器）：电脑键盘打的字走 commitText，
 	// 比 adb input text 注入更真实（control.go 的 Input 文字优先走这条）。幂等、尽力而为、不抢老机器的 IME。
 	s.ensureDefaultIME(ctx, id)
-	status := SettingsStatus{State: "applied", Applied: applied}
+	status := SettingsStatus{State: "applied", Applied: applied, Notices: notices}
 	if len(problems) > 0 {
 		status.State, status.Error = "failed", strings.Join(problems, "；")
 	}

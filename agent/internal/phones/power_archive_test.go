@@ -102,7 +102,7 @@ func TestPowerImportOriginal(t *testing.T) {
 	if _, _, err := s.OpenPowerArchive(p.ID, "../../other"); err == nil {
 		t.Fatal("允许读取未匹配文件")
 	}
-	if _, err := s.ImportModels(ctx, map[string][]byte{"params.json": model}); err != nil {
+	if _, err := s.ImportModelsMode(ctx, map[string][]byte{"params.json": model}, "replace"); err != nil {
 		t.Fatal(err)
 	}
 	a = powerAnimationFor(s.model(m.ID))
@@ -117,7 +117,7 @@ func TestPowerImportOriginal(t *testing.T) {
 		t.Fatal("同品牌型号匹配错误")
 	}
 	files["system/media/shutdownanimation.zip"] = storedZIP(t, map[string][]byte{"desc.txt": []byte("2 2 25\np 0 0 part0\n"), "part0/a.png": []byte("not a png")})
-	if _, err := s.ImportModels(ctx, map[string][]byte{"bad.zip": storedZIP(t, files)}); err != nil {
+	if _, err := s.ImportModelsMode(ctx, map[string][]byte{"bad.zip": storedZIP(t, files)}, "replace"); err != nil {
 		t.Fatal(err)
 	}
 	a = powerAnimationFor(s.model(m.ID))

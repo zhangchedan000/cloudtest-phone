@@ -92,6 +92,10 @@ func (s *Service) resumeFakes(ctx context.Context, id string) {
 
 // Busy 有手机正在做开机后设置或挂伪造文件（自动更新看到 busy 就先不重启管家）。
 func (s *Service) Busy() bool {
+	if !s.maintenance.TryRLock() {
+		return true
+	}
+	defer s.maintenance.RUnlock()
 	for _, p := range s.store.Snapshot().Phones {
 		if st := s.settings.get(p.ID); st != nil && st.State == "pending" {
 			return true

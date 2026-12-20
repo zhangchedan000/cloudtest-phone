@@ -35,21 +35,49 @@ import os
 d=open(\"/w/policy\",\"rb\").read(); fd=os.open(\"/sys/fs/selinux/load\",os.O_WRONLY); assert os.write(fd,d)==len(d); os.close(fd)"
     n=0
     while read -r L; do
-      [ -d "$L" ] || continue
-      setfiles -F -r "$L" /w/file_contexts "$L" 2>&1 | grep -v "^setfiles: Could not set context\|No such file" | tail -3 || true
+      [ -d "$L" ] || { echo "缺少镜像层 $L"; exit 1; }
+      if ! setfiles -F -r "$L" /w/file_contexts "$L" > /w/setfiles.log 2>&1; then
+        echo "setfiles 失败 $L"
+        tail -20 /w/setfiles.log
+        exit 1
+      fi
       n=$((n + 1))
     done < /w/layers
+    [ "$n" -gt 0 ] || exit 1
     echo "打了 $n 层的标签"
   '
 }
-# 镜像里 /system/bin/init 有没有 SELinux 标签（读最上面那层的文件属性）
+# V2 label-only migration checks both Android and vendor files against
+# the approved dual-store images. Historical build paths retain their probe.
 has_labels() {
-  for L in $(docker image inspect -f '{{.GraphDriver.Data.UpperDir}}:{{.GraphDriver.Data.LowerDir}}' "$1" | tr ':' ' '); do
-    [ -e "$L/system/bin/init" ] || continue
-    python3 -c "import os,sys; os.getxattr(sys.argv[1], 'security.selinux')" "$L/system/bin/init" 2>/dev/null
-    return $?
-  done
-  return 1
+  layers=$(docker image inspect -f '{{.GraphDriver.Data.UpperDir}}:{{.GraphDriver.Data.LowerDir}}' "$1") || return 1
+  python3 -B - "$layers" "${PP_LABEL_ONLY:-0}" <<'PY'
+import os, sys
+expected = {"system/bin/init": "init_exec"}
+if sys.argv[2] == "1":
+    expected.update({
+        "system/bin/app_process64": "zygote_exec",
+        "system/bin/servicemanager": "servicemanager_exec",
+        "vendor/bin/hw/android.hardware.media.c2@1.1-service": "mediacodec_exec",
+        "vendor/etc/selinux/precompiled_sepolicy": "vendor_configs_file",
+    })
+for name, label in expected.items():
+    for layer in sys.argv[1].split(":"):
+        if not layer:
+            continue
+        path = os.path.join(layer, name)
+        if not os.path.lexists(path):
+            continue
+        try:
+            ctx = os.getxattr(path, "security.selinux", follow_symlinks=False).rstrip(b"\x00")
+        except OSError:
+            sys.exit("标签不可读 " + name)
+        if ctx != ("u:object_r:" + label + ":s0").encode():
+            sys.exit("标签不匹配 " + name)
+        break
+    else:
+        sys.exit("缺少标签检查文件 " + name)
+PY
 }
 # 从镜像里取打标签要的规则和 file_contexts，放到 $2/policy、$2/file_contexts
 label_inputs() {
@@ -148,6 +176,16 @@ camera_fix() {
   rm -rf "$CW"
 }
 cur=$(docker image inspect -f '{{index .Config.Labels "prism.selinux"}}' "$img" 2>/dev/null || true)
+if [ "${PP_LABEL_ONLY:-0}" = 1 ]; then
+  [ "$cur" = "$SEL_VER" ] || die "SELinux 版本不一致，禁止重建镜像"
+  if ! has_labels "$img"; then
+    rw=$(mktemp -d "$B/selrel.XXXXXX")
+    label_inputs "$img" "$rw"
+    label_layers "$rw" "$img"
+    has_labels "$img" || die "文件标签恢复失败"
+  fi
+  exit 0
+fi
 if [ "$cur" = "$SEL_VER" ]; then
   if has_labels "$img"; then c2_seccomp_fix "$img"; vulkan_fix "$img"; camera_fix "$img"; log "$img 已经做好（第 $SEL_VER 版），跳过"; exit 0; fi
   # docker save / load（导出包换新板）只带 security.capability，不带 security.selinux：镜像改过的内容都在，标签全丢了，

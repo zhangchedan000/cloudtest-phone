@@ -27,12 +27,13 @@ esac
 # 混装新旧文件。解析不到（GitHub API 不通 / 限流）就照旧用分支名。
 # 板子在国内直连时 GitHub 经常卡死（踩坑 #217）：管家的出门入口（pp-out，127.0.0.1:7897）能用就让 https 下载都走它
 # （它自己先试直连，不通才挑能用的代理节点）。入口不在 / 不通就照旧直连。
-if [ -z "${https_proxy:-}" ] && curl -fsS -m 10 -x http://127.0.0.1:7897 -o /dev/null "https://raw.githubusercontent.com/$REPO/main/README.md" 2>/dev/null; then
+if [ "$CHECK_ONLY" = 0 ] && [ -z "${https_proxy:-}" ] && curl -fsS -m 10 -x http://127.0.0.1:7897 -o /dev/null "https://raw.githubusercontent.com/$REPO/main/README.md" 2>/dev/null; then
   export https_proxy=http://127.0.0.1:7897
 fi
 [ -n "${PP_INSTALL_REF:-}" ] && REF=$PP_INSTALL_REF   # 自我重跑时沿用第一遍解析好的提交号
-case "$REF" in
-  [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*) ;;
+case "$CHECK_ONLY-$REF" in
+  1-*) ;;
+  0-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*) ;;
   *) sha=$(curl -fsS -m 15 -H 'Accept: application/vnd.github.sha' "https://api.github.com/repos/$REPO/commits/$REF" 2>/dev/null)
      case "$sha" in [0-9a-f]*) [ ${#sha} -eq 40 ] && REF=$sha ;; esac ;;
 esac
@@ -45,7 +46,7 @@ BAK=/mmc/pp-save/board-bak-$(date +%Y%m%d-%H%M%S).tgz
 [ -d /mmc ] || { echo "没有 /mmc 大盘（这个脚本是给魔云腾 Q1 板子用的）"; exit 1; }
 command -v rc-service >/dev/null || { echo "不是 OpenRC 系统（这个脚本只给 Alpine 板子用；Ubuntu 服务器用 host/install-agent.sh）"; exit 1; }
 # 输出同时写日志（busybox sh 没有进程替换：自己再跑一遍、经 tee 输出）
-if [ -z "${PP_INSTALL_TEED:-}" ]; then
+if [ "$CHECK_ONLY" = 0 ] && [ -z "${PP_INSTALL_TEED:-}" ]; then
   # 管道的退出码是 tee 的：子进程的退出码写临时文件带出来（bootstrap.sh 靠它判断装没装好）
   rcf=$(mktemp)
   { PP_INSTALL_TEED=1 PP_INSTALL_REF=$REF sh "$0" "$@" 2>&1; echo $? >"$rcf"; } | tee -a "$LOG"
@@ -108,6 +109,12 @@ check() {
   [ "$c" = 200 ] && say "✓ 管家接口正常" || { say "✗ 管家接口不通（$c）"; bad=1; }
   free=$(df -m / | awk 'NR==2{print $4}')
   [ "$free" -gt 500 ] && say "✓ 根分区剩 ${free}M" || { say "✗ 根分区只剩 ${free}M（<500M，踩坑 #119）"; bad=1; }
+  mmc_free=$(df -m /mmc | awk 'NR==2{print $4}')
+  mountpoint -q /mmc && [ "$mmc_free" -gt 10240 ] && say "✓ /mmc 剩 ${mmc_free}M" || { say "✗ /mmc 未挂载或剩余不超过 10 GiB"; bad=1; }
+  for mod in wlan pp_mnt pp_uts pp_binder pp_evtime; do
+    [ -s "/opt/prism-phone/kmod/$mod.ko" ] && [ -d "/sys/module/$mod" ] || { say "✗ $mod 文件缺失或尚未加载"; bad=1; }
+  done
+  cmp -s /proc/version /opt/prism-phone/kmod/kernel.txt || { say "✗ 内核与模块完整构建版本不一致"; bad=1; }
   swap_mb=$(awk '/^SwapTotal:/{print int($2/1024)}' /proc/meminfo 2>/dev/null)
   [ "${swap_mb:-0}" -ge 39936 ] && say "✓ 待机用 swap ${swap_mb}M（≈40G）" || say "· 待机用 swap 只有 ${swap_mb:-0}M（待机容量小；都关机后重装/重启会补到 40G，踩坑 #177）"
   tz=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null); case "$tz" in ''|*[!0-9]*) tz=0 ;; esac
@@ -116,7 +123,8 @@ check() {
 }
 
 if [ "$CHECK_ONLY" = 1 ]; then
-  check && say "体检全部通过" || say "体检有问题，见上面 ✗"
+  check || die "体检有问题，见上面 ✗"
+  say "体检全部通过"
   exit 0
 fi
 
@@ -150,6 +158,14 @@ gunzip -c "$DL/agent.gz" > "$DL/agent" && chmod 755 "$DL/agent"
 for f in "$DL"/*.start "$DL"/*_init.d_* "$DL"/*fan-control.sh; do sh -n "$f" || die "脚本语法错：$f"; done
 say "下载完成，新管家版本 $("$DL/agent" -version)"
 
+check_idle() {
+  if rc-service prism-phone-agent status >/dev/null 2>&1; then
+    state=$(curl -fsS -m5 http://127.0.0.1:8099/api/health) || die "现有管家状态未知，暂停安装"
+    printf '%s' "$state" | grep -Eq '"busy"[[:space:]]*:[[:space:]]*false[[:space:]]*[,}]' ||
+      die "请等待管家完成启动、升级、回归或数据任务后重试"
+  fi
+}
+check_idle
 # ---------- 3. 备份 ----------
 mkdir -p /mmc/pp-save
 list=""
@@ -235,6 +251,11 @@ fi
 #   pp_binder.ko 运行时多建 binder 设备（binder37…117），突破魔云腾写死的 36 个（12 台待机上限 → 39 台，踩坑 #178）
 #   pp_evtime.ko 手机读触摸事件时换成手机自己的时钟（安卓 14/16 不再把小助手的触摸当过期丢掉，踩坑 #209）
 # 魔云腾内核没带这些；仓库里的 .ko 是按 Q1 这版内核自带的头文件编的，换了内核（哪怕版本号一样）结构可能不同，不能装。
+have_modules() {
+  for mod in wlan pp_mnt pp_uts pp_binder pp_evtime; do
+    [ -s "/opt/prism-phone/kmod/$mod.ko" ] || return 1
+  done
+}
 KMOD_DIR=tools/dist/kmod/mytos-q1-6.1.141
 KMOD_KERNEL="Linux version 6.1.141 (root@SWDM8607) (clang version 10.0.6 for Android NDK) #278 SMP PREEMPT Mon Oct 19 06:29:17 UTC 2026"
 if [ "$(cat /proc/version 2>/dev/null)" = "$KMOD_KERNEL" ]; then
@@ -257,7 +278,7 @@ if [ "$(cat /proc/version 2>/dev/null)" = "$KMOD_KERNEL" ]; then
   rm -f /opt/prism-phone/kmod/mac80211_hwsim.ko
   rc-service prism-phone-agent kmods >/dev/null 2>&1 || true
   apk info -e hostapd >/dev/null 2>&1 && apk info -e iw >/dev/null 2>&1 && apk info -e dnsmasq >/dev/null 2>&1 && apk info -e iproute2 >/dev/null 2>&1 || { apk add -q iw hostapd dnsmasq iproute2 && say "装 WiFi 用的 iw / hostapd / dnsmasq / iproute2"; }
-elif [ "$(cat /opt/prism-phone/kmod/kernel.txt 2>/dev/null)" = "$(cat /proc/version)" ] && [ -f /opt/prism-phone/kmod/pp_mnt.ko ]; then
+elif [ "$(cat /opt/prism-phone/kmod/kernel.txt 2>/dev/null)" = "$(cat /proc/version)" ] && have_modules; then
   # 内核换过、之前已经在这块板子上现编好了（auto-build.sh 写的 kernel.txt）
   rc-service prism-phone-agent kmods >/dev/null 2>&1 || true
   say "内核模块：用这块板子上现编的（内核和仓库里预编译的不一样）"
@@ -322,6 +343,7 @@ if [ "$CHECK_ONLY" = 0 ] && [ -d /mmc ] && [ -e /dev/nvme0n1p1 ]; then
 fi
 
 # ---------- 6. 生效 ----------
+check_idle
 sysctl -q -p /etc/sysctl.d/98-pp-scale.conf; sysctl -q -p /etc/sysctl.d/99-pp-redir.conf
 [ -e /dev/vndbinder ] || sh /etc/local.d/binder-nodes.start
 if has /etc/local.d/pp-redir.start || ! nft list table ip prism_redir >/dev/null 2>&1; then
@@ -354,8 +376,8 @@ fi
 # ---------- 7. 管家起没起来，起不来就回滚 ----------
 ok=0; i=0
 while [ $i -lt 40 ]; do
-  # 503 = 管家在跑、只是自检有项不通过（如 mihomo 暂时有问题），不算没起来，不回滚
-  case "$(curl -s -m2 -o /dev/null -w '%{http_code}' 127.0.0.1:8099/api/health)" in 200|503) ok=1; break ;; esac
+  # 503 仅代表可达，继续等待依赖就绪。
+  case "$(curl -s -m2 -o /dev/null -w '%{http_code}' 127.0.0.1:8099/api/health)" in 200) ok=1; break ;; 503) say "依赖尚未就绪，继续检查" ;; esac
   sleep 1; i=$((i + 1))
 done
 if [ "$ok" != 1 ]; then
@@ -368,4 +390,5 @@ if [ "$ok" != 1 ]; then
   die "新板子第一次装，没有旧版本可回滚；看 /var/log/pp-agent.log 找原因"
 fi
 say "管家已起来：$($AGENT -version)"
-check && say "===== 完成，体检全部通过 =====" || say "===== 完成，但体检有问题，见上面 ✗ ====="
+check || die "安装后体检有问题，见上面 ✗"
+say "===== 完成，体检全部通过 ====="

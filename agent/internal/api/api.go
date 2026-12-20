@@ -122,6 +122,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/models", s.models)
 	mux.HandleFunc("POST /api/models/reload", s.reloadModels)
 	mux.HandleFunc("POST /api/models/import", s.importModels)
+	mux.HandleFunc("POST /api/models/import-v2", s.importModels)
 	mux.HandleFunc("GET /api/phones", s.listPhones)
 	mux.HandleFunc("GET /api/phones/{id}/power/{hash}", s.powerArchive)
 	mux.HandleFunc("POST /api/phones", s.createPhone)
@@ -374,9 +375,14 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 func (s *Server) host(w http.ResponseWriter, _ *http.Request) {
 	cfg := s.svc.Config()
 	rep := s.cachedCheck()
+	available := cfg.Images
+	storeOnly := len(available) == 0 && len(cfg.GappsImages) > 0
+	if storeOnly {
+		available = cfg.GappsImages
+	}
 	out := map[string]any{
 		"id": cfg.HostID, "name": s.hostName(), "gpuFamily": cfg.GPUFamily, "devHost": cfg.DevHost,
-		"maxRunning": cfg.MaxRunning, "androidVersions": versions(cfg.Images), "system": rep.System,
+		"maxRunning": cfg.MaxRunning, "androidVersions": versions(available), "storeOnly": storeOnly, "system": rep.System,
 		"network": s.svc.NetworkEnabled(), "gappsVersions": versions(cfg.GappsImages),
 	}
 	// 正面小屏：有 /dev/i2c-3 才算这台机器带屏（魔云腾 Q1 盒子带，服务器一般没有）。
@@ -464,15 +470,19 @@ func (s *Server) importModels(w http.ResponseWriter, r *http.Request) {
 			fail(w, err)
 			return
 		}
+		if _, exists := pkgs[fh.Filename]; exists {
+			writeErr(w, http.StatusBadRequest, "上传文件同名，请分别导入或改名")
+			return
+		}
 		pkgs[fh.Filename] = b
 	}
 	if len(pkgs) == 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "没有收到机型包（字段名 file）"})
 		return
 	}
-	res, err := s.svc.ImportModels(r.Context(), pkgs)
+	res, err := s.svc.ImportModelsMode(r.Context(), pkgs, r.FormValue("mode"))
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "output": res.Output})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "output": res.Output, "items": res.Items})
 		return
 	}
 	writeJSON(w, http.StatusOK, res)

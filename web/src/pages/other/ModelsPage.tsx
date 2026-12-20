@@ -61,15 +61,16 @@ export function ModelsPage() {
     }
   }
 
-  const doImport = async () => {
+  const doImport = async (mode='') => {
     setBusy(true)
     setOutput([])
     try {
-      const r = await importModels(files.map((f) => f.originFileObj as File), serverId)
-      setOutput(r.output)
+      const r = await importModels(files.map((f) => f.originFileObj as File), serverId, mode)
+      setOutput([...(r.items??[]).map(x=>[x.file,x.id,x.state==='rejected'?'拒绝':x.state==='unchanged'?'未变':x.state==='preview'?'预览':x.state==='updated'?'已更新':'已导入',x.changes?.join('、'),x.targets?.length?'安卓 '+x.targets.join('/'):'',x.error].filter(Boolean).join(' · ')),...r.output])
+      if(mode==='preview')return
       setFiles([])
       await ws.refreshModels()
-      if (r.output.some(l=>l.startsWith('✗')||l.includes('商店版禁止启动'))) message.warning('有档案未通过校验，请查看导入明细')
+      if (r.items?.some(x=>x.state==='rejected'||x.blocked?.length) || r.output.some(l=>l.startsWith('✗')||l.includes('商店版禁止启动'))) message.warning('有档案未通过校验，请查看导入明细')
       else message.success(`导入完成：现在内置 ${r.builtin} 款、本地 ${r.local} 款`)
     } catch (error) {
       setOutput((error as Error).message.split('\n'))
@@ -159,13 +160,17 @@ export function ModelsPage() {
         <Alert type="info" showIcon className="pp-alert" title="支持两种机型包" description={<>
           <div>· 真机采集包：电脑连上真手机，运行 <span className="pp-mono">host/models/collect-model.py</span> 得到的 zip（录得最全，推荐）</div>
           <div>· 魔云腾机型包：魔云腾客户端下载的机型 zip</div>
-          <div>显卡是 {[...gpus].join(' / ') || '板子显卡'} 的进「一致档」，其他的进「伪装档」。同一款再导一次会覆盖。</div>
+          <div>显卡是 {[...gpus].join(' / ') || '板子显卡'} 的进「一致档」，其他的进「伪装档」。同 ID 不会自动覆盖，已有实例使用的机型请另用新 ID。</div>
         </>} />
         <Upload.Dragger multiple accept=".zip,.json,.prop,.properties,.txt" fileList={files} beforeUpload={() => false} onChange={({ fileList }) => setFiles(fileList)}>
           <p className="ant-upload-drag-icon"><InboxOutlined /></p>
           <p>把机型包（.zip）拖到这里，或点这里选，可以一次多个</p>
           <p style={{ color: 'var(--fb-text-muted)', fontSize: 'calc(12px * var(--pp-fs, 1))' }}>也支持兜底导入：单个 device_info.json、机型档 .json、或 build.prop / getprop 转储——缺的字段按板子默认补上</p>
         </Upload.Dragger>
+        <Space style={{ marginTop: 12 }}>
+          <Button disabled={!files.length||busy} onClick={()=>void doImport('preview')}>预览差异</Button>
+          <Button disabled={!files.length||busy} onClick={()=>Modal.confirm({title:'更新未使用的同 ID 档案？',content:'保留旧版。已被实例使用的档案和同批冲突项不会替换。',onOk:()=>doImport('replace')})}>保留旧版并更新</Button>
+        </Space>
         {output.length > 0 && <pre className="pp-log-text" style={{ marginTop: 12, maxHeight: 260, overflow: 'auto' }}>{output.join('\n')}</pre>}
       </Modal>
     </div>

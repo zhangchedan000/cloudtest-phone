@@ -101,6 +101,34 @@ public class Main extends Activity implements SensorEventListener {
   requireGL(GLES20.glGetError()==GLES20.GL_NO_ERROR);
   return pixels;
  }
+ // This request is confined to this QA worker. The two samples use the
+ // exact same draw calls as the baseline. Only the shim can change a byte.
+ static JSONObject gridCheck(ByteBuffer baseline) throws Exception {
+  final String option="Q1_GLES_GRID_V1";
+  String previous=android.system.Os.getenv(option);
+  requireGL(previous==null);
+  ByteBuffer first,second;
+  try{
+   android.system.Os.setenv(option,android.os.Process.myPid()+":"+android.os.Process.myTid(),true);
+   first=chart(false);
+   second=chart(false);
+  }finally{
+   android.system.Os.unsetenv(option);
+  }
+  ByteBuffer after=chart(false);
+  int detected=0,unexpected=0,repeat=0,residual=0;
+  for(int i=0;i<SIZE*SIZE*4;i++){
+   int x=(i/4)%SIZE,y=i/(SIZE*4);
+   boolean marked=i%4==0 && x%8==4 && y%8==4;
+   int delta=(baseline.get(i)^first.get(i))&255;
+   if(delta!=0)detected++;
+   if(delta!=(marked?1:0))unexpected++;
+   if(second.get(i)!=first.get(i))repeat++;
+   if(after.get(i)!=baseline.get(i))residual++;
+  }
+  return new JSONObject().put("detected",detected).put("unexpected",unexpected)
+   .put("repeat",repeat).put("residual",residual);
+ }
  void gl() throws Exception {
   EGLDisplay display=EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
   int[] count=new int[2];
@@ -150,6 +178,8 @@ public class Main extends Activity implements SensorEventListener {
    result.put("changed",repeat);
    result.put("control",control);
    requireGL(GLES20.glGetError()==GLES20.GL_NO_ERROR);
+   try{result.put("driverGrid",gridCheck(a));}
+   catch(Exception e){result.put("driverGrid",new JSONObject().put("error",e.getClass().getSimpleName()));}
    out("graphics",result);
   }finally{
    EGL14.eglMakeCurrent(display,EGL14.EGL_NO_SURFACE,EGL14.EGL_NO_SURFACE,EGL14.EGL_NO_CONTEXT);

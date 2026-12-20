@@ -1194,7 +1194,7 @@ def normalize_model_json(j, host_gpu, src):
     return j
 
 
-def import_power(pkg, prof, out):
+def import_power(pkg, prof, out, staging, dry_run=False):
     """只按固定名称取资源。具体帧和 desc.txt 由管家加载机型库时统一校验。"""
     # 同型号只补参数时继续使用已经导入的原件，不能跨型号沿用。
     assets = {}
@@ -1220,22 +1220,15 @@ def import_power(pkg, prof, out):
             print(f"⚠ {name} 无效或过大，跳过动画")
             continue
         key = hashlib.sha256(data).hexdigest()
-        folder = os.path.join(out, "power")
-        os.makedirs(folder, exist_ok=True)
-        dest = os.path.join(folder, key + ".zip")
-        if os.path.isfile(dest) and os.path.getsize(dest) == len(data):
-            with open(dest, "rb") as existing:
-                if hashlib.sha256(existing.read()).hexdigest() == key:
-                    assets[name] = key
-                    continue
-        with tempfile.NamedTemporaryFile(dir=folder, delete=False) as temp:
-            temp.write(data)
-        try:
-            os.chmod(temp.name, 0o644)
-            os.replace(temp.name, dest)
-        finally:
-            if os.path.exists(temp.name):
-                os.unlink(temp.name)
+        if dry_run:
+            assets[name] = key
+            continue
+        staged = os.path.join(staging, key + ".zip")
+        if not os.path.exists(staged):
+            with open(staged, "xb") as temp:
+                temp.write(data)
+                temp.flush()
+                os.fsync(temp.fileno())
         assets[name] = key
     if assets:
         prof["powerFiles"] = assets
@@ -1351,6 +1344,114 @@ def convert(path, tac_db, host_gpu, host_cpus, loose=False, pkg=None):
     return prof, cpu
 
 
+
+def publish_json(path, obj, replace=False):
+    """No-clobber publish. A reader sees either no file or a complete file."""
+    folder = os.path.dirname(path)
+    os.makedirs(folder, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=folder, delete=False) as tmp:
+        try:
+            tmp.write((json.dumps(obj, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode())
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            tmp.close()
+            if replace:
+                os.replace(tmp.name, path)
+            elif os.name == "nt":  # rename on Windows refuses an existing destination
+                os.rename(tmp.name, path)
+            else:
+                os.link(tmp.name, path)
+        finally:
+            if os.path.exists(tmp.name):
+                os.unlink(tmp.name)
+
+
+def existing_json(path):
+    if not os.path.lexists(path):
+        return None
+    if os.path.islink(path):
+        raise ValueError("档案路径不能为符号链接")
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def publish_power(out, staging, prof, created):
+    folder = os.path.join(out, "power")
+    for key in set((prof.get("powerFiles") or {}).values()):
+        if not isinstance(key, str) or not re.fullmatch("[0-9a-f]{64}", key):
+            raise ValueError("动画引用无效")
+        src = os.path.join(staging, key + ".zip")
+        if not os.path.isfile(src):
+            continue  # existing reference, no replacement supplied
+        os.makedirs(folder, exist_ok=True)
+        dest = os.path.join(folder, key + ".zip")
+        try:
+            identity = os.stat(src)
+            if os.name == "nt":
+                os.rename(src, dest)  # refuses to overwrite on Windows
+            else:
+                os.link(src, dest)
+            created.append((identity, dest))
+        except FileExistsError:
+            with open(dest, "rb") as f:
+                if hashlib.sha256(f.read()).hexdigest() != key:
+                    raise ValueError("已有动画校验失败，保留原件")
+
+
+def publish_models(a, groups, staging):
+    for mid, group in sorted(groups.items()):
+        prof, cpu, _ = group[0]
+        created = []
+        dest = os.path.join(a.out, "models", mid + ".json")
+        try:
+            if any((p, c) != (prof, cpu) for p, c, _ in group):
+                raise ValueError("同批机型 ID 冲突，请分开导入或指定不同 ID")
+            if cpu:
+                digest = hashlib.sha256(json.dumps(cpu, sort_keys=True).encode()).hexdigest()
+                prof["cpuTree"] = "cpu-" + digest
+                cpu["name"] = prof["cpuTree"]
+            old = existing_json(dest)
+            changed = old is not None and old != prof
+            if mid in a.protected and old != prof:
+                raise ValueError("已有实例使用此档案，请另用新 ID")
+            if changed and not a.replace and not a.dry_run:
+                raise ValueError("同 ID 内容不同，保留原件。可预览后明确更新或指定新 ID")
+            if changed and (prof.get("q1Validation") or {}).get("blocked"):
+                raise ValueError("校验未通过，不能替换已有档案")
+            if changed:
+                for _, _, row in group:
+                    row["changes"] = sorted(k for k in set(prof) | set(old) if prof.get(k) != old.get(k))
+            if not a.dry_run:
+                if cpu:
+                    tree = os.path.join(a.out, "cpu", prof["cpuTree"] + ".json")
+                    existing = existing_json(tree)
+                    if existing is None:
+                        publish_json(tree, cpu)
+                    elif existing != cpu:
+                        raise ValueError("CPU 模板校验失败")
+                if changed:
+                    revision = hashlib.sha256(json.dumps(old, sort_keys=True).encode()).hexdigest()
+                    saved = os.path.join(a.out, "revisions", revision + ".json")
+                    if not os.path.isfile(saved):
+                        publish_json(saved, old)
+                    if existing_json(saved) != old or existing_json(dest) != old:
+                        raise ValueError("原件变化，停止覆盖")
+                publish_power(a.out, staging, prof, created)
+                if changed:
+                    publish_json(dest, prof, replace=True)
+                elif old is None:
+                    publish_json(dest, prof)
+            for i, (_, _, row) in enumerate(group):
+                row["state"] = ("unchanged" if i or old == prof else
+                                "preview" if a.dry_run else "updated" if changed else "imported")
+        except (OSError, ValueError) as exc:
+            for identity, path in created:
+                if os.path.exists(path) and os.path.samestat(identity, os.stat(path)):
+                    os.unlink(path)
+            print(f"✗ {mid}：{exc}")
+            for _, _, row in group:
+                row.update(state="rejected", error=str(exc))
+
 def main():
     import argparse
     ap = argparse.ArgumentParser(description="导入机型包到本地机型库")
@@ -1361,10 +1462,23 @@ def main():
     ap.add_argument("--host-cpus", type=int, default=os.cpu_count() or 8)
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--loose", action="store_true", help="兜底导入：缺字段按板子默认补、尽量成一个能用的机型档，不轻易拒绝")
+    ap.add_argument("--replace", action="store_true", help="明确更新本地同 ID 档案并保留旧版")
+    ap.add_argument("--protected", action="append", default=[], help="已有实例正在使用的档案")
+    ap.add_argument("--result-json", help="按输入文件输出导入结果")
     a = ap.parse_args()
+    if not a.dry_run:
+        os.makedirs(a.out, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=None if a.dry_run else a.out) as staging:
+        import_batch(a, staging)
+
+
+def import_batch(a, staging):
+    groups, results = {}, []
     tp = a.tac or next((p for p in (os.path.join(os.path.dirname(a.out.rstrip("/")), "tac_by_model.json"), "/mmc/mytTemp/resource/imei/tac_by_model.json") if os.path.exists(p)), "")
     tac = json.load(open(tp)) if tp else {}
     for p in a.pkgs:
+        row = {"file": os.path.basename(p), "state": "rejected"}
+        results.append(row)
         try:
             pkg = Pkg(p)
             prof, cpu = convert(p, tac, a.host_gpu, a.host_cpus, a.loose, pkg)
@@ -1372,9 +1486,9 @@ def main():
             gms_power(pkg, prof)
             hardware_report(prof)
             show_q1(prof, a.host_gpu)
-            if not a.dry_run:
-                import_power(pkg, prof, a.out)
-        except (SystemExit, zipfile.BadZipFile, KeyError, ValueError, TypeError, OverflowError) as e:
+            import_power(pkg, prof, a.out, staging, a.dry_run)
+        except (OSError, SystemExit, zipfile.BadZipFile, KeyError, ValueError, TypeError, OverflowError) as e:
+            row["error"] = str(e)
             print(f"✗ {os.path.basename(p.rstrip('/'))}：{e}"); continue
         bp = next(iter(prof.get("buildProps", {}).values()), {})
         mkt = (prof.get("values") or {}).get("marketName", "") or (prof.get("values") or {}).get("model", "")
@@ -1384,15 +1498,14 @@ def main():
               + (" ⚠CPU不同代" if prof.get("cpuMismatch") else "") + (" " + fallback if fallback else ""))
         if len(prof.get("cameras") or []) > 32:
             print(f"⚠ {prof['id']} 镜头数量超过 32，启动时只会保留基础前后摄")
-        if a.dry_run:
-            continue
-        os.makedirs(os.path.join(a.out, "models"), exist_ok=True)
-        with open(os.path.join(a.out, "models", prof["id"] + ".json"), "w", encoding="utf-8") as fh:
-            json.dump(prof, fh, ensure_ascii=False, indent=2); fh.write("\n")
-        if cpu:
-            os.makedirs(os.path.join(a.out, "cpu"), exist_ok=True)
-            with open(os.path.join(a.out, "cpu", prof["id"] + ".json"), "w", encoding="utf-8") as fh:
-                json.dump(cpu, fh, ensure_ascii=False, sort_keys=True); fh.write("\n")
+        row.update(id=prof["id"], targets=store_targets(prof),
+                   blocked=(prof.get("q1Validation") or {}).get("blocked", []))
+        groups.setdefault(prof["id"], []).append((prof, cpu, row))
+    publish_models(a, groups, staging)
+    if a.result_json:
+        publish_json(a.result_json, results)
+    if all(r["state"] == "rejected" for r in results):
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":

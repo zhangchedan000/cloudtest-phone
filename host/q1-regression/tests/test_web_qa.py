@@ -199,17 +199,21 @@ class BrowserQA(unittest.TestCase):
 
     def test_profile_without_apk(self):
         frame=dict(readback=dict(pixels=16384,changed=0,errors=0,different=0,control=1,maxTexture=8192),
-                   png=dict(frames=5,mismatches=0))
+                   png=dict(frames=8,mismatches=0),pageGrid=dict(detected=256,unexpected=0,repeat=0,residual=0))
         for limit,count in [(16384,2),(8192,0),(None,0)]:
             result={'warnings':[]}
             profile={'gpu':{'glParams':{'MAX_TEXTURE_SIZE':limit}}}
-            qa.check_web_graphics(dict(webgl=frame,webgl2=frame),{},result,profile)
+            report={}
+            observed=dict(frame,context=dict(renderer=9,version='WebGL  1',details='a'*201,other='discard'))
+            qa.check_web_graphics(dict(webgl=observed,webgl2=frame),report,result,profile)
+            self.assertEqual(report['contexts']['webgl']['context'],dict(version='WebGL 1',details='a'*200))
+            self.assertEqual(report['contexts']['webgl2']['context'],{})
             self.assertEqual(len(result['warnings']),count)
 
     def test_independent_graphics_verdicts(self):
-        for bad in ('none','missing','boolean','repeat','png','control','decode'):
+        for bad in ('none','missing','boolean','repeat','png','control','decode','grid','residual','gridMissing'):
             entry=lambda:dict(readback=dict(pixels=16384,changed=0,errors=0,different=1,control=1,maxTexture=8192),
-                              png=dict(frames=5,mismatches=0))
+                              png=dict(frames=8,mismatches=0),pageGrid=dict(detected=256,unexpected=0,repeat=0,residual=0))
             payload={'webgl':entry(),'webgl2':entry()}
             result={'nativeGraphics':{'declaredMaxTexture':16384},'warnings':[]}
             out={}
@@ -217,6 +221,9 @@ class BrowserQA(unittest.TestCase):
             if bad=='boolean':payload['webgl2']['readback']['errors']=False
             if bad=='repeat':payload['webgl2']['readback']['changed']=1
             if bad=='control':payload['webgl2']['readback']['control']=0
+            if bad=='grid':payload['webgl2']['pageGrid']['repeat']=False
+            if bad=='residual':payload['webgl2']['pageGrid']['residual']=1
+            if bad=='gridMissing':del payload['webgl2']['pageGrid']
             if bad=='png':payload['webgl2']['png']['mismatches']=1
             if bad=='decode':payload['webgl2']['png']['error']='decode'
             if bad=='none':
@@ -226,5 +233,5 @@ class BrowserQA(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError,'WebGL 2'):
                     qa.check_web_graphics(payload,out,result)
             self.assertEqual(out['contexts']['webgl']['readState'],'passed')
-            self.assertEqual(out['contexts']['webgl2']['readState']=='passed',bad in ('none','png','decode'))
+            self.assertEqual(out['contexts']['webgl2']['readState']=='passed',bad in ('none','png','decode','grid','residual','gridMissing'))
             self.assertEqual(out['contexts']['webgl2']['pngState']=='passed',bad not in ('missing','png','decode'))

@@ -6,7 +6,7 @@
 # 要的东西：宿主机 /dev/mpp_service、/dev/rga（RK3588 都有，管家的特权容器里能看到）；dobox 镜像（mytos/dobox:Q<版本>…）。
 # 做法：把 dobox vendor 里的 android.hardware.media.c2@1.1-service + 它依赖、而我们镜像 vendor 里没有的库（自动按 ELF 依赖算）、
 # 启动脚本、seccomp 策略、media_codecs*.xml 叠到镜像 /vendor 上，补一条 VINTF 声明（hidl media.c2@1.1 IComponentStore/default）。
-# 原镜像留成 <镜像>-orig-hwc；镜像加标签 prism.hwcodec=<版本>；同版本重复跑会跳过，旧版本的从 -orig-hwc 重做。
+# 原镜像留成 <镜像>-orig-hwc；镜像加标签 prism.hwcodec=<版本>；同版本重复跑会跳过，发现旧标签先停下核对文件摘要。
 #
 # ⚠️ 一定要 debug.c2.use_dmabufheaps=1：我们是特权容器，看得到 /dev/ion（魔云腾内核的老分配接口），
 # Codec2 一见 /dev/ion 就用它分配输出缓冲，硬件写完 CPU 缓存不同步 → 关键帧大半是 0、解不出画面（踩坑 #133）。
@@ -22,16 +22,15 @@ HWC_VER=3
 # 第 3 版（踩坑 #261）：编解码服务本体 + libcodec2_rk_store/component 换成自己用开源码编的（host/codec2/build.sh 产出，
 # 放 $PP_BUILD/c2own/），不再用 dobox 编的那份（开机启动时崩，锁住全部硬件照样崩）。libmpp/librga 等仍取 dobox。
 OWN=${HWC_OWN:-$B/c2own}
+cur=$(docker image inspect -f '{{index .Config.Labels "prism.hwcodec"}}' "$img" 2>/dev/null || true)
+[ "$cur" = "$HWC_VER" ] && { log "$img 已经有硬件编解码（第 $HWC_VER 版），跳过"; exit 0; }
+if [ -n "$cur" ] && [ "$cur" != "<no value>" ]; then
+  die "标签与现用版本不同，请先核对组件及后续层。未自动回退至历史底包"
+fi
 for f in android.hardware.media.c2@1.1-service libcodec2_rk_store.so libcodec2_rk_component.so; do
   [ -f "$OWN/$f" ] || die "缺自编的 $OWN/$f（先在 ARM64 编译机跑 host/codec2/build.sh，把 out/ 里这 3 个文件拷到 $OWN/）"
 done
-cur=$(docker image inspect -f '{{index .Config.Labels "prism.hwcodec"}}' "$img" 2>/dev/null || true)
-[ "$cur" = "$HWC_VER" ] && { log "$img 已经有硬件编解码（第 $HWC_VER 版），跳过"; exit 0; }
 base=$img
-if [ -n "$cur" ] && [ "$cur" != "<no value>" ]; then
-  docker image inspect "$img-orig-hwc" >/dev/null 2>&1 || die "$img 是旧版硬件编解码（$cur），但找不到原镜像 $img-orig-hwc"
-  base=$img-orig-hwc; log "$img 是旧版（$cur），从 $base 重做"
-fi
 command -v debugfs >/dev/null || die "缺 debugfs（apk add e2fsprogs-extra）"
 
 # 1) dobox vendor（缓存在 $B/dobox<ver>-vendor）

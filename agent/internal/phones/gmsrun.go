@@ -125,7 +125,7 @@ func (s *Service) beginGMS(p store.Phone, apply bool) {
 		go func() { defer close(done); s.checkGMS(r) }()
 		auditDone := make(chan struct{})
 		go func() { defer close(auditDone); s.monitorStore(r, p) }()
-		s.watchGMS(r)
+		s.watchGMS(r, apply)
 		<-auditDone
 		<-done
 	}()

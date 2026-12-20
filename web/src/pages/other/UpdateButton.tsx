@@ -111,10 +111,10 @@ export function UpdateButton() {
         : <div>
           <div>当前版本：<b>{board?.current || '?'}</b>{board?.latest && <>　最新版本：<b>{board.latest}</b></>}</div>
           <div style={{ margin: '4px 0 8px', color: board?.canUpdate ? 'var(--fb-accent)' : undefined }} className={board?.canUpdate ? '' : 'pp-muted'}>
-            {board?.canUpdate ? '有新版本，可以升级。' : (board?.note || '已是最新版本。')}
+            {board?.note || (board?.canUpdate ? '可切换到已发布版本。' : '尚未取得版本信息。')}
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
-            <Button type="primary" icon={<CloudDownloadOutlined />} loading={boardLoading} disabled={!board?.canUpdate} onClick={startBoard}>升级板子</Button>
+            <Button type="primary" icon={<CloudDownloadOutlined />} loading={boardLoading} disabled={!board?.canUpdate} onClick={startBoard}>{board?.note?.includes('测试版') ? '切回正式版' : '升级板子'}</Button>
             <Button onClick={refreshBoard} loading={boardLoading}>重新检查</Button>
           </div>
           <div className="pp-muted pp-small" style={{ marginTop: 8 }}>只换管家程序（管理界面跟着更新），不动手机、代理、数据。新版本起不来会自动换回旧的。</div>

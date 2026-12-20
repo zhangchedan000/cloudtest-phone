@@ -37,7 +37,7 @@ async function sample(kind){
    images.push([a,url]);
    return a;
  }
- function chart(control){
+ function chart(control,grid=false){
    gl.enable(gl.SCISSOR_TEST);
    colors.forEach(([r,g,b],i)=>{
      gl.scissor(i%2*64,Math.floor(i/2)*64,64,64);
@@ -45,6 +45,15 @@ async function sample(kind){
    });
    if(control){
      gl.scissor(18,31,1,1);gl.clearColor(44/255,96/255,177/255,1);gl.clear(gl.COLOR_BUFFER_BIT);
+   }
+   if(grid){
+     // Draw the local QA fixture into the framebuffer, never edit a readback.
+     for(let y=4;y<W;y+=8)for(let x=4;x<W;x+=8){
+       const [r,g,b]=colors[(x>>6)+2*(y>>6)];
+       gl.scissor(x,y,1,1);
+       gl.clearColor((r^1)/255,g/255,b/255,1);
+       gl.clear(gl.COLOR_BUFFER_BIT);
+     }
    }
    gl.disable(gl.SCISSOR_TEST);
    return read();
@@ -64,6 +73,17 @@ async function sample(kind){
    }
    if(max>0)result.different++;
    if(max>1)result.errors++;
+ }
+ const pageGrid={detected:0,unexpected:0,repeat:0,residual:0};
+ const on=chart(false,true),again=chart(false,true),off=chart(false);
+ for(let j=0;j<N*4;j++){
+   const x=(j>>2)%W,y=Math.floor(j/(4*W));
+   const expected=j%4===0 && x%8===4 && y%8===4 ? 1 : 0;
+   const delta=first[j]^on[j];
+   if(delta)pageGrid.detected++;
+   if(delta!==expected)pageGrid.unexpected++;
+   if(on[j]!==again[j])pageGrid.repeat++;
+   if(first[j]!==off[j])pageGrid.residual++;
  }
  const p=gl.createProgram();
  function shader(type,src){
@@ -107,7 +127,15 @@ async function sample(kind){
      png.frames++;
    }
  }catch(e){png.error='decode'}
- return {readback:result,png};
+ // Query only after rendering. Missing or masked metadata cannot fail a pixel test.
+ const context={};
+ try{
+   context.version=String(gl.getParameter(gl.VERSION)).slice(0,120);
+   context.renderer=String(gl.getParameter(gl.RENDERER)).slice(0,120);
+   const ext=gl.getExtension('WEBGL_debug_renderer_info');
+   if(ext)context.details=String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)).slice(0,200);
+ }catch(e){}
+ return {readback:result,png,pageGrid,context};
 }
 (async()=>{
  const data={};
@@ -138,7 +166,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
   self.wfile.write(body)
  def do_POST(self):
   n=int(self.headers.get('Content-Length','0'))
-  if self.path!='/'+key or not 1<=n<=2048:return self.send_error(400)
+  if self.path!='/'+key or not 1<=n<=8192:return self.send_error(400)
   data=self.rfile.read(n)
   self.send_response(204);self.end_headers()
   print(data.hex(),flush=True)
@@ -356,8 +384,20 @@ def check_web_graphics(data, report, result, profile=None):
         read_ok = (len(pixels)==6 and pixels['pixels']==16384 and pixels['different']<=16384
                    and pixels['maxTexture']>=128 and pixels['errors']==pixels['changed']==0
                    and pixels['control']==1 and not raw.get('error') and not entry.get('error'))
-        png_ok = (exported==dict(frames=5,mismatches=0) and not png.get('error') and not entry.get('error'))
-        report.setdefault('contexts', {})[key] = dict(readback=pixels,png=exported,
+        grid=metrics(entry.get('pageGrid'),('detected','unexpected','repeat','residual'))
+        grid_ok=grid==dict(detected=256,unexpected=0,repeat=0,residual=0) and not entry.get('error')
+        grid['state']='passed' if grid_ok else 'failed'
+        if not grid_ok:
+            failures.append(label+' 本地网页绘制对照')
+        png_ok = (exported==dict(frames=8,mismatches=0) and not png.get('error') and not entry.get('error'))
+        raw_context=entry.get('context')
+        context={}
+        if isinstance(raw_context,dict):
+            for field in ('version','renderer','details'):
+                s=raw_context.get(field)
+                if isinstance(s,str) and s.strip():
+                    context[field]=' '.join(s.split())[:200]
+        report.setdefault('contexts', {})[key] = dict(readback=pixels,png=exported,pageGrid=grid,context=context,
             readState='passed' if read_ok else 'failed',pngState='passed' if png_ok else 'failed')
         if not read_ok:
             failures.append(label+' 绘制或像素回读')

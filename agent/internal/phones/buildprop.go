@@ -84,12 +84,11 @@ func (s *Service) imageBuildProps(ctx context.Context, image string) (string, er
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	tmp := "pp-buildprop-" + strings.TrimPrefix(strings.TrimSpace(id), "sha256:")[:12]
-	_, _ = s.run.Run(ctx, "docker", "rm", "-f", tmp)
-	if out, err := s.run.Run(ctx, "docker", "create", "--name", tmp, image); err != nil {
-		return "", fmt.Errorf("取镜像 build.prop：%v %s", err, out)
+	tmp, closeReader, err := s.openImageReader(ctx, id)
+	if err != nil {
+		return "", err
 	}
-	defer s.run.Run(context.Background(), "docker", "rm", "-f", tmp)
+	defer closeReader()
 	for i, f := range buildPropFiles {
 		if out, err := s.run.Run(ctx, "docker", "cp", tmp+":"+f.path, filepath.Join(dir, fmt.Sprint(i))); err != nil && !f.dropRedroid {
 			return "", fmt.Errorf("取镜像 %s：%v %s", f.path, err, out)

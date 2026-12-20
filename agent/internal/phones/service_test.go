@@ -96,6 +96,9 @@ func (r *fakeRunner) Run(_ context.Context, name string, args ...string) (string
 	r.mu.Lock()
 	r.calls = append(r.calls, name+" "+strings.Join(args, " "))
 	r.mu.Unlock()
+	if name == "tar" && len(args) >= 5 && args[3] == "-cpf" {
+		return "", os.WriteFile(args[4], []byte("fixture"), 0600)
+	}
 	if len(args) >= 3 && args[2] == "getprop" {
 		return "1", nil
 	}

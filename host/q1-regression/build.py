@@ -1,4 +1,7 @@
-import struct,zipfile
+import struct,zipfile,sys
+plain=sys.argv[1:]==['--chart']
+if sys.argv[1:] and not plain:raise SystemExit('usage: build.py [--chart]')
+package='test.qphone.chart' if plain else 'test.qphone.qa'
 def enc(fmt,*vals):return struct.pack('<'+fmt,*vals)
 def chunk(t,h,b):return enc('HHI',t,8+len(h),8+len(h)+len(b))+h+b
 strings=['name','exported','minSdkVersion','targetSdkVersion','versionCode','debuggable']
@@ -22,11 +25,11 @@ def cl(k):
  global xml
  xml+=node(0x103,enc('II',idx(None),idx(k)))
 def single(k,**kw):op(k,**kw);cl(k)
-op('manifest',package='test.qphone.qa',versionCode=1)
+op('manifest',package=package,versionCode=1)
 single('uses-sdk',minSdkVersion=29,targetSdkVersion=34)
-for k in 'CAMERA RECORD_AUDIO BLUETOOTH_CONNECT BLUETOOTH_SCAN BLUETOOTH_ADVERTISE ACTIVITY_RECOGNITION NFC'.split():single('uses-permission',name='android.permission.'+k)
+for k in [] if plain else 'CAMERA RECORD_AUDIO BLUETOOTH_CONNECT BLUETOOTH_SCAN BLUETOOTH_ADVERTISE ACTIVITY_RECOGNITION NFC'.split():single('uses-permission',name='android.permission.'+k)
 op('application')
-op('activity',name='test.qphone.qa.Main',exported=True)
+op('activity',name=package+('.Chart' if plain else '.Main'),exported=True)
 cl('activity');cl('application');cl('manifest')
 xml+=node(0x101,ns)
 sdata=b'';offs=b''

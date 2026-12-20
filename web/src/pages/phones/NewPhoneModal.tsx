@@ -71,7 +71,7 @@ export function NewPhoneModal({ open, onClose, presetHostId, presetName }: { ope
       const phone: Phone = {
         id: `ph-${Date.now().toString(36)}-${i}`, name: v.count > 1 ? `${v.name}-${String(i + 1).padStart(2, '0')}` : v.name,
         hostId: v.hostId, status: 'stopped', androidVersion: v.androidVersion, modelId: v.modelId, proxyId: v.proxyId, groupId: v.groupId,
-        gapps: v.gapps && gappsOK, createdAt: new Date().toISOString(), fields
+        gapps: !!host?.storeOnly || (v.gapps && gappsOK), createdAt: new Date().toISOString(), fields
       }
       checkPhone({ phone, model, proxy: ws.proxies.filter(same).find((p) => p.id === v.proxyId), host, others: ws.phones.filter(same) })
       const created = await ws.addPhone(phone)
@@ -113,8 +113,8 @@ export function NewPhoneModal({ open, onClose, presetHostId, presetName }: { ope
             <Form.Item label="安卓版本（镜像）" name="androidVersion" extra={verOffModel ? `这款机型出厂是 Android ${model?.androidVersions?.join('/')}，选更高版本相当于「升级后」，部分数据用兜底，原生版最稳。` : undefined}><Select options={availVers.map((v) => ({ value: v, label: `Android ${v}${model?.androidVersions?.includes(v) ? '（机型原生）' : ''}` }))} /></Form.Item>
           </div>
           {gpuWarn && <Alert type="error" showIcon title="这个机型的显卡和机器对不上，会露馅" className="pp-alert" />}
-          <Form.Item name="gapps" valuePropName="checked" className="pp-newphone-gapps" extra={gappsOK ? '开机带谷歌服务（GMS / Play 商店），可登谷歌账号。镜像较大、开机稍慢。' : '这台机器没装当前安卓版本的谷歌服务镜像（在服务器上运行 host/build-gapps-image.sh 生成）。'}>
-            <Checkbox disabled={!gappsOK}>带谷歌服务（GMS / Play 商店）</Checkbox>
+          <Form.Item name="gapps" valuePropName="checked" className="pp-newphone-gapps" extra={host?.storeOnly ? '此板仅提供带商店版本。' : gappsOK ? '开机带谷歌服务（GMS / Play 商店），可登谷歌账号。镜像较大、开机稍慢。' : '这台机器没装当前安卓版本的谷歌服务镜像（在服务器上运行 host/build-gapps-image.sh 生成）。'}>
+            <Checkbox disabled={!gappsOK || host?.storeOnly}>带谷歌服务（GMS / Play 商店）</Checkbox>
           </Form.Item>
         </section>
         <section className="pp-formblock">

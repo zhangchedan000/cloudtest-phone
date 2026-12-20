@@ -26,6 +26,12 @@ export function useAgentUpgrade() {
           return
         }
         void api.updateStatus().then((s) => {
+          if (!s.upgrading && s.current === r.from && s.current !== r.to) {
+            window.clearInterval(poll.current)
+            setUpgrading(false)
+            message.error('升级未完成，仍在运行原版本，请检查管家升级日志')
+            return
+          }
           if (s.current && s.current === r.to) { window.clearInterval(poll.current); message.success('升级完成，正在刷新…'); setTimeout(() => window.location.reload(), 1200) }
         }).catch(() => { /* 管家重启中，连不上是正常的 */ })
       }, 3000)

@@ -1,7 +1,10 @@
 package phones
 
 import (
+	"bytes"
+	"crypto/sha256"
 	_ "embed"
+	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -40,8 +43,16 @@ func (s *Service) WriteBuiltinPreinstalls() {
 			continue
 		}
 		dst := filepath.Join(dir, name)
-		if old, err := os.ReadFile(dst); err == nil && len(old) == len(data) {
-			continue // 大小一样认为没变（preinstall 的 key 也是按大小，升级看大小）
+		if old, err := os.ReadFile(dst); err == nil {
+			if bytes.Equal(old, data) {
+				continue
+			}
+			// A locally supplied replacement must never be overwritten by an agent restart.
+			if name != "pp-msa.apk" || fmt.Sprintf("%x", sha256.Sum256(old)) != "7bd66a01d6ee0ec22f3a76cf33ef7cd0f737493676770a2070b9b8a5b9a74440" {
+				continue
+			}
+		} else if !os.IsNotExist(err) {
+			continue
 		}
 		tmp := dst + ".tmp"
 		if os.WriteFile(tmp, data, 0o644) == nil {

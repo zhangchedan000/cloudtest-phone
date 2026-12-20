@@ -39,7 +39,7 @@ arch=$(uname -m)
 [ "$arch" = "aarch64" ] && good "架构" "$arch (ARM64)" || fail "架构" "$arch 不是 ARM64"
 
 # 3. 内核版本（cnflysky 要 5.10 或 6.1）
-kr=$(uname -r)
+kr=$(awk 'NR==1 {print $3}' /proc/version)
 case "$kr" in 5.10.*|6.1.*) good "内核" "$kr（redroid 支持的版本）" ;; *) note "内核" "$kr —— cnflysky 推荐 5.10 或 6.1，其它版本可能缺 GPU/binder 支持" ;; esac
 
 # 4. 真 Mali GPU 驱动（最关键——这是 beat 软件渲染的根本）

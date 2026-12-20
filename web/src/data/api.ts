@@ -86,6 +86,7 @@ export interface HostInfo {
   devHost: boolean
   maxRunning: number
   androidVersions: number[]
+  storeOnly?: boolean
   gappsVersions?: number[]
   system?: Record<string, unknown>
   network?: boolean
@@ -259,21 +260,23 @@ export function upload(path: string, file: File, onProgress?: (percent: number) 
   })
 }
 
-export interface ModelImportResult { output: string[]; builtin: number; local: number }
+export interface ModelImportResult { items?: {file:string; id?:string;state:string;changes?:string[];error?:string;targets?:number[];blocked?:string[]}[]; output: string[]; builtin: number; local: number }
 
 /** 导入机型包（我们采集的 / 魔云腾的 zip，可以多个）到这台服务器的本地机型库。 */
-export async function importModels(files: File[], serverId?: string): Promise<ModelImportResult> {
+export async function importModels(files: File[], serverId?: string, mode = ''): Promise<ModelImportResult> {
   const form = new FormData()
+  form.append('mode',mode)
   for (const f of files) form.append('file', f)
   let response: Response
   try {
-    response = await fetch(apiUrl('/models/import', serverId), { method: 'POST', headers: authHeaders('/models/import', serverId), body: form })
+    const endpoint = mode ? '/models/import-v2' : '/models/import'
+    response = await fetch(apiUrl(endpoint, serverId), { method: 'POST', headers: authHeaders(endpoint, serverId), body: form })
   } catch {
     throw new ApiError('上传失败：连不上管家程序', 0)
   }
   const data = await response.json().catch(() => ({})) as Partial<ModelImportResult> & { error?: string }
   if (!response.ok) throw new ApiError([data.error ?? `导入失败（${response.status}）`, ...(data.output ?? [])].join('\n'), response.status)
-  return { output: data.output ?? [], builtin: data.builtin ?? 0, local: data.local ?? 0 }
+  return { items:data.items, output: data.output ?? [], builtin: data.builtin ?? 0, local: data.local ?? 0 }
 }
 
 /** 批量结果：每台一条。 */

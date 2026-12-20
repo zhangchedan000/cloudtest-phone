@@ -1,7 +1,7 @@
 # 板子部署配置（魔云腾 Q1 / RK3588，Alpine）
 
 这是把板子跑成「云测机正式板」用到的**宿主机系统级配置**（OpenRC 服务、local.d 开机脚本、sysctl、风扇温控）。
-脚本在 `host/*.sh`、管家二进制在 `tools/dist/`、安卓镜像走 `docker load`（见 `docs/上板流程.md` 顶部「换新板快速流程」）。
+脚本在 `host/*.sh`、管家二进制在 `tools/dist/`、安卓镜像走 `docker load`（见 [Q1 V2](../../docs/Q1-V2.md)）。
 这里补的是那套**系统配置文件**，照着 Alpine 板子的真实文件布局放。
 
 ## 日常更新 / 体检（推荐）
@@ -16,7 +16,7 @@ sh /tmp/pp-install.sh --check  # 只体检不改
 
 ## 新板子第一次装（推荐）
 
-老板子：`sh host/board/export-dist.sh` → 拷 `/mmc/pp-dist` 到新板 → 新板：`sh host/board/bootstrap.sh`（先 `--check`）。详见 `docs/上板流程.md` 开头。
+两套商店镜像使用独立候选目录。请参阅 [Q1 V2 换板与回归](../../docs/Q1-V2.md)，通过校验后再设置 PP_DIST。
 
 ## 一键铺到新板子（手动方式，bootstrap.sh 出问题时参考）
 

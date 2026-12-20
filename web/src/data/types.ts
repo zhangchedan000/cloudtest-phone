@@ -106,7 +106,7 @@ export interface Phone {
   netFrozen?: boolean
   fields: Record<string, FieldSetting>
   /** 管家程序返回：开机后设置（时区、语言）的结果。 */
-  settings?: { state: 'pending' | 'applied' | 'failed'; applied?: string[]; error?: string }
+  settings?: { state: 'pending' | 'applied' | 'failed'; applied?: string[]; notices?: string[]; error?: string }
   /** 这台挂的所有代理（可以随时切换）；proxyId 是当前在用的那个。 */
   proxyIds?: string[]
   /** 管家程序返回：容器网段里的 IP（服务器内部地址，ADB 经 SSH 隧道连它）。 */
@@ -190,5 +190,6 @@ export interface Host {
   /** 这台机器装了哪些安卓版本的镜像。 */
   androidVersions?: number[]
   /** 这台机器装了哪些安卓版本的「谷歌服务」镜像（带 GMS / Play 商店）；空 = 不支持谷歌服务。 */
+  storeOnly?: boolean
   gappsVersions?: number[]
 }

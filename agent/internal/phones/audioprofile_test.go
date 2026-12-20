@@ -132,7 +132,7 @@ func TestAudioImportReload(t *testing.T) {
 		{`{"driverName":"Lab Two","author":"B","microphones":[{"description":"Mic B","maxSpl":125}]}`, "Lab Two\nB\n0 0 0 ? 125 ? Mic B\n", true},
 	} {
 		input := `{"id":"test-audio","values":{"model":"Sample"},"audio":` + tc.audio + `}`
-		res, err := svc.ImportModels(context.Background(), map[string][]byte{"sample.json": []byte(input)})
+		res, err := svc.ImportModelsMode(context.Background(), map[string][]byte{"sample.json": []byte(input)}, "replace")
 		if err != nil || res.Local != 1 {
 			t.Fatalf("%v %v", err, res)
 		}

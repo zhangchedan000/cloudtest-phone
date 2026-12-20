@@ -11,6 +11,9 @@ void *dlsym(void *h, const char *n) { return 0; }
 int open(const char *p, int f, ...) { return -1; }
 long read(int fd, void *b, unsigned long n) { return -1; }
 int close(int fd) { return -1; }
+int getpid(void) { return -1; }
+int gettid(void) { return -1; }
+char *getenv(const char *name) { return 0; }
 EOF
 for arch in arm64:aarch64-linux-android29 arm:armv7a-linux-androideabi29; do
 	name=${arch%%:*}; target=${arch#*:}

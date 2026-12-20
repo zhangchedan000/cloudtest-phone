@@ -161,9 +161,14 @@ func (s *Service) sampleGMS(r *gmsRun) NetStatus {
 	return n
 }
 
-func (s *Service) watchGMS(r *gmsRun) {
+func (s *Service) watchGMS(r *gmsRun, initializing bool) {
+	start := time.Now()
+	reconnect := wifiRecovery{enabled: initializing}
 	for r.ctx.Err() == nil {
 		n := s.sampleGMS(r)
+		if reconnect.due(n, time.Since(start)) {
+			s.retryInitialWifi(r, n)
+		}
 		delay := 15 * time.Second
 		if n.OK {
 			delay = 90 * time.Second

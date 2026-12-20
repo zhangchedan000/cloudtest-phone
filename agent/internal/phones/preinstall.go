@@ -2,6 +2,7 @@ package phones
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,10 +20,10 @@ import (
 //   - 子目录（里头放 base.apk + split_*.apk）= 分包应用（如 Chrome，谷歌现在都是分包），
 //     整组用安装会话（install-create/write/commit）一起装——单个 pm install 装不了分包。
 //
-// 装过的记在手机里的 /data/local/pp-preinstalled（一行一个「名字 大小」）：
+// 装过的记在手机里的 /data/local/pp-preinstalled（按名称记录分包集合和内容摘要）：
 //   - 重置 / 刷机会清空 /data，记录跟着没了，所以会重新装；
 //   - 用户自己在手机里卸载了，不会被装回来；
-//   - 目录里换了新版本（文件名或大小变了），下次开机会装新版本（覆盖升级）。
+//   - 目录里换了新版本（内容或分包名称变化），下次开机会装新版本（覆盖升级）。
 // 2026-11-15 用户要求：每台都预装 Chrome（纯净版安卓没有浏览器，手机里没法自己下载 APK）。
 // 2026-11-30 Chrome 从 Play 下来是分包，加了分包安装支持（踩坑 #178 续⑥）。
 
@@ -32,9 +33,11 @@ func (s *Service) preinstallDir() string { return filepath.Join(s.cfg.DataDir, "
 
 // preinstallItem 一个要预装的东西：单个 apk，或一组分包（base + split_*）。
 type preinstallItem struct {
-	name  string   // 记录名（文件名或子目录名）
-	key   string   // 记录键「名字 总大小」，变了就重装（覆盖升级）
-	files []string // apk 绝对路径；1 个 = 单包，多个 = 分包
+	name      string // 记录名（文件名或子目录名）
+	singleSHA string
+	legacy    string // v1 名称和大小
+	key       string
+	files     []string // apk 绝对路径；1 个 = 单包，多个 = 分包
 }
 
 // preinstallItems 预装目录里要装的东西（按名字排序）。
@@ -54,9 +57,9 @@ func (s *Service) preinstallItems() ([]preinstallItem, error) {
 				continue
 			}
 			items = append(items, preinstallItem{
-				name:  e.Name(),
-				key:   fmt.Sprintf("%s %d", e.Name(), info.Size()),
-				files: []string{filepath.Join(s.preinstallDir(), e.Name())},
+				name:   e.Name(),
+				legacy: fmt.Sprintf("%s %d", e.Name(), info.Size()),
+				files:  []string{filepath.Join(s.preinstallDir(), e.Name())},
 			})
 			continue
 		}
@@ -66,13 +69,28 @@ func (s *Service) preinstallItems() ([]preinstallItem, error) {
 				continue
 			}
 			items = append(items, preinstallItem{
-				name:  e.Name(),
-				key:   fmt.Sprintf("%s %d", e.Name(), size),
-				files: apks,
+				name:   e.Name(),
+				legacy: fmt.Sprintf("%s %d", e.Name(), size),
+				files:  apks,
 			})
 		}
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].name < items[j].name })
+	for i := range items {
+		it := &items[i]
+		h := sha256.New()
+		for _, path := range it.files {
+			digest, err := payloadHash(path)
+			if err != nil {
+				return nil, err
+			}
+			if len(it.files) == 1 {
+				it.singleSHA = digest
+			}
+			fmt.Fprintf(h, "%q:%s\n", filepath.Base(path), digest)
+		}
+		it.key = fmt.Sprintf("v2:%x %x", it.name, h.Sum(nil))
+	}
 	return items, nil
 }
 
@@ -108,6 +126,20 @@ func apksInDir(dir string) (files []string, size int64, err error) {
 
 // preinstall 在已开机的手机上装还没装过的预装应用。返回装上的名字和问题（问题不影响开机）。
 func (s *Service) preinstall(ctx context.Context, id string) (installed, problems []string) {
+	return s.installDefaults(ctx, id, false, nil)
+}
+
+// Only the exact legacy artifacts are affected. A user file with the same name is independent.
+func optionalInstall(it preinstallItem) string {
+	switch {
+	case it.name == "pp-msa.apk" && it.singleSHA == "7bd66a01d6ee0ec22f3a76cf33ef7cd0f737493676770a2070b9b8a5b9a74440":
+		return "pp-msa.apk 为旧版可选组件，需要时请手动安装并处理系统确认"
+	case it.name == "pp-ime.apk" && it.singleSHA == "5a3c0be3d3ceab576dade9802f0d45068dac087f6d6e5978f0dbef7d5230b65c":
+		return "旧版 pp-ime.apk 已停止自动安装，保留原件"
+	}
+	return ""
+}
+func (s *Service) installDefaults(ctx context.Context, id string, storeEdition bool, notes *[]string) (installed, problems []string) {
 	items, err := s.preinstallItems()
 	if err != nil {
 		return nil, []string{"读预装目录失败：" + err.Error()}
@@ -121,18 +153,34 @@ func (s *Service) preinstall(ctx context.Context, id string) (installed, problem
 		// 没有记录文件 = 一个都没装过（出错时输出里是 "No such file" 的报错，不能当成记录，否则会误判成不是新手机）
 		done = ""
 	}
-	have := map[string]bool{}
+	last := map[string]string{}
 	for _, line := range strings.Split(done, "\n") {
-		have[strings.TrimSpace(line)] = true
+		if i := strings.LastIndexByte(line, ' '); i > 0 {
+			last[line[:i]] = line
+		}
 	}
-	verifierOff := false
+	mark := func(it preinstallItem) {
+		if _, err := s.run.Run(ctx, "docker", "exec", name, "sh", "-c", "echo "+shellQuote(it.key)+" >> "+preinstallMarker); err != nil {
+			problems = append(problems, "写预装记录失败 "+it.name)
+		}
+	}
 	for _, it := range items {
-		if have[it.key] {
+		prev := last[strings.Fields(it.key)[0]]
+		if prev == it.key {
 			continue
 		}
-		if !verifierOff {
-			verifierOff = true
-			defer s.adbVerifierOff(ctx, name)()
+		// 首次迁移无法判断用户是否主动卸载。只登记基线，不强制补装。
+		if prev == "" && last[it.name] == it.legacy {
+			mark(it)
+			continue
+		}
+		if storeEdition {
+			if reason := optionalInstall(it); reason != "" {
+				if notes != nil {
+					*notes = append(*notes, reason)
+				}
+				continue
+			}
 		}
 		var perr error
 		ictx, cancel := context.WithTimeout(ctx, preinstallTimeout)
@@ -146,7 +194,7 @@ func (s *Service) preinstall(ctx context.Context, id string) (installed, problem
 			problems = append(problems, fmt.Sprintf("预装 %s 失败：%v", it.name, perr))
 			continue
 		}
-		_, _ = s.run.Run(ctx, "docker", "exec", name, "sh", "-c", "echo "+shellQuote(it.key)+" >> "+preinstallMarker)
+		mark(it)
 		installed = append(installed, it.name)
 	}
 	if len(installed) > 0 && strings.TrimSpace(done) == "" {
@@ -157,29 +205,6 @@ func (s *Service) preinstall(ctx context.Context, id string) (installed, problem
 
 // preinstallTimeout 一个预装应用最多装多久（Chrome 分包 240MB 也就几十秒）。超时算这一个装失败，不把开机后设置整个卡住。
 var preinstallTimeout = 3 * time.Minute
-
-// adbVerifierOff 装预装应用前暂时关掉「通过 ADB 安装时验证应用」，返回改回原样的函数。
-// 谷歌版手机的 Play 保护会把我们的 OAID 组件（targetSdk 25，为兼容 MSA SDK 故意的）当「为旧版安卓构建的不安全应用」
-// 拦下并弹窗等人点，pm install 就一直不返回，开机后设置卡在「进行中」、手机一直显示开机中，画面 / AI 全用不了（踩坑 #212）。
-// 原来没设过（null）就删掉这个设置，和真机出厂一样；没有谷歌服务的手机这个设置本来就不起作用，改了也无害。
-func (s *Service) adbVerifierOff(ctx context.Context, name string) func() {
-	const key = "verifier_verify_adb_installs"
-	orig, err := s.run.Run(ctx, "docker", "exec", name, "settings", "get", "global", key)
-	if err != nil {
-		return func() {}
-	}
-	orig = strings.TrimSpace(orig)
-	_, _ = s.run.Run(ctx, "docker", "exec", name, "settings", "put", "global", key, "0")
-	return func() {
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer cancel()
-		if orig == "" || orig == "null" {
-			_, _ = s.run.Run(rctx, "docker", "exec", name, "settings", "delete", "global", key)
-		} else {
-			_, _ = s.run.Run(rctx, "docker", "exec", name, "settings", "put", "global", key, orig)
-		}
-	}
-}
 
 // preinstallOne 装单个 apk。
 func (s *Service) preinstallOne(ctx context.Context, name, local string) error {

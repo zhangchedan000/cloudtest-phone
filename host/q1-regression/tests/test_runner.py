@@ -14,6 +14,29 @@ class Checks(unittest.TestCase):
   self.ctx['root']=P.cwd()
  def tearDown(self):
   os.chdir(self.cwd);self.tmp.cleanup()
+ def test_upload_choice(self):
+  fn=self.ctx['qa_share_choice']
+  app='test.qphone.qa'
+  def node(text):
+   return '<node package="com.android.vending" text="'+text+'"/>'
+  xml='<hierarchy>'+''.join(map(node,['Google Play Protect','要傳送應用程式進行安全檢查嗎？', app,'Play Protect 無法識別此應用程式。為保障你和其他使用者，請將應用程式傳送給 Google 進行安全檢查。']))
+  for label in ('一律傳送不明應用程式','這次傳送','不要傳送'):
+   xml+='<node package="com.android.vending" clickable="true" enabled="true" bounds="[4,8][8,12]">'+node(label)+'</node>'
+  xml+='</hierarchy>'
+  self.assertEqual(fn(xml,app),('6','10'))
+  for bad in [xml.replace('不要傳送','仍然安裝'),xml.replace(app,'test.other'),xml.replace('com.android.vending','app.other'),xml[:-4]]:
+   self.assertIsNone(fn(bad,app))
+ def test_selection_v2(self):
+  rows=[dict(id='new',androidVersions=[15],q1Validation=dict(targets=[15,16])),
+        dict(id='only16',androidVersions=[16],q1Validation=dict(targets=[16])),
+        dict(id='blocked',androidVersions=[15],q1Validation=dict(targets=[15],blocked=['x']))]
+  self.ctx.update(mode="six",rep={"warnings":[]})
+  batches=self.ctx["select"](rows)
+  self.assertEqual(len(batches),3)
+  self.assertEqual([b[0]['model'] for b in batches],['new']*3)
+  self.assertTrue(all(b[1]['model']!='blocked' for b in batches))
+  self.ctx.update(mode="newest")
+  self.assertEqual(len(self.ctx["select"](rows)),1)
  def test_scope(self):
   self.assertEqual([v for v in range(12,19) for g in (True,False) if self.ctx['targets'](dict(androidVersion=v,gapps=g))],[15,16])
  def test_incomplete(self):
@@ -39,6 +62,40 @@ class Checks(unittest.TestCase):
   self.assertFalse(res['clean'])
   self.assertFalse(seen)
   self.assertEqual(self.ctx['read']('owned.json'),[j])
+ def test_trash_belongs_to_run(self):
+  removed=[]
+  prefix='123456789123'
+  old=prefix+'-20261218-120000'
+  new=prefix+'-20261220-120000'
+  items=[dict(phoneId=prefix,kind='delete',name=k) for k in [old,new,prefix+'-restore-20261219-130000']]
+  self.ctx['api']=lambda path,**k: items if path=='/trash' else removed.append(path)
+  self.ctx['trash'](dict(id=prefix))
+  self.assertEqual(removed,[])
+  self.ctx['trash'](dict(id=prefix,priorTrash=[old]))
+  self.assertEqual(removed,['/trash/'+new])
+ def test_intent_without_response(self):
+  self.ctx['write']('latest.json',{'state':'running','id':'112233aabbcc'})
+  self.ctx['phones']=lambda:[]
+  self.ctx['api']=lambda path:[] if path=='/trash' else self.fail(path)
+  self.ctx['reserve']([],dict(name='R6QA-112233aabbcc-16-1',os=16,model='demo'))
+  self.ctx['recovery']()
+  self.assertFalse(self.ctx['read']('latest.json')['clean'])
+  self.assertEqual(len(self.ctx['read']('owned.json')),1)
+ def test_trash_must_be_gone(self):
+  for v in (15,16):
+   j=dict(name='R6QA-112233aabbcc-%d-1'%v,model='demo',os=v,id='123456789123')
+   self.ctx['write']('latest.json',dict(state='running',id='112233aabbcc'))
+   self.ctx['phones']=lambda:[]
+   items=[dict(phoneId=j['id'],kind='delete',name=j['id']+'-20261220-121212')]
+   calls=[]
+   self.ctx['api']=lambda path,**kw:items if path=='/trash' else calls.append(path)
+   self.assertFalse(self.ctx['clear']([j]))
+   self.assertEqual(calls,[])
+   j['priorTrash']=[]
+   self.assertFalse(self.ctx['clear']([j]))
+   self.assertEqual(self.ctx['read']('owned.json'),[j])
+   items.clear()
+   self.assertTrue(self.ctx['clear']([j]))
  def test_cleanup(self):
   j={'name':'R6QA-112233aabbcc-15-1','model':'demo','os':15,'id':'123456789123'}
   self.ctx['write']('owned.json',[j])

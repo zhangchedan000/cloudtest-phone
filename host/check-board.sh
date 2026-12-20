@@ -55,10 +55,10 @@ for z in /sys/class/thermal/thermal_zone*/temp; do [ -r "$z" ] && temps="$temps 
 [ -n "$temps" ] && echo "  ·  温度：$temps（空闲时超过 70°C 要加散热）" || echo "  ·  温度：读不到"
 
 # ---------- 2. 内核功能 ----------
-sect "2. 内核：$(uname -r)"
+sect "2. 内核：$(awk 'NR==1 {print $3}' /proc/version)"
 cfg=""
 if [ -r /proc/config.gz ]; then cfg=$(zcat /proc/config.gz)
-elif [ -r "/boot/config-$(uname -r)" ]; then cfg=$(cat "/boot/config-$(uname -r)")
+elif [ -r "/boot/config-$(awk 'NR==1 {print $3}' /proc/version)" ]; then cfg=$(cat "/boot/config-$(awk 'NR==1 {print $3}' /proc/version)")
 fi
 [ -n "$cfg" ] || wa "找不到内核配置（/proc/config.gz、/boot/config-*），下面只能按实际情况判断"
 # kconf 名字 说明 必须(1)/建议(0)：=y 直接有；=m 是模块，看能不能加载
@@ -67,8 +67,8 @@ kconf() {
   val=$(echo "$cfg" | grep -E "^$name=" | cut -d= -f2)
   case "$val" in
     y) ok "$desc（$name=y）" ;;
-    m) if [ -d "/lib/modules/$(uname -r)" ]; then ok "$desc（$name=m，是模块，用时加载）"
-       else wa "$desc（$name=m 是模块，但 /lib/modules/$(uname -r) 不存在，加载不了）"; fi ;;
+    m) if [ -d "/lib/modules/$(awk 'NR==1 {print $3}' /proc/version)" ]; then ok "$desc（$name=m，是模块，用时加载）"
+       else wa "$desc（$name=m 是模块，但 /lib/modules/$(awk 'NR==1 {print $3}' /proc/version) 不存在，加载不了）"; fi ;;
     *) if [ -z "$cfg" ]; then wa "$desc（$name：没有配置文件，没法确认）"
        elif [ "$must" = 1 ]; then bad "$desc（$name 没开）"; kernel_missing+=("$name")
        else wa "$desc（$name 没开）"; fi ;;

@@ -32,7 +32,13 @@ if sh "$root/host/image/vkshim/build.sh" >/dev/null 2>&1; then cp "$root/host/im
 else echo "警告：Vulkan 转接库没编出来（要 clang + lld），伪装档机型的 Vulkan 显卡名不会改" >&2; fi
 qa="$root/host/q1-regression"
 (cd "$qa" && sha256sum -c SHA256SUMS)
-cp "$qa/q1-gles-arm64" "$qa/q1check.apk" "$qa/q1-runner.py" "$qa/web_qa.py" internal/assets/tools/
+cp "$qa/q1-gles-arm64" "$qa/q1check.apk" "$qa/chart.apk" "$qa/q1-runner.py" "$qa/web_qa.py" internal/assets/tools/
+if [ "${PP_RELEASE:-0}" = 1 ]; then
+  for item in libGLES_pp.so libsensors_pp.so libvulkan_pp.so libprism_camera.so audio-lib.so audio-lib64.so q1-health sensors.virtual_steps.so chart.apk q1check.apk q1-gles-arm64 q1-runner.py web_qa.py import-model.py extract-buildprops.py; do
+    [ -s "internal/assets/tools/$item" ] || { echo "缺少必需组件 $item" >&2; exit 1; }
+  done
+  [ -s "$root/web/dist/index.html" ] && grep -q 'assets/' "$root/web/dist/index.html" || { echo "管理页未构建" >&2; exit 1; }
+fi
 if [ -d "$root/web/dist" ]; then cp -r "$root/web/dist" internal/assets/web; else mkdir -p internal/assets/web && echo '<p>管理页没有编译（web/dist 不存在）</p>' > internal/assets/web/index.html; fi
 ver=$(git -C "$root" describe --always --dirty 2>/dev/null || echo dev)
 out=${1:-bin/prism-phone-agent}

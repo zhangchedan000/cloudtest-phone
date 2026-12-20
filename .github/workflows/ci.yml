@@ -47,13 +47,41 @@ jobs:
           echo ok > internal/assets/web/index.html
           go vet ./... && go test -race ./...
       - name: 管家程序：编译 ARM64（内嵌管理页和机型库）
+        if: github.event_name != 'workflow_dispatch'
         run: bash agent/build.sh "$PWD/prism-phone-agent-linux-arm64"
+      - name: 手动构建正式候选包并验证清单
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          # 从干净的检出目录打包，避免混入上面单元测试的占位资源。
+          git worktree add --detach "$RUNNER_TEMP/board-release" "$GITHUB_SHA"
+          cd "$RUNNER_TEMP/board-release"
+          bash agent/build-dist.sh
+          (cd agent/internal/assets && sha256sum --quiet -c ../../../tools/dist/prism-phone-agent-arm64.assets.sha256)
+          cd tools/dist
+          sha256sum -c prism-phone-agent-arm64.gz.sha256
+          test "$(cat prism-phone-agent-arm64.version)" = "$(git rev-parse --short HEAD)"
+          gzip -dc prism-phone-agent-arm64.gz > "$GITHUB_WORKSPACE/prism-phone-agent-linux-arm64"
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: q1-agent-dist
+          path: ${{ runner.temp }}/board-release/tools/dist/prism-phone-agent-arm64.*
+          if-no-files-found: error
+          retention-days: 7
       - name: 小屏程序：检查和编译
         working-directory: host/oled
         run: go vet ./... && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /dev/null .
       - name: 脚本语法检查
         run: |
-          for f in host/*.sh host/test/*.sh; do bash -n "$f"; done
+          python3 -B -m unittest discover -s host/board
+          while IFS= read -r -d '' f; do
+            case "$(head -n 1 "$f")" in
+              *bash*) bash -n "$f" ;;
+              *sh*|*openrc-run*) sh -n "$f" ;;
+              *) bash -n "$f" ;;
+            esac
+          done < <(git ls-files -z -- '*.sh' '*.start' 'host/board/etc/init.d/*' 'host/board/usr/local/bin/pp-rootcanal')
           # 板子是 Alpine，开机脚本用 sh（busybox ash）跑
           for f in host/board/*.sh host/board/etc/local.d/*.start host/board/usr/local/bin/*.sh; do sh -n "$f"; done
       # 账号的附件存储满了时上传会失败，不影响测试结果

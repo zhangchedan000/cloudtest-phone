@@ -39,13 +39,17 @@ const (
 
 // Event 一条日志。
 type Event struct {
-	Time  time.Time `json:"time"`
-	Cat   string    `json:"cat"`
-	Level string    `json:"level"`
-	Msg   string    `json:"msg"`
-	Phone string    `json:"phone,omitempty"` // 涉及的手机 ID
-	Src   string    `json:"src,omitempty"`   // 运行日志：哪个源文件打的（排查用）
-	IP    string    `json:"ip,omitempty"`    // 操作记录：从哪台电脑点的
+	Time     time.Time `json:"time"`
+	Cat      string    `json:"cat"`
+	Level    string    `json:"level"`
+	Msg      string    `json:"msg"`
+	Phone    string    `json:"phone,omitempty"` // 涉及的手机 ID
+	Run      string    `json:"run,omitempty"`
+	Revision string    `json:"revision,omitempty"`
+	Action   string    `json:"action,omitempty"`
+	Result   string    `json:"result,omitempty"`
+	Src      string    `json:"src,omitempty"` // 运行日志：哪个源文件打的（排查用）
+	IP       string    `json:"ip,omitempty"`  // 操作记录：从哪台电脑点的
 }
 
 // Max 内存里最多留多少条。
@@ -210,7 +214,7 @@ func (stdWriter) Write(p []byte) (int, error) {
 		if m := stdLine.FindStringSubmatch(line); m != nil {
 			src, msg = m[1], m[2]
 		}
-		Add(Event{Cat: CatOf(src), Level: LevelOf(msg), Msg: msg, Src: src})
+		Add(runtimeEvent(src, msg))
 	}
 	return len(p), nil
 }
@@ -254,4 +258,55 @@ func LevelOf(msg string) string {
 		}
 	}
 	return LevelInfo
+}
+
+func runtimeEvent(src, msg string) Event {
+	e := Event{Cat: CatOf(src), Level: LevelOf(msg), Msg: msg, Src: src}
+	if src != "gmsfreeze.go" {
+		return e
+	}
+	e.Cat = CatNet
+	fields := strings.Fields(msg)
+	if len(fields) < 2 {
+		return e
+	}
+	if len(fields) >= 3 && strings.HasPrefix(msg, "GMS network ") {
+		e.Phone = fields[2]
+		for _, f := range fields[3:] {
+			k, v, _ := strings.Cut(f, "=")
+			switch k {
+			case "run":
+				e.Run = v
+			case "revision":
+				e.Revision = v
+			case "node":
+				e.Action = "probe"
+				e.Result = v
+				e.Level = LevelInfo
+			}
+		}
+		if strings.Contains(msg, " pause failed:") {
+			e.Action = "pause"
+			e.Result = "failed"
+			e.Level = LevelError
+		}
+		if strings.Contains(msg, " resume pending:") {
+			e.Action = "resume"
+			e.Result = "pending"
+			e.Level = LevelWarn
+		}
+	} else if strings.HasPrefix(msg, "断网自动待机：") {
+		e.Phone = strings.TrimPrefix(fields[0], "断网自动待机：")
+		if strings.Contains(msg, "已待机") {
+			e.Action = "pause"
+			e.Result = "done"
+			e.Level = LevelInfo
+		}
+		if strings.Contains(msg, "已恢复") {
+			e.Action = "resume"
+			e.Result = "done"
+			e.Level = LevelInfo
+		}
+	}
+	return e
 }

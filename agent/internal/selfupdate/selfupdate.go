@@ -126,6 +126,9 @@ func Check(ctx context.Context, current string) Status {
 	s.Latest = latest
 	// 版本号是 git describe（如 a1b2c3d 或 a1b2c3d-dirty）；不一样就认为能升。
 	s.CanUpdate = latest != current && current != "" && current != "dev"
+	if s.CanUpdate && (strings.Contains(current, "-qa") || strings.Contains(current, "-v2qa") || strings.HasSuffix(current, "-dirty")) {
+		s.Note = "当前为测试版，切换至正式版可能回退部分功能。"
+	}
 	if !s.CanUpdate && latest == current {
 		s.Note = "已是最新版本"
 	}
@@ -134,7 +137,7 @@ func Check(ctx context.Context, current string) Status {
 
 // Start 开始升级。current = 正在跑的版本，healthURL = 本机 /api/health（体检用）。
 // 返回要升到的新版本号；真正的换新重启在后台独立脚本里做（本函数很快返回）。
-func Start(ctx context.Context, current, healthURL string) (newVer string, err error) {
+func Start(ctx context.Context, current, healthURL string, done func(error)) (newVer string, err error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return "", fmt.Errorf("找不到当前程序路径：%w", err)
@@ -147,6 +150,15 @@ func Start(ctx context.Context, current, healthURL string) (newVer string, err e
 	// 1. 下载 .gz 和 .sha256
 	dlCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
+	if _, err := exec.LookPath("rc-service"); err != nil {
+		if _, err := exec.LookPath("systemctl"); err != nil {
+			return "", fmt.Errorf("未找到 OpenRC 或 systemd，请使用手动升级")
+		}
+	}
+	target, err := Latest(dlCtx)
+	if err != nil {
+		return "", err
+	}
 	// 升级包大，网络时好时坏时可能下一半断掉：最多试 3 次
 	var gz []byte
 	for try := 1; ; try++ {
@@ -192,19 +204,23 @@ func Start(ctx context.Context, current, healthURL string) (newVer string, err e
 		return "", err
 	}
 	// 3. 跑一下 -version 确认能运行（架构对、没下坏）
-	out, err := exec.CommandContext(ctx, newBin, "-version").Output()
+	out, err := exec.CommandContext(dlCtx, newBin, "-version").Output()
 	if err != nil {
 		_ = os.Remove(newBin)
 		return "", fmt.Errorf("新程序跑不起来（架构不对或没下全），没升级：%w", err)
 	}
 	newVer = strings.TrimSpace(string(out))
+	if newVer != target {
+		_ = os.Remove(newBin)
+		return "", fmt.Errorf("包内版本 %q 与发布版本 %q 不一致，请稍后重试", newVer, target)
+	}
 	if newVer == current {
 		_ = os.Remove(newBin)
 		return "", fmt.Errorf("已是最新版本（%s）", current)
 	}
 
 	// 4. 后台脚本去换新重启（脱离管家进程）
-	if err := spawnSwap(exe, newBin, healthURL); err != nil {
+	if err := spawnSwap(exe, newBin, healthURL, newVer, done); err != nil {
 		_ = os.Remove(newBin)
 		return "", err
 	}
@@ -231,42 +247,58 @@ func gunzipTo(gz []byte, path string) error {
 }
 
 // swapScript 换新重启脚本：备份→换新→重启服务（自动认 OpenRC/systemd）→体检→起不来换回旧的。
-// 参数：$1=当前程序 $2=新程序 $3=健康检查地址 $4=日志文件。
+// 参数：$1=当前程序 $2=新程序 $3=健康检查地址 $4=日志文件 $5=原进程 $6=目标版本。
 const swapScript = `#!/bin/sh
 set -u
-EXE="$1"; NEW="$2"; HEALTH="$3"; LOG="$4"
+EXE="$1"; NEW="$2"; HEALTH="$3"; LOG="$4"; OLD_PID="$5"; TARGET="$6"
 exec >"$LOG" 2>&1
-echo "[升级] $(date '+%F %T') 开始：$EXE"
+echo "[升级] $(date '+%F %T') 开始 $OLD_PID -> $TARGET"
 sleep 1
 cp -f "$EXE" "$EXE.prev" || { echo "[升级] 备份失败"; exit 1; }
 mv -f "$NEW" "$EXE" || { echo "[升级] 换新失败"; exit 1; }
+if command -v rc-service >/dev/null 2>&1; then manager=openrc
+elif command -v systemctl >/dev/null 2>&1; then manager=systemd
+else echo "[升级] 不支持当前服务管理器"; mv -f "$EXE.prev" "$EXE"; exit 1; fi
 restart() {
-  if command -v rc-service >/dev/null 2>&1 && rc-service prism-phone-agent status >/dev/null 2>&1; then
-    rc-service prism-phone-agent restart
-  elif command -v systemctl >/dev/null 2>&1; then
-    systemctl restart prism-phone-agent
-  else
-    pkill -x prism-phone-agent 2>/dev/null || true   # 没服务管理器：杀掉让守护进程拉起新的
-  fi
+  case "$manager" in
+    openrc) timeout 90 rc-service prism-phone-agent restart ;;
+    systemd) timeout 90 systemctl restart prism-phone-agent ;;
+  esac
 }
-restart
-ok=0
-i=0
-while [ "$i" -lt 40 ]; do
-  i=$((i+1)); sleep 1
-  code=$(curl -s -m3 -o /dev/null -w '%{http_code}' "$HEALTH" 2>/dev/null || echo 000)
-  if [ "$code" = 200 ] || [ "$code" = 503 ]; then ok=1; break; fi
-done
-if [ "$ok" = 1 ]; then
-  echo "[升级] 新版本起来了（$("$EXE" -version 2>/dev/null)）"
-else
-  echo "[升级] 新版本 40 秒内没起来，换回旧的"
-  mv -f "$EXE.prev" "$EXE" && restart
+# Verify the executable inode as well as the HTTP response. Older agents
+# may not expose build identifiers on the unauthenticated health endpoint.
+live_binary() {
+  [ ! -e "/proc/$OLD_PID/exe" ] || return 1
+  for proc in /proc/[0-9]*/exe; do
+    if [ "$proc" -ef "$EXE" ]; then return 0; fi
+  done
+  return 1
+}
+ready() {
+  i=0
+  while [ "$i" -lt 40 ]; do
+    i=$((i+1)); sleep 1
+    code=$(curl -s -m3 -o /dev/null -w '%{http_code}' "$HEALTH" 2>/dev/null || echo 000)
+    if [ "$code" = 200 ] && live_binary; then return 0; fi
+  done
+  return 1
+}
+if restart && ready && [ "$(timeout 10 "$EXE" -version)" = "$TARGET" ]; then
+  echo "[升级] 新进程已就绪 $TARGET"
+  exit 0
 fi
+echo "[升级] 新进程未通过验证，回退"
+mv -f "$EXE.prev" "$EXE" || { echo "[升级] 回退文件失败"; exit 2; }
+if restart && ready; then
+  echo "[升级] 已回退"
+  exit 1
+fi
+echo "[升级] 回退未确认，需人工检查"
+exit 2
 `
 
 // spawnSwap 写出换新脚本，脱离当前进程在后台跑。
-func spawnSwap(exe, newBin, healthURL string) error {
+func spawnSwap(exe, newBin, healthURL, target string, done func(error)) error {
 	// 脚本放进新建的私有目录（0700），不用 /tmp 下的固定文件名：
 	// 否则本机别的用户可以先建好同名文件 / 软链接，改掉 root 要执行的脚本。
 	dir, err := os.MkdirTemp("", "pp-upgrade-")
@@ -279,14 +311,21 @@ func spawnSwap(exe, newBin, healthURL string) error {
 	}
 	// 日志放在程序旁边（root 的目录），升级失败看这里
 	log := exe + ".upgrade.log"
-	cmd := exec.Command("/bin/sh", script, exe, newBin, healthURL, log)
+	cmd := exec.Command("/bin/sh", script, exe, newBin, healthURL, log, strconv.Itoa(os.Getpid()), target)
 	cmd.SysProcAttr = detach()
 	// 不接管家的 stdin/stdout，自己写日志文件
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, nil
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	_ = cmd.Process.Release()
+	// The detached script survives restart. If this process stays alive it
+	// must reap the child and return the maintenance lease on every exit.
+	go func() {
+		err := cmd.Wait()
+		_ = os.Remove(script)
+		_ = os.Remove(dir)
+		done(err)
+	}()
 	return nil
 }
 

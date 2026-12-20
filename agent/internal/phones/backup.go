@@ -3,6 +3,7 @@ package phones
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -49,19 +50,31 @@ func (s *Service) claimJob(id string, j DataJob) bool {
 	return s.dataJobs.putIf(id, j, func(cur DataJob) bool { return cur.State == "running" })
 }
 
+// BeginMaintenance excludes new data jobs until the regression ends or the process restarts.
+func (s *Service) BeginMaintenance() bool { return s.maintenance.TryLock() }
+func (s *Service) EndMaintenance()        { s.maintenance.Unlock() }
+
 // StartBackup 在后台备份（马上返回）。
 func (s *Service) StartBackup(id, note string) error {
 	st := s.store.Snapshot()
 	if _, err := st.Phone(id); err != nil {
 		return err
 	}
+	if err := s.checkRestoreJournal(id); err != nil {
+		return err
+	}
 	if _, err := os.Stat(s.dataImage(id)); err != nil && dirEmpty(s.dataDir(id)) {
 		return fmt.Errorf("%w：这台手机还没有数据（没开过机），不用备份", ErrInvalid)
 	}
+	if !s.maintenance.TryRLock() {
+		return fmt.Errorf("%w：升级或回归期间不能执行数据任务", ErrInvalid)
+	}
 	if !s.claimJob(id, DataJob{Kind: "backup", State: "running", At: s.now().UTC()}) {
+		s.maintenance.RUnlock()
 		return fmt.Errorf("%w：这台正在备份或恢复，等它做完", ErrInvalid)
 	}
 	go func() {
+		defer s.maintenance.RUnlock()
 		b, err := s.CreateBackup(context.Background(), id, note)
 		j := DataJob{Kind: "backup", State: "done", BackupID: b.ID, At: s.now().UTC()}
 		if err != nil {
@@ -80,10 +93,15 @@ func (s *Service) StartRestore(id, bid string) error {
 	if err := s.checkRestore(id, bid); err != nil {
 		return err
 	}
+	if !s.maintenance.TryRLock() {
+		return fmt.Errorf("%w：升级或回归期间不能执行数据任务", ErrInvalid)
+	}
 	if !s.claimJob(id, DataJob{Kind: "restore", State: "running", BackupID: bid, At: s.now().UTC()}) {
+		s.maintenance.RUnlock()
 		return fmt.Errorf("%w：这台正在备份或恢复，等它做完", ErrInvalid)
 	}
 	go func() {
+		defer s.maintenance.RUnlock()
 		err := s.RestoreBackup(context.Background(), id, bid)
 		j := DataJob{Kind: "restore", State: "done", BackupID: bid, At: s.now().UTC()}
 		if err != nil {
@@ -97,6 +115,10 @@ func (s *Service) StartRestore(id, bid string) error {
 
 // Backup 一份备份。
 type Backup struct {
+	Format         int       `json:"format,omitempty"`
+	PayloadSHA     string    `json:"payloadSHA256,omitempty"`
+	ImageID        string    `json:"imageId,omitempty"`
+	ProfileSHA     string    `json:"profileSHA256,omitempty"`
 	ID             string    `json:"id"`
 	PhoneID        string    `json:"phoneId"`
 	PhoneName      string    `json:"phoneName"`
@@ -160,6 +182,9 @@ func (s *Service) CreateBackup(ctx context.Context, id, note string) (Backup, er
 	if err != nil {
 		return Backup{}, err
 	}
+	if err := s.checkRestoreJournal(id); err != nil {
+		return Backup{}, err
+	}
 	b := Backup{PhoneID: p.ID, PhoneName: p.Name, ModelID: p.ModelID, AndroidVersion: p.AndroidVersion, Gapps: p.Gapps,
 		Note: strings.TrimSpace(note), CreatedAt: s.now().UTC()}
 	var rnd [3]byte
@@ -205,6 +230,24 @@ func (s *Service) CreateBackup(ctx context.Context, id, note string) (Backup, er
 	if err != nil {
 		_ = os.RemoveAll(dest)
 		return Backup{}, fmt.Errorf("备份失败：%w", err)
+	}
+	payload := "data.tar"
+	if b.Kind == "image" {
+		payload = "data.img"
+	}
+	b.Format = 2
+	b.PayloadSHA, err = payloadHash(filepath.Join(dest, payload))
+	if err != nil {
+		_ = os.RemoveAll(dest)
+		return Backup{}, err
+	}
+	if m := s.model(p.ModelID); m != nil && len(m.Raw) > 0 {
+		b.ProfileSHA = fmt.Sprintf("%x", sha256.Sum256(m.Raw))
+	}
+	if image, e := s.imageFor(*p); e == nil {
+		if val, e := s.run.Run(ctx, "docker", "image", "inspect", "-f", "{{.Id}}", image); e == nil {
+			b.ImageID = strings.TrimSpace(val)
+		}
 	}
 	b.SizeMB = backupSizeMB(dest)
 	meta, _ := json.MarshalIndent(b, "", "  ")
@@ -296,55 +339,80 @@ func (s *Service) RestoreBackup(ctx context.Context, id, bid string) error {
 	if err := s.checkRestore(id, bid); err != nil {
 		return err
 	}
-	b, _ := s.getBackup(bid)
+	b, err := s.getBackup(bid)
+	if err != nil {
+		return err
+	}
 	src := filepath.Join(s.backupsDir(), bid)
-	if err := checkSpace(s.cfg.DataDir, usedBytes(filepath.Join(src, "data.img"))+usedBytes(filepath.Join(src, "data.tar"))); err != nil {
+	file := "data.tar"
+	if b.Kind == "image" {
+		file = "data.img"
+	} else if b.Kind != "dir" {
+		return fmt.Errorf("未知备份格式")
+	}
+	payload := filepath.Join(src, file)
+	if err = checkSpace(s.cfg.DataDir, usedBytes(payload)); err != nil {
 		return err
 	}
-	wasRunning, err := s.stopForData(ctx, id)
+	if err = os.MkdirAll(s.phoneDir(id), 0755); err != nil {
+		return err
+	}
+	// Stage and check the candidate before stopping the target phone.
+	if err = s.checkRestoreJournal(id); err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp(s.phoneDir(id), ".restore-")
 	if err != nil {
 		return err
 	}
-	if err := s.trashData(id, "restore"); err != nil {
+	defer os.RemoveAll(tmp)
+	next := filepath.Join(tmp, "next")
+	target := s.dataDir(id)
+	if b.Kind == "image" {
+		target = s.dataImage(id)
+		if _, err = s.runOut(ctx, "cp", "--sparse=always", payload, next); err != nil {
+			return err
+		}
+		if err = syncFile(next); err != nil {
+			return err
+		}
+		if err = verifyBackup(next, b); err != nil {
+			return err
+		}
+	} else {
+		if err = verifyBackup(payload, b); err != nil {
+			return err
+		}
+		if err = os.Mkdir(next, 0771); err != nil {
+			return err
+		}
+		if _, err = s.runOut(ctx, "tar", "--numeric-owner", "--xattrs", "-xpf", payload, "-C", next); err != nil {
+			return err
+		}
+	}
+	if err = ctx.Err(); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(s.phoneDir(id), 0o755); err != nil {
-		return err
-	}
-	switch b.Kind {
-	case "image":
-		// 先拷成临时文件、拷完再改名：中途失败（磁盘满、断电）不会留下一个截断的 data.img 被下次开机挂上
-		tmp := s.dataImage(id) + ".restoring"
-		if _, err = s.runOut(ctx, "cp", "--sparse=always", filepath.Join(src, "data.img"), tmp); err == nil {
-			err = syncFile(tmp)
-		}
-		if err == nil {
-			err = os.Rename(tmp, s.dataImage(id))
-		}
-		if err != nil {
-			os.Remove(tmp)
-		}
-	default:
-		if err = os.MkdirAll(s.dataDir(id), 0o771); err == nil {
-			_, err = s.runOut(ctx, "tar", "--numeric-owner", "--xattrs", "-xpf", filepath.Join(src, "data.tar"), "-C", s.dataDir(id))
-		}
-		if err != nil {
-			os.RemoveAll(s.dataDir(id)) // 解了一半的目录不留（原来的数据在回收站里）
-		}
-	}
+	was, err := s.stopForData(ctx, id)
 	if err != nil {
-		return fmt.Errorf("恢复失败（原来的数据在回收站里，这台手机没有重新开机）：%w", err)
+		return err
 	}
-	if wasRunning {
-		return s.startLocked(context.WithoutCancel(ctx), id)
+	err = s.swapRestore(id, next, target)
+	if was && s.checkRestoreJournal(id) == nil {
+		if startErr := s.startLocked(context.WithoutCancel(ctx), id); startErr != nil {
+			return errors.Join(err, fmt.Errorf("恢复后开机失败：%w", startErr))
+		}
 	}
-	return nil
+	return err
 }
 
 // checkRestore 这份备份能不能恢复到这台手机。
 func (s *Service) checkRestore(id, bid string) error {
 	b, err := s.getBackup(bid)
 	if err != nil {
+		return err
+	}
+	if err := s.checkRestoreJournal(id); err != nil {
 		return err
 	}
 	st := s.store.Snapshot()
