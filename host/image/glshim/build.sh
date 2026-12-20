@@ -1,9 +1,21 @@
 #!/bin/sh
 # 编译伪装档的 GLES 转接库（pp_glshim.c）：64 位 + 32 位，产物 out/arm64/libGLES_pp.so、out/arm/libGLES_pp.so。
-# 不用 NDK：clang 直接按安卓目标编译，libc / libdl 用同名空壳库链接（运行时由手机里真正的 libc / libdl 提供）。
+# 独立构建没有 NDK 时：clang 直接按安卓目标编译，libc / libdl 用同名空壳库链接（运行时由手机里真正的 libc / libdl 提供）。
 # 需要：clang + lld（Ubuntu：apt install clang lld）。
 set -eu
 cd "$(dirname "$0")"
+# Agent builds already prepare the Android NDK. Link the packaged library
+# with its target runtime and compiler builtins, without optional CLI probes.
+if [ "${PP_AGENT_LIB_ONLY:-0}" = 1 ]; then
+    tc="${PP_NDK:?Android NDK required}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+    mkdir -p out/arm64
+    "$tc/clang" --target=aarch64-linux-android29 -O2 -fPIC -shared -fvisibility=hidden \
+        -Wl,-soname,libGLES_pp.so -Wl,--hash-style=both -Wl,-z,noexecstack -Wl,--no-undefined \
+        -o out/arm64/libGLES_pp.so pp_glshim.c -ldl -lc
+    "$tc/llvm-strip" --strip-unneeded out/arm64/libGLES_pp.so
+    "$tc/llvm-readelf" -h out/arm64/libGLES_pp.so | grep -q AArch64
+    exit 0
+fi
 rm -rf out && mkdir -p out/stub
 cat > out/stub/stub.c <<'EOF'
 void *dlopen(const char *p, int f) { return 0; }

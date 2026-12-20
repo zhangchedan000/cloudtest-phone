@@ -24,7 +24,10 @@ done
 if [ "${PP_CAMERA_PREBUILT:-0}" != 1 ]; then bash "$root/host/multicam/build.sh"; fi
 cp "$root/host/multicam/out/libprism_camera.so" internal/assets/tools/
 # 伪装档的显卡字符串转接库（安卓库，clang + lld 编；编不了这台机器的管家就不支持伪装档，其余照常）
-if sh "$root/host/image/glshim/build.sh" >/dev/null 2>&1; then cp "$root/host/image/glshim/out/arm64/libGLES_pp.so" internal/assets/tools/
+if [ -n "${PP_NDK:-}" ]; then
+    PP_AGENT_LIB_ONLY=1 sh "$root/host/image/glshim/build.sh"
+    cp "$root/host/image/glshim/out/arm64/libGLES_pp.so" internal/assets/tools/
+elif sh "$root/host/image/glshim/build.sh"; then cp "$root/host/image/glshim/out/arm64/libGLES_pp.so" internal/assets/tools/
 else echo "警告：显卡转接库没编出来（要 clang + lld），伪装档机型开机时显卡名不会改" >&2; fi
 if sh "$root/host/image/sensorshim/build.sh" >/dev/null 2>&1; then cp "$root/host/image/sensorshim/out/arm64/libsensors_pp.so" internal/assets/tools/
 else echo "警告：传感器转接库没编出来（要 clang + lld），传感器清单不会照真机" >&2; fi
