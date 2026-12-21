@@ -426,7 +426,8 @@ func (s *Service) configureSettings(ctx context.Context, id string, fresh bool) 
 	// 商店机的「新装 App 自动放桌面图标」平时由上面的首启布局一起写；首启布局没做完（判成 limited、
 	// 没有 Chrome、出错等）就不会写，这台以后都不放图标（12-21 复查第 2 条）。布局流程不在进行中时补一下：
 	// 已经有这个开关就什么都不做（applyLauncherHomeIcons 幂等），不动用户的桌面布局。
-	if managed(*p) && !s.storeHomePending(id) {
+	// 不带商店的手机同理：前面那次在第一次开机时桌面配置文件常常还没生成（直接跳过），这里预装完再补一次。
+	if !managed(*p) || !s.storeHomePending(id) {
 		s.applyLauncherHomeIcons(ctx, id)
 	}
 	for _, f := range inst {
