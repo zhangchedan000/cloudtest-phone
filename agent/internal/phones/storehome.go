@@ -58,8 +58,8 @@ func (s *Service) storeHomePending(id string) bool {
 	return false
 }
 
-func (s *Service) initStoreHome(ctx context.Context, id string, fresh bool) string {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+func (s *Service) initStoreHome(parent context.Context, id string, fresh bool) string {
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
 	name := containerName(id)
 	for attempt := 0; ; attempt++ {
@@ -81,7 +81,12 @@ func (s *Service) initStoreHome(ctx context.Context, id string, fresh bool) stri
 		result := strings.TrimSpace(string(out))
 		switch result {
 		case "changed":
-			if _, err = s.run.Run(ctx, "docker", "exec", name, "sh", "-c", refreshStoreHome); err != nil {
+			// 刷新（含给新写的桌面配置补 SELinux 标签）单独计时：前面探测 + 写布局可能已用掉大半个 15 秒，
+			// 板子忙时共用超时会把 restorecon 掐掉，配置文件就一直没标签，桌面读不了（12-21 复查第 3 条）。
+			rctx, rcancel := context.WithTimeout(context.WithoutCancel(parent), 30*time.Second)
+			_, err = s.run.Run(rctx, "docker", "exec", name, "sh", "-c", refreshStoreHome)
+			rcancel()
+			if err != nil {
 				return "桌面布局已保存，等待系统刷新"
 			}
 			return ""

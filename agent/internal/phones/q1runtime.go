@@ -148,7 +148,17 @@ func hasCapturedVersion(m *Model, v int) bool {
 // Check the actual HOME process and wait for a bounded, stable interval.
 const storeReadyProbe = `
 home=$(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tail -1)
-case "$home" in */*) home=${home%%/*};; *) exit 1;; esac
+case "$home" in */*) home=${home%%/*};; *) home=;; esac
+# 装了第二个桌面又没选默认：HOME 解析成系统的选择框（android）。这时认正在运行的那个桌面，
+# 不把「没选默认桌面」当成桌面没起来（否则打开商店一直报未恢复）。设置里的 FallbackHome 不算。
+if [ -z "$home" ] || [ "$home" = android ]; then
+  home=
+  for c in $(cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tr ' ' '\n' | grep /); do
+    p=${c%%/*}
+    case "$p" in android|com.android.settings|*[!a-zA-Z0-9_.]*) continue;; esac
+    pidof "$p" >/dev/null && { home=$p; break; }
+  done
+fi
 case "$home" in ""|android|*[!a-zA-Z0-9_.]*) exit 1;; esac
 service check activity | grep -q ': found' || exit 1
 g=$(pidof com.google.android.gms)

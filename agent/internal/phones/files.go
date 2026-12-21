@@ -139,7 +139,9 @@ func (s *Service) installStaged(ctx context.Context, id, local string) (string, 
 	if out, err := s.run.Run(ctx, "docker", "cp", local, name+":"+remote); err != nil {
 		return "", fmt.Errorf("传进手机失败：%v %s", err, out)
 	}
-	// 验证设置由用户控制。安装等待由超时限制。
+	// 谷歌版手机的 Play 保护会拦下旧 targetSdk 的 App 弹窗等人点，pm install 就一直不返回（踩坑 #212）。
+	// 装的时候暂时关掉，装完改回原样（用户自己的设置不变）；再加个超时兜底。
+	defer s.adbVerifierOff(ctx, name)()
 	ictx, cancel := context.WithTimeout(ctx, installTimeout)
 	defer cancel()
 	out, err := s.run.Run(ictx, "docker", "exec", name, "pm", "install", "-r", remote)

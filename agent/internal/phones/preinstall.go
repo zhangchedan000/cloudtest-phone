@@ -164,6 +164,7 @@ func (s *Service) installDefaults(ctx context.Context, id string, storeEdition b
 			problems = append(problems, "写预装记录失败 "+it.name)
 		}
 	}
+	var restoreVerifier func()
 	for _, it := range items {
 		prev := last[strings.Fields(it.key)[0]]
 		if prev == it.key {
@@ -181,6 +182,11 @@ func (s *Service) installDefaults(ctx context.Context, id string, storeEdition b
 				}
 				continue
 			}
+		}
+		if restoreVerifier == nil {
+			// 只在真要装的时候关，装完（函数返回时）改回原样，用户自己的设置不受影响（踩坑 #212）。
+			restoreVerifier = s.adbVerifierOff(ctx, name)
+			defer restoreVerifier()
 		}
 		var perr error
 		ictx, cancel := context.WithTimeout(ctx, preinstallTimeout)
@@ -205,6 +211,30 @@ func (s *Service) installDefaults(ctx context.Context, id string, storeEdition b
 
 // preinstallTimeout 一个预装应用最多装多久（Chrome 分包 240MB 也就几十秒）。超时算这一个装失败，不把开机后设置整个卡住。
 var preinstallTimeout = 3 * time.Minute
+
+// adbVerifierOff 装应用前暂时关掉「通过 ADB 安装时验证应用」，返回改回原样的函数。
+// 谷歌版手机的 Play 保护会把旧 targetSdk 的 App（如我们的 OAID 组件，targetSdk 25）当「为旧版安卓构建的不安全应用」
+// 拦下并弹窗等人点，pm install 就一直不返回：开机预装时开机后设置卡在「进行中」（踩坑 #212），
+// 网页 / AI 装 App 时等满超时才失败（2026-12-11 实测）。只在安装期间关，装完改回原值（原来没设过就删掉）；
+// 没有谷歌服务的手机这个设置本来就不起作用，改了也无害。5fd45e5 去掉过，2026-12-21 用户要求补回。
+func (s *Service) adbVerifierOff(ctx context.Context, name string) func() {
+	const key = "verifier_verify_adb_installs"
+	orig, err := s.run.Run(ctx, "docker", "exec", name, "settings", "get", "global", key)
+	if err != nil {
+		return func() {}
+	}
+	orig = strings.TrimSpace(orig)
+	_, _ = s.run.Run(ctx, "docker", "exec", name, "settings", "put", "global", key, "0")
+	return func() {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if orig == "" || orig == "null" {
+			_, _ = s.run.Run(rctx, "docker", "exec", name, "settings", "delete", "global", key)
+		} else {
+			_, _ = s.run.Run(rctx, "docker", "exec", name, "settings", "put", "global", key, orig)
+		}
+	}
+}
 
 // preinstallOne 装单个 apk。
 func (s *Service) preinstallOne(ctx context.Context, name, local string) error {

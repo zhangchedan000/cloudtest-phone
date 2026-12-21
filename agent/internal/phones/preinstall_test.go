@@ -145,7 +145,8 @@ func TestPreinstallSplit(t *testing.T) {
 	}
 }
 
-func TestPreinstallKeepsADBVerifier(t *testing.T) {
+// 装的时候临时关 ADB 安装验证（踩坑 #212），只关一次，装完改回原样（原来没设过就删掉）。
+func TestPreinstallRestoresADBVerifier(t *testing.T) {
 	svc, _, _ := newTestService(t, true, "software")
 	ctx := context.Background()
 	r := &markerRunner{}
@@ -158,10 +159,16 @@ func TestPreinstallKeepsADBVerifier(t *testing.T) {
 	if r.installs != 2 {
 		t.Fatal("应尝试安装两个应用")
 	}
+	var seq []string
 	for _, c := range r.calls {
 		if strings.Contains(c, "verifier_verify_adb_installs") {
-			t.Fatal(c)
+			f := strings.Fields(c)
+			seq = append(seq, strings.Join(f[4:], " "))
 		}
+	}
+	want := []string{"get global verifier_verify_adb_installs", "put global verifier_verify_adb_installs 0", "delete global verifier_verify_adb_installs"}
+	if strings.Join(seq, ";") != strings.Join(want, ";") {
+		t.Fatalf("验证开关应关一次、装完删回原样：%q", seq)
 	}
 }
 func TestPreinstallLegacySameSize(t *testing.T) {
