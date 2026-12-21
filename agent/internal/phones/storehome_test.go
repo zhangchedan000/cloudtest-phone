@@ -267,3 +267,33 @@ func TestGoogleExitBoundaries(t *testing.T) {
 		}
 	}
 }
+
+// 谷歌服务反复退出后又稳定跑满 googleCalm 秒没再退出：从异常降成提示（12-21 复查第 5 条）。
+func TestGoogleRestartsCalmDown(t *testing.T) {
+	const base = "boot 1\npid system_server 1\npid surfaceflinger 2\npid cameraserver 3\npid audioserver 4\npid com.android.phone 5\ngpu\naudio\nmedia\nevents 3 0 0\nend\ngoogle "
+	var h *StoreHealth
+	for _, p := range []string{"10", "20\ngdied 1\ngexit 100.1 10 20", "30\ngdied 1\ngexit 200.4 20 30"} {
+		h = evalStore(base+p, &HardwareCheck{}, h, false)
+	}
+	if h.GoogleRestarts != 2 || !flapping(h) {
+		t.Fatal("刚反复退出应算异常", h)
+	}
+	h.googleExitSeen -= googleCalm
+	h = evalStore(base+"30\ngdied 1\ngexit 200.4 20 30", &HardwareCheck{}, h, false)
+	if h.GoogleRestarts != 2 || flapping(h) {
+		t.Fatal("稳定运行够久应降成提示", h)
+	}
+	h = evalStore(base+"40\ngdied 1\ngexit 300.7 30 40", &HardwareCheck{}, h, false)
+	if h.GoogleRestarts != 3 || !flapping(h) {
+		t.Fatal("又退出应重新算异常", h)
+	}
+}
+
+func flapping(h *StoreHealth) bool {
+	for _, s := range h.Issues {
+		if strings.Contains(s, "反复退出") {
+			return true
+		}
+	}
+	return false
+}

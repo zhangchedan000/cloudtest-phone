@@ -16,6 +16,7 @@ type StoreHealth struct {
 	googleLastPID      string
 	googleExits        [8]googleExit
 	googleExitCount    int
+	googleExitSeen     int64 // 最近一次新增谷歌服务退出的采样时间（秒）
 	googleProof        [3]googleTransition
 	googleOverflow     bool
 	GoogleUpdates      int               `json:"googleUpdates,omitempty"`
@@ -166,6 +167,9 @@ func (t *StoreHealth) recordExit(pid string, at float64) {
 	t.googleExitCount++
 }
 
+// googleCalm 谷歌服务最后一次退出后，连续这么久（秒）没再退出就不再算异常。
+const googleCalm = 600
+
 func evalStore(raw string, h *HardwareCheck, prev *StoreHealth, nfc bool) *StoreHealth {
 	t := &StoreHealth{State: "ok", Checked: time.Now().Unix(), Samples: 1, Pids: map[string]string{}, GPU: "待确认", Audio: "待确认", Media: "待确认"}
 	if prev != nil {
@@ -174,6 +178,7 @@ func evalStore(raw string, h *HardwareCheck, prev *StoreHealth, nfc bool) *Store
 		t.GoogleRestarts = prev.GoogleRestarts
 		t.googleLastPID = prev.googleLastPID
 		t.googleExits, t.googleExitCount = prev.googleExits, prev.googleExitCount
+		t.googleExitSeen = prev.googleExitSeen
 		t.googleProof, t.googleOverflow = prev.googleProof, prev.googleOverflow
 		t.HomeFreezes = prev.HomeFreezes
 	}
@@ -246,6 +251,9 @@ func evalStore(raw string, h *HardwareCheck, prev *StoreHealth, nfc bool) *Store
 		t.googleLastPID = live
 	}
 	t.GoogleRestarts = max(t.GoogleRestarts, t.googleExitCount)
+	if t.GoogleRestarts > 0 && (prev == nil || t.GoogleRestarts > prev.GoogleRestarts) {
+		t.googleExitSeen = t.Checked
+	}
 	const pending = "Google 服务未运行，等待启动或更新后恢复"
 	if t.Pids["com.google.android.gms"] == "" {
 		t.googleMissingSince = t.Checked
@@ -255,8 +263,13 @@ func evalStore(raw string, h *HardwareCheck, prev *StoreHealth, nfc bool) *Store
 		t.Issues = append(t.Issues, pending)
 	} else if t.GoogleRestarts > 0 {
 		confirmed := t.ANR+t.Crash+t.Fatal == 0 && boot && done && events && t.confirmedGoogle(t.Pids[google])
-		if !confirmed && t.GoogleRestarts > 1 {
+		// 反复退出后又稳定跑了 googleCalm 没再退出（如板子忙时被系统回收过两次），降成提示，
+		// 不让这台一直显示异常到重启（12-21 复查第 5 条）。
+		calm := t.googleExitSeen > 0 && t.Checked-t.googleExitSeen >= googleCalm
+		if !confirmed && t.GoogleRestarts > 1 && !calm {
 			t.Issues = append(t.Issues, "Google 服务在本次启动中反复退出")
+		} else if !confirmed && t.GoogleRestarts > 1 {
+			t.Notes = append(t.Notes, "Google 服务曾反复退出，之后已稳定运行")
 		} else if !confirmed {
 			t.Notes = append(t.Notes, "Google 服务退出后已重新运行，原因未确认")
 		}

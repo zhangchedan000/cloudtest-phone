@@ -35,7 +35,13 @@ func (s *Service) Reset(ctx context.Context, id string, req ResetRequest) error 
 	if target == 0 {
 		target = p.AndroidVersion
 	}
-	if err := s.validateTarget(p.ModelID, target, p.Gapps); err != nil {
+	if target == p.AndroidVersion && !managed(*p) {
+		// 按原版本重置（不带商店 / 非 15、16 的老手机）：照旧只要求镜像在，不再按现在的机型规矩卡老手机
+		// （机型被删 / 改过、或建的时候还没有「最低安卓版本」限制）——开机本来就不卡它们（12-21 复查第 6 条）。
+		if _, err := s.imageFor(*p); err != nil {
+			return err
+		}
+	} else if err := s.validateTarget(p.ModelID, target, p.Gapps); err != nil {
 		return err
 	}
 	if err := s.endGMS(id); err != nil {

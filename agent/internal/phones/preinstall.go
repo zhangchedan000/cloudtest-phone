@@ -177,9 +177,12 @@ func (s *Service) installDefaults(ctx context.Context, id string, storeEdition b
 		}
 		if storeEdition {
 			if reason := optionalInstall(it); reason != "" {
+				// 只提示一次：记进预装记录（和装过一样），下次开机就不再提示（12-21 复查第 8 条）。
+				// 记录跟着 /data 走，重置后会再提示一次；用户以后手动装也不受影响。
 				if notes != nil {
 					*notes = append(*notes, reason)
 				}
+				mark(it)
 				continue
 			}
 		}
