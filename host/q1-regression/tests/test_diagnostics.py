@@ -111,20 +111,98 @@ class Diagnostics(unittest.TestCase):
   clock=[0]
   states=iter(['complete','complete','waiting','complete','complete','complete','complete'])
   samples=iter(['5|7','|7','6|7','6|7','6|9','6|9','6|9'])
-  def phone(m):return dict(status='running',gmsInit=dict(state=next(states)))
+  def phone(m):return dict(status='running',gmsInit=dict(boot='a',state=next(states)),net={'boot':'a'},storeHealth={'checkedAt':time.time(),'state':'ok','pids':{'com.google.android.gms':'6'}})
   def pause(t):clock[0]+=t
   m={'result':{}}
   with patch.dict(globals(),owned=phone,agent=lambda *a,**kw:next(samples)), patch.object(time,'sleep',pause),patch.object(time,'monotonic',lambda:clock[0]):
    live_services(m,'应用采样')
   self.assertEqual(m['result']['serviceChecks'],[dict(stage='应用采样',seconds=12)])
+ def test_live_gate_stale_health_pid(self):
+  from unittest.mock import patch
+  clock=[0]; calls=[]
+  def phone(m):
+   return dict(status='running',gmsInit=dict(boot='a',state='complete'),net={'boot':'a'},storeHealth={'checkedAt':time.time(),'state':'ok','pids':{'com.google.android.gms':'9' if calls else '8'}})
+  def pause(t):clock[0]+=t
+  m={'result':{}}
+  with patch.dict(globals(),owned=phone,agent=lambda *a,**kw:'9|42',action=lambda m,k:calls.append(k)),patch.object(time,'sleep',pause),patch.object(time,'monotonic',lambda:clock[0]):
+   live_services(m,'应用采样')
+  self.assertEqual(calls,['health-check'])
+  self.assertEqual(m['result']['serviceChecks'][0]['seconds'],6)
  def test_live_gate_timeout(self):
   from unittest.mock import patch
   clock=[0]
   def pause(t):clock[0]+=t
-  def phone(m):return dict(status='running',gmsInit=dict(state='complete'))
+  def phone(m):return dict(status='running',gmsInit=dict(boot='a',state='complete'))
   with patch.dict(globals(),owned=phone,agent=lambda *a,**kw:'|42'),patch.object(time,'sleep',pause),patch.object(time,'monotonic',lambda:clock[0]):
    with self.assertRaisesRegex(RuntimeError,'未恢复'):
     live_services({'result':{}},'安装前')
+ def test_live_rejects_error_or_missing(self):
+  from unittest.mock import patch
+  for state in ('error',None,'unknown','notice'):
+   clock=[0]
+   h=dict(state=state,pids={'com.google.android.gms':'9'},anr=int(state=='notice'))
+   p=dict(status='running',gmsInit=dict(boot='a',state='complete'),storeHealth=h)
+   m={'result':{}}
+   def pause(t):clock[0]+=t
+   with patch.dict(globals(),owned=lambda m:p,agent=lambda *a,**kw:'9|42',action=lambda *a:None),patch.object(time,'sleep',pause),patch.object(time,'monotonic',lambda:clock[0]):
+    with self.assertRaises(RuntimeError):live_services(m,'应用采样')
+    self.assertNotIn('serviceChecks',m['result'])
+    if state=='error':self.assertIn('errorStage',m['result']['bootPeaks']['a'])
+ def test_late_recovery_saved_per_boot(self):
+  from unittest.mock import patch
+  clock=[0]
+  r=dict(boots=[],warnings=[],errors=[],checks=[])
+  m={'result':r}
+  def pause(t):clock[0]+=t
+  def phone(m):
+   return dict(status='running',gmsInit=dict(boot=boot,state='complete'),net=dict(boot=boot,ok=True,https=True,validated=True),
+     hardwareCheck={'state':'ok'},storeHealth=dict(checkedAt=time.time(),state='ok',pids={'com.google.android.gms':'9'},samples=len(calls)+1,
+     googleRestarts=int(bool(calls)),googleReloads=int(bool(calls)),crashes=0,anr=0,fatal=0,restarts=0))
+  for boot in ['a','b']:
+   calls=[]
+   r['boots'].append({'run':boot})
+   with patch.dict(globals(),owned=phone,agent=lambda *a,**kw:'9|42',action=lambda m,k:calls.append(k)),patch.object(time,'sleep',pause),patch.object(time,'monotonic',lambda:clock[0]):
+    close_boot(m)
+   self.assertEqual(r['bootPeaks'][boot]['googleReloads'],1)
+  self.assertEqual([x['boot'] for x in r['bootHealth']],['a','b'])
+  self.assertFalse(r['errors'])
+ def test_early_fault_boot_switch_and_bad_clock(self):
+  from unittest.mock import patch
+  for case in ('fatal','error','switch','missing','stale','future','net','normal'):
+   clock=[0]; calls=[]
+   def pause(t):clock[0]+=t
+   def phone(m):
+    calls.append(1)
+    if len(calls)==1:return dict(status='stopped')
+    ident='changed' if case=='switch' and len(calls)>=4 else 'a'
+    h=dict(samples=len(calls)-1,state='ok',pids={'com.google.android.gms':'9'},checkedAt=1000,crashes=0,anr=0,fatal=0,restarts=0)
+    if len(calls)==2 and case=='fatal':h['fatal']=1
+    if len(calls)==2 and case=='error':h['state']='error'
+    if case=='missing':del h['checkedAt']
+    if case=='stale':h['checkedAt']=900
+    if case=='future':h['checkedAt']=1100
+    return dict(status='running',settings={'state':'applied'},hardwareCheck={'state':'ok'},net=dict(boot='old' if case=='net' else ident,ok=True,validated=True,https=True),gmsInit=dict(boot=ident,state='complete'),storeHealth=h)
+   class FakeWatch:
+    def __init__(self,*args):self.d={};self.thread=self
+    def start(self):pass
+    def persist(self):pass
+    def mark(self,*a):pass
+   def sample(m,*a,**k):return 'package:base' if a[0]=='pm' else '9|42'
+   m=dict(id='a',image='img',os=15,result=dict(errors=[],warnings=[],checks=[],boots=[]))
+   with patch.dict(globals(),Watch=FakeWatch,owned=phone,agent=sample,action=lambda *a,**kw:None,run=lambda *a:'img',cmd=lambda *a:'15',mode='full'),patch.object(time,'time',lambda:1000),patch.object(time,'monotonic',lambda:clock[0]),patch.object(time,'sleep',pause):
+    if case=='normal':
+     boot(m);close_boot(m)
+     self.assertFalse(m['result']['errors'])
+     self.assertEqual(m['watch'].d['run'],'a')
+    else:
+     with self.assertRaises(RuntimeError,msg=case):boot(m)
+     if case=='fatal':self.assertEqual(m['result']['bootPeaks']['a']['fatal'],1)
+ def test_incomplete_health_still_keeps_failures(self):
+  r=dict(checks=[],warnings=[],errors=[],boots=[{'run':'old'}])
+  health(dict(gmsInit={'boot':'new'}),r,'')
+  self.assertIn('本轮健康采样有效',r['errors'])
+  self.assertIn('联网',r['errors'])
+  self.assertIn('设备自检',r['errors'])
  def test_events(self):
   e=decode_event(event)
   self.assertEqual(e['pid'],731)

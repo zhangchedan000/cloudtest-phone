@@ -150,6 +150,7 @@ const storeReadyProbe = `
 home=$(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tail -1)
 case "$home" in */*) home=${home%%/*};; *) exit 1;; esac
 case "$home" in ""|android|*[!a-zA-Z0-9_.]*) exit 1;; esac
+service check activity | grep -q ': found' || exit 1
 g=$(pidof com.google.android.gms)
 h=$(pidof "$home")
 echo "$g|$h"

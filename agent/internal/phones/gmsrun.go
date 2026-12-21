@@ -16,17 +16,19 @@ func managed(p store.Phone) bool {
 }
 
 type GMSInit struct {
-	Changes  int    `json:"startupChanges,omitempty"`
-	Boot     string `json:"boot"`
-	State    string `json:"state"`
-	Detail   string `json:"detail"`
-	Attempts int    `json:"attempts"`
-	Elapsed  int64  `json:"elapsedMs"`
-	Legacy   string `json:"optionalHistory"`
+	readyPair string
+	Changes   int    `json:"startupChanges,omitempty"`
+	Boot      string `json:"boot"`
+	State     string `json:"state"`
+	Detail    string `json:"detail"`
+	Attempts  int    `json:"attempts"`
+	Elapsed   int64  `json:"elapsedMs"`
+	Legacy    string `json:"optionalHistory"`
 }
 type gmsRun struct {
 	health          *StoreHealth
 	recheck         chan struct{}
+	verify          chan struct{}
 	hardware        *HardwareCheck
 	mu, sample      sync.Mutex
 	id, proxy, boot string
@@ -102,8 +104,12 @@ func (s *Service) endGMS(id string) error {
 	}
 }
 func (s *Service) beginGMS(p store.Phone, apply bool) {
+	s.startGMS(p, apply, false)
+}
+
+func (s *Service) startGMS(p store.Phone, apply, fresh bool) {
 	ctx, cancel := context.WithCancel(context.Background())
-	r := &gmsRun{recheck: make(chan struct{}, 1), id: p.ID, ctx: ctx, cancel: cancel, boot: fmt.Sprintf("%x", time.Now().UnixNano()), done: make(chan struct{}), wake: make(chan struct{}, 1)}
+	r := &gmsRun{verify: make(chan struct{}, 1), recheck: make(chan struct{}, 1), id: p.ID, ctx: ctx, cancel: cancel, boot: fmt.Sprintf("%x", time.Now().UnixNano()), done: make(chan struct{}), wake: make(chan struct{}, 1)}
 	r.init = GMSInit{Boot: r.boot, State: "pending", Legacy: "skipped", Detail: "等待系统设置"}
 	r.reset(p.ProxyID)
 	if !s.gmsRuns.putIf(p.ID, r, func(old *gmsRun) bool { return true }) {
@@ -113,7 +119,7 @@ func (s *Service) beginGMS(p store.Phone, apply bool) {
 	go func() {
 		defer close(r.done)
 		if apply {
-			s.applySettings(ctx, p.ID)
+			s.configureSettings(ctx, p.ID, fresh)
 		}
 		if ctx.Err() != nil {
 			return
@@ -157,8 +163,14 @@ func (s *Service) checkGMS(r *gmsRun) {
 			if time.Since(start) < 5*time.Minute {
 				delay = 12 * time.Second
 			}
-			if !waitGMS(r.ctx, delay) {
+			timer := time.NewTimer(delay)
+			select {
+			case <-r.ctx.Done():
+				timer.Stop()
 				return
+			case <-r.verify:
+				timer.Stop()
+			case <-timer.C:
 			}
 			ctx, cancel := context.WithTimeout(r.ctx, 8*time.Second)
 			out, err := s.run.Run(ctx, "docker", "exec", containerName(r.id), "sh", "-c", storeReadyProbe)
@@ -214,6 +226,10 @@ func (s *Service) waitStoreReady(r *gmsRun, stable *stableServices) {
 			state, detail = "timeout", detail+" 超时"
 		}
 		r.mu.Lock()
+		r.init.readyPair = ""
+		if state == "complete" {
+			r.init.readyPair = stable.last
+		}
 		r.init.State = state
 		r.init.Changes = stable.changes
 		r.init.Detail = detail
@@ -226,4 +242,54 @@ func (s *Service) waitStoreReady(r *gmsRun, stable *stableServices) {
 		}
 		waitGMS(ctx, 2*time.Second)
 	}
+}
+
+// Validate the live pair before a managed app launch. Only a mismatch needs a
+// fresh three-sample window. The background worker owns that window.
+func (s *Service) verifyStoreLaunch(ctx context.Context, id string) error {
+	snap := s.store.Snapshot()
+	p, err := snap.Phone(id)
+	if err != nil {
+		return err
+	}
+	if !managed(*p) {
+		return nil
+	}
+	r := s.currentGMS(id)
+	if r == nil {
+		return ErrNotReady
+	}
+	c, cancel := context.WithTimeout(ctx, 120*time.Second)
+	defer cancel()
+	for c.Err() == nil && r.ctx.Err() == nil {
+		_, i := r.view()
+		if i.State == "timeout" {
+			return fmt.Errorf("%w：Google 服务或桌面未恢复", ErrNotReady)
+		}
+		if i.State == "complete" {
+			probe, stop := context.WithTimeout(c, 8*time.Second)
+			out, e := s.run.Run(probe, "docker", "exec", containerName(id), "sh", "-c", storeReadyProbe)
+			stop()
+			_, now := r.view()
+			if e == nil && i.matchesLive(out) && now.matchesLive(out) && r.ctx.Err() == nil && c.Err() == nil && s.currentGMS(id) == r {
+				return nil
+			}
+			select {
+			case r.verify <- struct{}{}:
+			default:
+			}
+		}
+		select {
+		case <-r.ctx.Done():
+			return ErrNotReady
+		case <-c.Done():
+			return fmt.Errorf("%w：等待 Google 服务或桌面稳定超时", ErrNotReady)
+		case <-time.After(time.Second):
+		}
+	}
+	return ErrNotReady
+}
+
+func (i GMSInit) matchesLive(raw string) bool {
+	return i.State == "complete" && readyPair.MatchString(i.readyPair) && i.readyPair == strings.TrimSpace(raw)
 }

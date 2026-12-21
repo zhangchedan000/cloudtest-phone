@@ -154,6 +154,13 @@ func (s *Service) LaunchApp(ctx context.Context, id, pkg, activity string) error
 			return err
 		}
 	}
+	// The management interface must still open Settings and local apps
+	// during a Google outage. Automated acceptance has its own live gate.
+	if pkg == "com.android.vending" || pkg == "com.google.android.gms" {
+		if err := s.verifyStoreLaunch(ctx, id); err != nil {
+			return err
+		}
+	}
 	comp := pkg
 	if activity != "" {
 		a := activity

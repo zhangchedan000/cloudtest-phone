@@ -197,7 +197,7 @@ func (s *Service) installDefaults(ctx context.Context, id string, storeEdition b
 		mark(it)
 		installed = append(installed, it.name)
 	}
-	if len(installed) > 0 && strings.TrimSpace(done) == "" {
+	if !storeEdition && len(installed) > 0 && strings.TrimSpace(done) == "" {
 		s.relayoutLauncher(ctx, name)
 	}
 	return installed, problems

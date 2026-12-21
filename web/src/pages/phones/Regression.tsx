@@ -27,7 +27,8 @@ export function Health({phone:p}:{phone:Phone}){
  <div>GPU {h.gpu} · {h.audio} · {h.media}</div>
  {h.issues?.map((x,i)=><div key={i} style={{color:'#df5144'}}>{x}</div>)}
  {h.notes?.map(x=><div key={x}>{x}</div>)}
- <div>启动进程变化 {p.gmsInit?.startupChanges??'待查'} · Google 退出记录 {h.googleRestarts??'待查'} · 桌面冻结日志 {h.homeFreezes??'待查'}</div>
+ {(h.googleUpdates===1||(h.googleReloads??0)>0)&&<div>Google {h.googleUpdates===1?((h.googleReloads??0)>0?'软件包更新和模块重载':'软件包更新'):'模块重载'}后已恢复，服务与桌面复核通过</div>}
+ <div>启动进程变化 {p.gmsInit?.startupChanges??'待查'} · Google 退出记录（含模块重载） {h.googleRestarts??'待查'} · 桌面冻结日志 {h.homeFreezes??'待查'}</div>
  <div>节点登记 {h.nodeRegion||'未知'} / {h.nodeZone||'未知'} · 系统 {hw?.readings?.zone||'待查'}</div>
  <div>电池 {hw?.designMah??'待查'} mAh · {hw?.designSource||'来源待查'}</div>
  {p.resolved?.filter(x=>Object.prototype.hasOwnProperty.call(names,x.key)).map(x=><div key={x.key}>

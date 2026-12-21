@@ -13,6 +13,13 @@ type StoreHealth struct {
 	Region             string `json:"nodeRegion,omitempty"`
 	ProxyZone          string `json:"nodeZone,omitempty"`
 	googleMissingSince int64
+	googleLastPID      string
+	googleExits        [8]googleExit
+	googleExitCount    int
+	googleProof        [3]googleTransition
+	googleOverflow     bool
+	GoogleUpdates      int               `json:"googleUpdates,omitempty"`
+	GoogleReloads      int               `json:"googleReloads,omitempty"`
 	GoogleRestarts     int               `json:"googleRestarts"`
 	HomeFreezes        int               `json:"homeFreezes"`
 	State              string            `json:"state"`
@@ -40,9 +47,124 @@ service list | grep -Eq 'media.codec|media.player|media.extractor' && echo media
 logcat -b events -d -v brief -t 2400 2>/dev/null | awk '/\/am_crash *\(/{c++}/\/am_anr *\(/{a++} END{print "events",NR,c+0,a+0}'
 logcat -b crash -d -v brief -t 800 2>/dev/null | awk '/FATAL EXCEPTION|Fatal signal/{f++} END{print "fatal",f+0}'
 echo google $(pidof com.google.android.gms)
-logcat -d -b events -v brief -t 2400 2>/dev/null | awk '/am_proc_died.*[0-9],com[.]google[.]android[.]gms,/ {n++} END{print "gdied",n+0}'
+# Join by main PID, event time and the next process start. Do not return raw logs.
+logcat -d -b events -b main -b system -v epoch -s ChimeraModuleLdr:V am_proc_died:V am_proc_start:V am_kill:V ActivityManager:I '*:S' 2>/dev/null | awk '
+/ChimeraModuleLdr *: Module config changed, forcing restart due to module / {reload[$2]=$1+0}
+/ActivityManager *: Force stopping com[.]google[.]android[.]gms .*: (installPackage|package replaced)/ {install=$1+0}
+/am_kill *: \[0,[0-9]+,com[.]google[.]android[.]gms,/ {
+ if ($0 !~ /,installPackage|,package replaced/ && !(install && $1-install>=0 && $1-install<=2)) next
+ split($0,a,","); old=a[2]; at=$1; fresh=0; n++; times[n%8]=at; dead[n%8]=old; kind="package"; install=0
+}
+/am_proc_died *: \[0,[0-9]+,com[.]google[.]android[.]gms,/ {
+ split($0,a,",")
+ if (kind=="package" && old==a[2] && $1-at>=0 && $1-at<=4) next
+ old=a[2]; at=$1; fresh=0; n++; times[n%8]=at; dead[n%8]=old
+ kind=(old in reload && at-reload[old]>=0 && at-reload[old]<=4 ? "module" : "unknown")
+ delete reload[old]
+}
+/am_proc_start *: \[0,[0-9]+,[0-9]+,com[.]google[.]android[.]gms,/ {
+ if (n && !fresh) {
+  split($0,a,","); fresh=a[2]; started=$1
+  if (old!=fresh && $1-at>=0 && $1-at<=120 && kind!="unknown") print "gproof",kind,old,fresh
+ }
+}
+END {
+ for (i=(n>8?n-7:1);i<n;i++) print "gdeath",times[i%8],dead[i%8]
+ print "gdied",n+0;if(n) print "gexit",at,old,(kind=="module" && fresh && started-at>=0 && started-at<=120 ? fresh : 0)}
+'
 logcat -d -b system -v brief -t 1500 2>/dev/null | awk '/Package com[.]android[.]launcher3 is currently frozen/ {n++} END{print "homefreeze",n+0}'
 echo end`
+
+// Keep a bounded, per-boot chain. Rolling log buffers may drop the first
+// module message by the time Android finishes upgrading the package.
+type googleTransition struct{ kind, from, to string }
+
+func (t *StoreHealth) rememberGoogle(kind, from, to string) {
+	if kind != "module" && kind != "package" {
+		return
+	}
+	for _, pid := range []string{from, to} {
+		if n, err := strconv.Atoi(pid); err != nil || n <= 0 {
+			return
+		}
+	}
+	step := googleTransition{kind, from, to}
+	for i, known := range t.googleProof {
+		if known == step {
+			return
+		}
+		if known.kind == "" {
+			t.googleProof[i] = step
+			return
+		}
+	}
+	t.googleOverflow = true
+}
+
+func (t *StoreHealth) confirmedGoogle(pid string) bool {
+	if t.googleOverflow || t.GoogleRestarts < 1 || t.GoogleRestarts > len(t.googleProof) {
+		return false
+	}
+	seen := make(map[string]bool)
+	previous, lastKind := "", ""
+	updates, reloads := 0, 0
+	for i, step := range t.googleProof {
+		if i >= t.GoogleRestarts {
+			if step.kind != "" {
+				return false
+			}
+			break
+		}
+		if step.kind == "" || step.kind == lastKind || (i > 0 && step.from != previous) {
+			return false
+		}
+		seen[step.from] = true
+		if seen[step.to] {
+			return false
+		}
+		previous, lastKind = step.to, step.kind
+		if step.kind == "package" {
+			updates++
+		} else {
+			reloads++
+		}
+	}
+	// Only one package update, with at most one module reload per version.
+	if updates > 1 || previous != pid {
+		return false
+	}
+	t.GoogleUpdates, t.GoogleReloads = updates, reloads
+	return true
+}
+
+// A missing sample is not evidence of continuity. Keep the last live PID
+// and reconcile late logs with the same per-boot transition, even when
+// several processes changed between pidof and logcat.
+type googleExit struct {
+	pid string
+	at  float64 // zero until a PID-only observation is confirmed
+}
+
+func (t *StoreHealth) recordExit(pid string, at float64) {
+	if n, err := strconv.Atoi(pid); err != nil || n <= 0 {
+		return
+	}
+	for i, e := range t.googleExits {
+		if e.pid != pid {
+			continue
+		}
+		if e.at == 0 {
+			t.googleExits[i].at = at
+			return
+		}
+		// A package kill and its death notification may straddle log eviction.
+		if at == 0 || (at >= e.at-4 && at <= e.at+4) {
+			return
+		}
+	}
+	t.googleExits[t.googleExitCount%len(t.googleExits)] = googleExit{pid, at}
+	t.googleExitCount++
+}
 
 func evalStore(raw string, h *HardwareCheck, prev *StoreHealth, nfc bool) *StoreHealth {
 	t := &StoreHealth{State: "ok", Checked: time.Now().Unix(), Samples: 1, Pids: map[string]string{}, GPU: "待确认", Audio: "待确认", Media: "待确认"}
@@ -50,6 +172,9 @@ func evalStore(raw string, h *HardwareCheck, prev *StoreHealth, nfc bool) *Store
 		t.Samples += prev.Samples
 		t.Restarts = prev.Restarts
 		t.GoogleRestarts = prev.GoogleRestarts
+		t.googleLastPID = prev.googleLastPID
+		t.googleExits, t.googleExitCount = prev.googleExits, prev.googleExitCount
+		t.googleProof, t.googleOverflow = prev.googleProof, prev.googleOverflow
 		t.HomeFreezes = prev.HomeFreezes
 	}
 	boot, done, events := false, false, false
@@ -67,6 +192,19 @@ func evalStore(raw string, h *HardwareCheck, prev *StoreHealth, nfc bool) *Store
 			if len(f) == 2 {
 				if pid, err := strconv.Atoi(f[1]); err == nil && pid > 0 {
 					t.Pids["com.google.android.gms"] = f[1]
+				}
+			}
+		case "gproof":
+			if len(f) == 4 {
+				t.rememberGoogle(f[1], f[2], f[3])
+			}
+		case "gdeath", "gexit":
+			if len(f) >= 3 {
+				if at, err := strconv.ParseFloat(f[1], 64); err == nil && at > 0 {
+					t.recordExit(f[2], at)
+				}
+				if len(f) == 4 && f[3] != f[2] && f[3] != "0" {
+					t.rememberGoogle("module", f[2], f[3])
 				}
 			}
 		case "gdied", "homefreeze":
@@ -100,9 +238,14 @@ func evalStore(raw string, h *HardwareCheck, prev *StoreHealth, nfc bool) *Store
 			}
 		}
 	}
-	if prev != nil && prev.Pids["com.google.android.gms"] != "" && t.Pids["com.google.android.gms"] != "" && prev.Pids["com.google.android.gms"] != t.Pids["com.google.android.gms"] {
-		t.GoogleRestarts = max(t.GoogleRestarts, prev.GoogleRestarts+1)
+	const google = "com.google.android.gms"
+	if live := t.Pids[google]; live != "" {
+		if t.googleLastPID != "" && live != t.googleLastPID {
+			t.recordExit(t.googleLastPID, 0)
+		}
+		t.googleLastPID = live
 	}
+	t.GoogleRestarts = max(t.GoogleRestarts, t.googleExitCount)
 	const pending = "Google 服务未运行，等待启动或更新后恢复"
 	if t.Pids["com.google.android.gms"] == "" {
 		t.googleMissingSince = t.Checked
@@ -111,10 +254,15 @@ func evalStore(raw string, h *HardwareCheck, prev *StoreHealth, nfc bool) *Store
 		}
 		t.Issues = append(t.Issues, pending)
 	} else if t.GoogleRestarts > 0 {
-		t.Notes = append(t.Notes, "曾观察到 Google 服务进程退出，当前进程在运行")
+		confirmed := t.ANR+t.Crash+t.Fatal == 0 && boot && done && events && t.confirmedGoogle(t.Pids[google])
+		if !confirmed && t.GoogleRestarts > 1 {
+			t.Issues = append(t.Issues, "Google 服务在本次启动中反复退出")
+		} else if !confirmed {
+			t.Notes = append(t.Notes, "Google 服务退出后已重新运行，原因未确认")
+		}
 	}
 	if t.HomeFreezes > 0 {
-		t.Notes = append(t.Notes, "日志中出现过桌面包临时冻结")
+		t.Notes = append(t.Notes, "系统曾在桌面包冻结期间拒绝启动，请核对首页恢复情况")
 	}
 	if !boot || !done {
 		t.Issues = append(t.Issues, "启动或服务采样未完成")
@@ -189,6 +337,12 @@ func (r *gmsRun) healthView(net NetStatus, i GMSInit) *StoreHealth {
 	t := *r.health
 	t.Issues = append([]string{}, t.Issues...)
 	t.Notes = append([]string{}, t.Notes...)
+	if t.GoogleReloads+t.GoogleUpdates > 0 && (i.State != "complete" || !strings.HasPrefix(i.readyPair, t.Pids["com.google.android.gms"]+"|")) {
+		t.GoogleReloads, t.GoogleUpdates = 0, 0
+		if t.State != "error" {
+			t.State = "checking"
+		}
+	}
 	if i.State == "timeout" || (!net.OK && net.State != "checking" && net.State != "unknown" && time.Since(r.since) > 90*time.Second) {
 		t.State = "error"
 		t.Issues = append(t.Issues, "联网或商店初始化异常")
@@ -237,6 +391,12 @@ func (s *Service) monitorStore(r *gmsRun, p store.Phone) {
 		r.mu.Lock()
 		v := evalStore(raw, r.hardware, r.health, nfc)
 		r.health = v
+		if r.init.State == "complete" && (v.Pids["com.google.android.gms"] == "" || !strings.HasPrefix(r.init.readyPair, v.Pids["com.google.android.gms"]+"|")) {
+			select {
+			case r.verify <- struct{}{}:
+			default:
+			}
+		}
 		r.mu.Unlock()
 		delay := 5 * time.Minute
 		if v.Samples <= 3 || v.State == "checking" || v.googleMissingSince > 0 {

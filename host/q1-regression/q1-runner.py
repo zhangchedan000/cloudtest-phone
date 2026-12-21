@@ -400,14 +400,25 @@ class Watch:
 def finish_watch(m):
  if m.get('watch'):m['watch'].close()
 
+def fresh_health(h):
+ at=h.get('checkedAt')
+ return type(at) in (int,float) and 0<at and -2<=time.time()-at<=60
+
 def health(p,r,label):
+ remember_health(r,p,label)
  t=p.get('storeHealth') or {};h=p.get('hardwareCheck') or {};n=p.get('net') or {};i=p.get('gmsInit') or {}
+ valid=bool(i.get('boot') and fresh_health(t) and (not r.get('boots') or i['boot']==r['boots'][-1]['run']))
+ check(r,label+'本轮健康采样有效',valid,True)
  check(r,label+'设备自检',h.get('state'),'ok')
  check(r,label+'服务状态',t.get('state'),'ok / notice',t.get('state') in ('ok','notice'))
  check(r,label+'联网',bool(n.get('ok') and n.get('validated') and n.get('https') and n.get('boot')==i.get('boot')),True)
  check(r,label+'Google 服务',i.get('state'),'complete')
  for a in ['crashes','fatal','anr','restarts']:check(r,label+a,t.get(a),0)
  r['warnings']=sorted(set(r['warnings']+((p.get('settings') or {}).get('notices') or [])+t.get('notes',[])+h.get('defaults',[])+t.get('issues',[])+h.get('issues',[])))
+ # Keep both boots even when the last health snapshot no longer has the event.
+ r.setdefault('bootHealth',[]).append(dict(stage=label.strip(),boot=i.get('boot'),state=t.get('state'),
+   googleExits=t.get('googleRestarts'),moduleReloads=t.get('googleReloads',0),packageUpdates=t.get('googleUpdates',0),homeFrozenLines=t.get('homeFreezes'),
+   checkedAt=t.get('checkedAt'),serviceChanges=i.get('startupChanges',0)))
  r['status']=t
  r['runtime']=h.get('readings',{})
 
@@ -417,16 +428,45 @@ def quick(p):
  api('/phones/'+p['id']+'/health-check',{})
  for _ in range(50):
   time.sleep(1);q=next(z for z in phones() if z['id']==p['id'])
-  if (q.get('storeHealth') or {}).get('samples',0)>initial:health(q,r,'重查');return
+  require((q.get('gmsInit') or {}).get('boot')==(p.get('gmsInit') or {}).get('boot'),'重查时启动编号变化')
+  if (q.get('storeHealth') or {}).get('samples',0)>initial and fresh_health(q['storeHealth']):health(q,r,'重查');return
  r['errors'].append("刷新超时")
-def live_services(m,stage):
- # Require the current HOME and GMS processes even after initialization.
+def remember_health(r,p,stage):
+ h=p.get('storeHealth') or {}; i=p.get('gmsInit') or {}
+ if not i.get('boot'):return
+ peak=r.setdefault('bootPeaks',{}).setdefault(i['boot'],{})
+ for key in ('googleRestarts','googleReloads','googleUpdates','homeFreezes','anr','crashes','fatal','restarts'):
+  peak[key]=max(peak.get(key,0),h.get(key) or 0)
+ if h.get('state')=='error':
+  peak.setdefault('errorStage',stage)
+  peak.setdefault('issues',h.get('issues') or [])
+
+def require_clean_peak(r,boot,stage):
+ peak=r.get('bootPeaks',{}).get(boot,{})
+ require('errorStage' not in peak,stage+' 服务健康检查失败 '+','.join(peak.get('issues',[])))
+ require(not any(peak.get(k,0) for k in ('anr','fatal','crashes','restarts')),stage+' 发现异常退出、无响应或核心进程变化')
+
+def live_services(m,stage,refresh=False):
+ # Pair live PIDs with a healthy sample from the same boot.
  start=time.monotonic()
  previous=''
  consecutive=0
+ r=m['result']
+ expected=m.get('activeBoot') or (r['boots'][-1]['run'] if r.get('boots') else None)
+ minimum=-1
  while time.monotonic()-start<125:
   p=owned(m)
   require(p['status']=='running','设备不在运行')
+  i=p.get('gmsInit') or {}
+  t=p.get('storeHealth') or {}
+  if expected is None:expected=i.get('boot')
+  require(expected and i.get('boot')==expected,stage+' 启动编号缺失或变化')
+  remember_health(r,p,stage)
+  require_clean_peak(r,expected,stage)
+  if refresh:
+   minimum=t.get('samples',0)
+   action(m,'health-check')
+   refresh=False
   pair=agent(m,'sh','-c',"""home=$(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tail -1)
 case "$home" in */*) home=${home%%/*};; *) exit 1;; esac
 case "$home" in ""|android|*[!a-zA-Z0-9_.]*) exit 1;; esac
@@ -435,16 +475,40 @@ echo "$(pidof com.google.android.gms)|$(pidof "$home")" """,timeout=12)
   consecutive=(consecutive+1 if previous==pair else 1) if ok else 0
   previous=pair
   if consecutive>=3:
+   # A process replacement can precede the background health poll.
+   if ((t.get('pids') or {}).get('com.google.android.gms')!=pair.split('|')[0] or
+       t.get('state') not in ('ok','notice') or t.get('samples',0)<=minimum or
+       not fresh_health(t) or (p.get('net') or {}).get('boot')!=expected):
+    if consecutive==3 or consecutive%5==0:action(m,'health-check')
+    time.sleep(2)
+    continue
    m['result'].setdefault('serviceChecks',[]).append(dict(stage=stage,seconds=round(time.monotonic()-start,1)))
    return p
   time.sleep(2)
  raise RuntimeError(stage+' Google 服务或桌面未恢复')
+
+def close_boot(m):
+ r=m['result']
+ if not r.get('boots') or r.get('errors'):return
+ label='关机前'+str(len(r['boots']))
+ if r.get('scenario'):
+  # Short startup comparisons otherwise end during the first module update.
+  time.sleep(12)
+ p=live_services(m,label,refresh=True)
+ health(p,r,label+' ')
+ peak=r['bootPeaks'][p['gmsInit']['boot']]
+ recovered=sum(p['storeHealth'].get(k,0) for k in ('googleReloads','googleUpdates'))
+ if peak.get('googleRestarts') and peak['googleRestarts']!=recovered:
+  r['warnings'].append(label+' Google 退出原因或恢复未确认')
+  peak['unconfirmed']=True
+  r['errors'].append(label+' Google 服务恢复证据不足')
 
 def boot(m):
  r=m['result'];t=time.monotonic();p=owned(m)
  require(p['status']=='stopped','非停止状态')
  last=(p.get('gmsInit') or {}).get('boot')
  m['previousBoot']=last
+ m.pop('activeBoot',None)
  w=m['watch']=Watch(m,t);w.thread.start()
  action(m,'start',timeout=240 if mode=='six' else 180)
  w.mark('startReturned')
@@ -452,7 +516,10 @@ def boot(m):
   p=owned(m)
   i=p.get('gmsInit') or {}
   if i.get('boot') and i['boot']!=last:
+   require(m.setdefault('activeBoot',i['boot'])==i['boot'],'开机过程中启动编号变化')
    w.d['run']=i['boot']
+   remember_health(r,p,'开机')
+   require_clean_peak(r,i['boot'],'开机')
    if (p.get('settings') or {}).get('state')=='applied':w.mark('settings')
    if i.get('state')=='complete':w.mark('gms')
    net=p.get('net') or {}
@@ -461,7 +528,7 @@ def boot(m):
    for k in ('anr','crashes'):
     w.d[k]=max(w.d.get(k,0),status.get(k,0))
    if status.get('samples'):w.mark('health')
-  if p['status']=='running' and (p.get('settings') or {}).get('state')=='applied' and (p.get('gmsInit') or {}).get('state')=='complete' and p['gmsInit']['boot']!=last and (p.get('storeHealth') or {}).get('samples',0)>=2 and (p.get('storeHealth') or {}).get('state') in ('ok','notice') and (p.get('net') or {}).get('ok'):break
+  if p['status']=='running' and (p.get('settings') or {}).get('state')=='applied' and (p.get('gmsInit') or {}).get('state')=='complete' and m.get('activeBoot') and i.get('boot')==m['activeBoot'] and (p.get('storeHealth') or {}).get('samples',0)>=2 and (p.get('storeHealth') or {}).get('state') in ('ok','notice') and (p.get('net') or {}).get('ok'):break
   time.sleep(3)
  else:raise RuntimeError('开机、设备自检或联网未就绪')
  im=run('docker','inspect','--format','{{.Image}}','pp-'+m['id'])
@@ -722,6 +789,7 @@ def grant_for_probe(m):
  m['result']['permissionErrors']=failed
  require(not failed,'测试应用缺少权限 '+','.join(failed))
 def reboot(m):
+ close_boot(m)
  finish_watch(m)
  if m['result']['errors']:return
  action(m,'stop',timeout=100);boot(m)
@@ -976,7 +1044,7 @@ def result(m):
   time.sleep(1);q=owned(m)
   if (q.get('storeHealth') or {}).get('samples',0)>old:break
  else:r['errors'].append('健康复查超时')
- health(q,r,'结束 ')
+ health(q,r,'应用采样后 ')
 def evidence(m):
  # Only a disposable QA activity can be captured. Never capture a user's desktop.
  if not m['result']['errors']:return
@@ -1078,6 +1146,7 @@ def perform(batch,idx,scenario=''):
   try:save('第 %d 组 · 清理临时实例'%idx)
   except OSError:rep['errors'].append('写入中间报告失败')
   try:
+   pair(close_boot,ms)
    pair(finish_watch,ms)
    board.close()
    if records:pair(evidence,[m for m in ms if 'id' in m])

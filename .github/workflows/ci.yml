@@ -33,6 +33,8 @@ jobs:
       - name: 管理页：编译
         working-directory: web
         run: npm run build
+      - name: 商店版桌面初始化与异常恢复测试
+        run: python3 -B -m unittest discover -s agent/internal/phones -p "test_launcher_slot.py" -v
       - name: 机型参数导入测试
         run: python3 -m unittest discover -s host/models -v
       - name: 商店版启动与网页回归测试

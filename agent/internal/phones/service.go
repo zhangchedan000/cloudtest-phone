@@ -1134,6 +1134,7 @@ func (s *Service) startLocked(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	firstStoreBoot := managed(*p) && blankStoreData(dataDir)
 	binds := []string{dataDir + ":/data"}
 	binds = append(binds, binderBinds...) // 多开 binder：这台专属的一组 binder 设备
 	// 内存不用 lxcfs bind：手机 /proc/meminfo 靠 docker --memory + myt 内核 cgroup 反映（memory.go、踩坑 #240）。
@@ -1318,7 +1319,7 @@ func (s *Service) startLocked(ctx context.Context, id string) error {
 	// 先标成「设置中」，开机后设置做完之前设备都算开机中（不会在框架重启前就让人操作）。
 	s.settings.set(p.ID, SettingsStatus{State: "pending"})
 	if managed(*p) && s.async {
-		s.beginGMS(*p, true)
+		s.startGMS(*p, true, firstStoreBoot)
 		if releaseCold != nil {
 			if r := s.currentGMS(id); r != nil {
 				go holdColdStart(r.ctx, releaseCold, 65*time.Second)

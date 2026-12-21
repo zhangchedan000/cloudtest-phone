@@ -74,7 +74,7 @@ func TestStorePackageSwapWithoutExitLog(t *testing.T) {
 	if evalStore(good, &HardwareCheck{}, wait, false).State != "error" {
 		t.Fatal("persistent service loss was ignored")
 	}
-	if h := evalStore(good+"32", &HardwareCheck{}, wait, false); h.State != "ok" || h.googleMissingSince != 0 {
+	if h := evalStore(good+"32", &HardwareCheck{}, wait, false); h.State != "notice" || h.GoogleRestarts != 1 || h.GoogleReloads != 0 || h.googleMissingSince != 0 {
 		t.Fatal(h)
 	}
 }

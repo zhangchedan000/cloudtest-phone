@@ -192,6 +192,10 @@ func (s *Service) watchRadioProps(ctx context.Context, id string, radio map[stri
 
 // applySettings 开机完成后把时区、语言设进去。在后台跑，结果记在 settings 里。
 func (s *Service) applySettings(ctx context.Context, id string) {
+	s.configureSettings(ctx, id, false)
+}
+
+func (s *Service) configureSettings(ctx context.Context, id string, fresh bool) {
 	s.settings.set(id, SettingsStatus{State: "pending"})
 	if !s.waitBooted(ctx, id) {
 		s.settings.set(id, SettingsStatus{State: "failed", Error: "等开机超时或设备已关机"})
@@ -237,7 +241,9 @@ func (s *Service) applySettings(ctx context.Context, id string) {
 	// 导航栏默认手势：去掉挡 App 的三键栏（nav.go）
 	s.applyNavGesture(ctx, id)
 	// 原生桌面：新装的 App 自动在主屏幕摆一个图标（像 Pixel；launcher.go）
-	s.applyLauncherHomeIcons(ctx, id)
+	if !managed(*p) {
+		s.applyLauncherHomeIcons(ctx, id)
+	}
 	// /dev 里服务器的硬件节点删掉（devclean.go，踩坑 #74）
 	s.cleanDev(ctx, id)
 	// 高通 Adreno 伪装档：补一个 /dev/kgsl-3d0 空壳，消掉「是高通却有 mali0、没 kgsl」的破绽（devclean.go，踩坑 #165）
@@ -412,6 +418,11 @@ func (s *Service) applySettings(ctx context.Context, id string) {
 	// 预装应用（Chrome 等）：放在语言重启之后，免得装到一半框架被重启。
 	var notices []string
 	inst, probs := s.installDefaults(ctx, id, managed(*p), &notices)
+	if managed(*p) && (fresh || s.storeHomePending(id)) {
+		if note := s.initStoreHome(ctx, id, fresh); note != "" {
+			notices = append(notices, note)
+		}
+	}
 	for _, f := range inst {
 		applied = append(applied, "预装 "+f)
 	}
