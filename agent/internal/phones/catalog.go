@@ -77,11 +77,13 @@ type Model struct {
 	// DataBytes 真机 /data 的总字节数（机型包录的；见 storage.go）
 	DataBytes int64 `json:"dataBytes,omitempty"`
 	// Features 真机的系统特性列表（pm list features：「名字」或「名字=版本」；见 features.go）
-	Validation       *StoreValidation `json:"q1Validation,omitempty"`
-	StorePower       StorePower       `json:"gmsPower,omitempty"`
-	Reference        *StoreReference  `json:"storeReference,omitempty"`
-	BatteryDesignMah int              `json:"batteryDesignMah,omitempty"`
-	Features         []string         `json:"features,omitempty"`
+	Validation *StoreValidation `json:"q1Validation,omitempty"`
+	StorePower StorePower       `json:"gmsPower,omitempty"`
+	Reference  *StoreReference  `json:"storeReference,omitempty"`
+	// NFC 没录真机特性清单（features）的机型，确认真机有 NFC 就标 true：开机时声明并打开（踩坑 #282）。
+	NFC              bool     `json:"nfc,omitempty"`
+	BatteryDesignMah int      `json:"batteryDesignMah,omitempty"`
+	Features         []string `json:"features,omitempty"`
 	// SystemLibs 真机的系统共享库名（getSystemSharedLibraryNames / pm list libraries；见 syslibs.go）。
 	// 开机前生成权限 XML 注入，让这台报的库清单和真机一致（我们镜像默认只有 16 个光秃 AOSP 库）。
 	SystemLibs []string `json:"systemLibs,omitempty"`
