@@ -1,7 +1,11 @@
-import os,subprocess as sp,json,re,glob
+import os,sys,subprocess as sp,json,re,glob
 from pathlib import Path as P
+# 用法：python3 build-q1-gms.py 15 16              带商店镜像
+#       python3 build-q1-gms.py --plain 15 16      不带商店镜像（同一套补丁，踩坑 #281）
+PLAIN='--plain' in sys.argv
+def name(v):return 'prism-redroid-mali:%d-%swifi-tel-apps'%(v,'' if PLAIN else 'gms-')
 def image(v):
- d=json.loads(sp.check_output(['docker','image','inspect','prism-redroid-mali:'+str(v)+'-gms-wifi-tel-apps']))[0]
+ d=json.loads(sp.check_output(['docker','image','inspect',name(v)]))[0]
  z=d["GraphDriver"]["Data"]
  return d,[P(p) for p in [z['UpperDir']]+z['LowerDir'].split(':')]
 def at(l,f):
@@ -12,6 +16,9 @@ import sys,struct,hashlib
 pins={
 15:('27637d54bf5c8a3dddec73d4849bc37223c721e334fd736433c258d58b8f59fc','26eacfeacc20c6f32044cdb0d3fdd540bd825bbddca24db0f9b1cd0b258be73a','7f69f57c870dde81b569fdf1ae8c0441d3c399c74a9fd6e86c62029a7e803e10'),
 16:('a5501b1f9064bfe64c5480229f2ae70b137cbaf8ebdb0e6e6a1856a3c2cccfc9','0505a8ca10cfa640bc7802fbb00004ee57dc5a7ed1f3bdc93f1d8c49d69c58dd','b4d8bc68a908f05d57582a2ea76b043eada2a6760c2d76ca9afc38758d7d0c01')}
+# 不带商店：传感器驱动和 init.rc 的原文件与带商店的逐字节相同，只有镜像 ID 不同。
+if PLAIN:
+ for v,i in ((15,'7048842456f266d562db0253bde741fa3cd17b5d4c0f2b16f7cc973b690efc50'),(16,'d52e9eef6928028ee9924b960f5cc26365498cf37575a191a299474b27a4197b')):pins[v]=(i,)+pins[v][1:]
 hal='vendor/lib64/hw/android.hardware.sensors@2.1-impl.mtk.so'
 rc='system/etc/init/hw/init.rc'
 front='vendor/etc/permissions/android.hardware.camera.front.xml'
@@ -24,7 +31,7 @@ def build(v):
  d,l=image(v)
  iid,h,r=pins[v]
  check(d['Id']=='sha256:'+iid and d['Config']['Labels']['prism.camera']=='1','wrong image')
- tag='prism-redroid-mali:%d-gms-wifi-tel-apps'%v
+ tag=name(v)
  old,new=tag+'-pre-q1r1',tag+'-q1r1'
  if cmd('images','-q',old):check(cmd('inspect','-f','{{.Id}}',old)==d['Id'],'backup conflict')
  check(not cmd('images','-q',new),'candidate exists')
@@ -46,7 +53,7 @@ def build(v):
   check(init.count(block.encode())==1,'init '+block)
   init=init.replace(block.encode(),b'# Q1: host owns this global sysctl.\n')
  files={rc:init,hal:so,front:b'<permissions>\n    <feature name="android.hardware.camera.front" />\n</permissions>\n'}
- ctx=P('overlay-%s'%v)
+ ctx=P('overlay-%s%s'%('plain-' if PLAIN else '',v))
  ctx.mkdir(exist_ok=True)
  for f,b in files.items():
   dst=ctx/'root'/f
@@ -69,8 +76,9 @@ def build(v):
   if key not in os.listxattr(p) or os.getxattr(p,key)!=label:os.setxattr(p,key,label)
   check(os.getxattr(p,key)==label and p.stat().st_mode==src.stat().st_mode,'metadata '+f+' '+oct(p.stat().st_mode)+' '+oct(src.stat().st_mode))
  for f,b in files.items():check((upper/f).read_bytes()==b,'output '+f)
- P('candidate%d.json'%v).write_text(json.dumps(dict(id=z['Id'],original=d['Id'],tags=[tag,old,new],hashes={k:sha(b) for k,b in files.items()}),indent=1))
+ P('candidate%s%d.json'%('-plain-' if PLAIN else '',v)).write_text(json.dumps(dict(id=z['Id'],original=d['Id'],tags=[tag,old,new],hashes={k:sha(b) for k,b in files.items()}),indent=1))
  print(v,z['Id'],'verified')
 if __name__=='__main__':
  os.umask(0o022)
- for version in sys.argv[1:]:build(int(version))
+ for version in sys.argv[1:]:
+  if version!='--plain':build(int(version))
