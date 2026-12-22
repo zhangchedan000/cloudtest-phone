@@ -177,7 +177,7 @@ func assessDevice(m *Model, features, sensorList, camera, battery, nfc string) *
 		h.Issues = append(h.Issues, "铰链角度服务或特性与档案不一致")
 	}
 	h.Issues = append(h.Issues, checkMotionChannels(v, sensorList)...)
-	if _, ok := parseFeatureList(m.Features)["android.hardware.nfc"]; (ok || (m.NFC && len(m.Features) == 0)) && (!got["nfc"] || !strings.Contains(nfc, "mState=")) {
+	if wantsNFC(m) && (!got["nfc"] || !strings.Contains(nfc, "mState=")) {
 		h.Issues = append(h.Issues, "NFC 服务未确认")
 	}
 	h.Level = deviceReading(battery, "level")
@@ -221,10 +221,8 @@ func (s *Service) checkHardware(r *gmsRun, p store.Phone) {
 			return
 		}
 		nfc := ""
-		if m != nil {
-			if _, ok := parseFeatureList(m.Features)["android.hardware.nfc"]; ok {
-				nfc = get("dumpsys", "nfc")
-			}
+		if wantsNFC(m) {
+			nfc = get("dumpsys", "nfc")
 		}
 		report := assessDevice(m, get("pm", "list", "features"), get("dumpsys", "sensorservice"), get("dumpsys", "media.camera"), get("dumpsys", "battery"), nfc)
 		report.auditStoreNFC(p.AndroidVersion)

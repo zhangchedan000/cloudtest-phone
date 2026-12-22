@@ -397,10 +397,7 @@ func (s *Service) monitorStore(r *gmsRun, p store.Phone) {
 			raw = ""
 		}
 		m := s.model(p.ModelID)
-		nfc := false
-		if m != nil {
-			_, nfc = parseFeatureList(m.Features)["android.hardware.nfc"]
-		}
+		nfc := wantsNFC(m)
 		r.mu.Lock()
 		v := evalStore(raw, r.hardware, r.health, nfc)
 		r.health = v

@@ -63,3 +63,18 @@ func TestBuiltinModelNFC(t *testing.T) {
 		}
 	}
 }
+
+// 开机自检：标了 NFC 的内置机型，服务查得到就不报问题，查不到才报。
+func TestBuiltinModelNFCAudit(t *testing.T) {
+	svc, _, _ := newTestService(t, true, "software")
+	issue := func(model, feats, nfc string) bool {
+		return strings.Contains(strings.Join(assessDevice(svc.model(model), feats, "", "", "", nfc).Issues, " "), "NFC 服务未确认")
+	}
+	const f = "feature:android.hardware.nfc\n"
+	if issue("xiaomi-13t", f, "mState=on") || !issue("xiaomi-13t", f, "") || !issue("xiaomi-13t", "", "mState=on") || issue("xiaomi-12t", "", "") {
+		t.Fatal("NFC 自检判断不对")
+	}
+	if wantsNFC(nil) || !wantsNFC(&Model{Features: []string{q1NFC}}) || wantsNFC(&Model{NFC: true, Features: []string{"android.hardware.wifi"}}) {
+		t.Fatal("wantsNFC 判断不对")
+	}
+}

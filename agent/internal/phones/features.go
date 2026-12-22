@@ -267,7 +267,7 @@ func (s *Service) featureBinds(ctx context.Context, id, image string, m *Model, 
 	}
 	// 没录真机特性、但资料标了「有 NFC」的机型：镜像带 NFC 驱动就声明上，带不带商店都一样（踩坑 #282）。
 	// 复用商店版那套（安卓 16 的 NFC 服务启动要 HCE 声明，踩坑 #267）。
-	if m.NFC && len(m.Features) == 0 && (androidVersion == 15 || androidVersion == 16) && s.imageLabel(ctx, image, "prism.nfc") == "1" {
+	if len(m.Features) == 0 && wantsNFC(m) && (androidVersion == 15 || androidVersion == 16) && s.imageLabel(ctx, image, "prism.nfc") == "1" {
 		if add == nil {
 			add = make(map[string]int)
 		}

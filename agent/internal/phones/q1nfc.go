@@ -11,6 +11,19 @@ const (
 	q1HCE    = q1NFC + ".hce"
 )
 
+// wantsNFC 这个机型的真机有没有 NFC：录了真机特性的看特性，没录的看资料里的 nfc 标记（踩坑 #282）。
+// 开机声明、开机自检、运行监测都用这一个判断。
+func wantsNFC(m *Model) bool {
+	if m == nil {
+		return false
+	}
+	if len(m.Features) == 0 {
+		return m.NFC
+	}
+	_, ok := parseFeatureList(m.Features)[q1NFC]
+	return ok
+}
+
 // The Q1 Android 16 NFC module unconditionally calls CardEmulationManager
 // during enableInternal. The virtual controller needs the framework HCE
 // interface for initialization, even for an NFC-only inventory. This does
