@@ -91,8 +91,10 @@ rm -f "$W/fc.part"; docker rm "$cid" >/dev/null
 docker image inspect -f '{{.GraphDriver.Data.UpperDir}}' "$out" > "$W/layers"
 DR=$(docker info -f '{{.DockerRootDir}}')
 log "给新层打 SELinux 标签（setfiles）"
-docker run --rm --privileged --platform linux/arm64 -v "$W:/w" -v "$DR:$DR" -v "$aptc:/aptc" debian:12-slim bash -ec '
-  apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq --no-install-recommends -o Dir::Cache::Archives=/aptc policycoreutils python3 >/dev/null 2>&1
+# 本机有装好工具的 pp-setfiles:12 就用它，不用每次联网装（踩坑 #281）
+tool=debian:12-slim; docker image inspect pp-setfiles:12 >/dev/null 2>&1 && tool=pp-setfiles:12
+docker run --rm --privileged --platform linux/arm64 -v "$W:/w" -v "$DR:$DR" -v "$aptc:/aptc" "$tool" bash -ec '
+  command -v setfiles >/dev/null && command -v python3 >/dev/null || { apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq --no-install-recommends -o Dir::Cache::Archives=/aptc policycoreutils python3 >/dev/null 2>&1; }
   mount -t selinuxfs selinuxfs /sys/fs/selinux
   python3 -c "import os; d=open(\"/w/policy\",\"rb\").read(); fd=os.open(\"/sys/fs/selinux/load\",os.O_WRONLY); assert os.write(fd,d)==len(d); os.close(fd)"
   while read -r L; do [ -d "$L" ] || continue; setfiles -F -r "$L" /w/file_contexts "$L" 2>&1 | grep -v "Could not set context\|No such file" | tail -3 || true; done < /w/layers

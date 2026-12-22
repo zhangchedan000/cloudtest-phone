@@ -96,9 +96,10 @@ static AIBinder* acquireCallback() {
     pthread_mutex_unlock(&gCbMu);
     return cb;
 }
-static void clearCallback() {
+// 只清「关的时候那一个」：关完马上又开的话，gCb 已经换成新的回调，不能清掉。
+static void clearCallbackIf(AIBinder* cb) {
     pthread_mutex_lock(&gCbMu);
-    if (gCb) {
+    if (gCb && gCb == cb) {
         AIBinder_decStrong(gCb);
         gCb = nullptr;
     }
@@ -109,12 +110,13 @@ static volatile int gVerbose = 0;
 
 // ---------------- 任务队列：回调都在 worker 线程上按顺序发，绝不占用 binder 线程 ----------------
 // 任务类型：发事件 / 发数据
-enum { T_EVENT = 1, T_DATA = 2 };
+enum { T_EVENT = 1, T_DATA = 2, T_CLOSE = 3 };
 struct Task {
     int kind;
     int32_t a, b;        // 事件：a=event, b=status
     uint8_t data[270];   // 数据：NCI 包（够装任何罐头应答）
     int32_t datalen;
+    AIBinder* cb;        // T_CLOSE：关的那一刻的回调（持一份强引用，发完再放）
 };
 #define QN 64
 static Task gQ[QN];
@@ -153,9 +155,7 @@ static void postData(const uint8_t* d, int32_t n) {
 // ★oneway：INfcClientCallback.sendData / sendEvent 在 AIDL 里都是 oneway（单向）。必须用
 // FLAG_ONEWAY 发，否则按双向发事务语义对不上、发不出去——栈收不到 OPEN_CPLT，enable 卡死到看门狗（踩坑 #219）。
 // 往回调发一个事件
-static void cbSendEvent(int32_t event, int32_t status) {
-    AIBinder* cb = acquireCallback();
-    if (!cb) return;
+static void sendEventTo(AIBinder* cb, int32_t event, int32_t status) {
     AParcel* in = nullptr;
     if (AIBinder_prepareTransaction(cb, &in) == STATUS_OK) {
         AParcel_writeInt32(in, event);
@@ -164,6 +164,11 @@ static void cbSendEvent(int32_t event, int32_t status) {
         AIBinder_transact(cb, CB_sendEvent, &in, &out, FLAG_ONEWAY);
         if (out) AParcel_delete(out);
     }
+}
+static void cbSendEvent(int32_t event, int32_t status) {
+    AIBinder* cb = acquireCallback();
+    if (!cb) return;
+    sendEventTo(cb, event, status);
     AIBinder_decStrong(cb);
 }
 // 往回调发一段 NCI 数据（byte[]）
@@ -192,6 +197,12 @@ static void* workerMain(void*) {
             cbSendEvent(t.a, t.b);
         else if (t.kind == T_DATA)
             cbSendData(t.data, t.datalen);
+        else if (t.kind == T_CLOSE && t.cb) {
+            // 先把 CLOSE_CPLT 发出去，再清回调（踩坑 #282）。
+            sendEventTo(t.cb, EVT_CLOSE_CPLT, ST_OK);
+            clearCallbackIf(t.cb);
+            AIBinder_decStrong(t.cb);
+        }
     }
     return nullptr;
 }
@@ -354,9 +365,13 @@ static binder_status_t onTransact(AIBinder*, transaction_code_t code, const APar
             AParcel_readInt32(in, &type);
             ALOGI("close(%d)", type);
             writeOkStatus(out);
-            postEvent(EVT_CLOSE_CPLT, ST_OK);
-            // 注意：close 之后上层会丢掉 callback 引用；这里也清掉（在 worker 发完 CLOSE_CPLT 后下一拍）
-            clearCallback();
+            // ★踩坑 #282：以前在这里排完 CLOSE_CPLT 就立刻清回调，worker 还没来得及发，事件就丢了；
+            // 上层等不到「关好了」，安卓 15 上十几秒后看门狗 SIGABRT。改成 worker 发完再清。
+            Task t;
+            memset(&t, 0, sizeof(t));
+            t.kind = T_CLOSE;
+            t.cb = acquireCallback();
+            qPush(t);
             return STATUS_OK;
         }
         case TX_coreInitialized:
