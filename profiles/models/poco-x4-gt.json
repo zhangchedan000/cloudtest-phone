@@ -1,5 +1,6 @@
 {
  "storeReference": {"typicalMah": 5080, "source": "https://www.po.co/global/poco-x4-gt/specs/", "features": ["nfc", "sensor.accelerometer", "sensor.compass", "sensor.gyroscope", "sensor.light", "sensor.proximity"]},
+  "nfc": true,
   "id": "poco-x4-gt",
   "schema": 1,
   "verified": false,

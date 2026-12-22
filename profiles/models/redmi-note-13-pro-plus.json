@@ -1,5 +1,6 @@
 {
  "storeReference": {"typicalMah": 5000, "source": "https://www.mi.com/global/product/redmi-note-13-pro-plus-5g/specs/", "features": ["nfc", "sensor.accelerometer", "sensor.compass", "sensor.gyroscope", "sensor.light", "sensor.proximity"]},
+ "nfc": true,
  "id": "redmi-note-13-pro-plus",
  "schema": 1,
  "verified": false,

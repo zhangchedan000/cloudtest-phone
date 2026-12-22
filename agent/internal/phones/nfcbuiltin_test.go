@@ -33,7 +33,7 @@ func (r *nfcImageRunner) Run(ctx context.Context, name string, args ...string) (
 	return r.fakeRunner.Run(ctx, name, args...)
 }
 
-// Nothing 2a、小米 13T 没录真机特性，资料标了 nfc：带不带商店都要声明 NFC；没标的机型、没 NFC 驱动的镜像、安卓 14 不声明（踩坑 #282）。
+// 内置机型没录真机特性，资料标了 nfc：带不带商店都要声明 NFC；没标的机型、没 NFC 驱动的镜像、安卓 14 不声明（踩坑 #282）。
 func TestBuiltinModelNFC(t *testing.T) {
 	for _, tt := range []struct {
 		model, label string
@@ -44,7 +44,11 @@ func TestBuiltinModelNFC(t *testing.T) {
 		{"nothing-phone-2a", "1", 16, true, true},
 		{"xiaomi-13t", "1", 15, true, false},
 		{"xiaomi-13t", "1", 16, true, true},
-		{"xiaomi-12t", "1", 16, false, false},
+		{"xiaomi-12t", "1", 16, true, true},
+		{"poco-x4-gt", "1", 15, true, false},
+		{"realme-gt-neo-3", "1", 16, true, true},
+		{"redmi-note-13-pro-plus", "1", 15, true, false},
+		{"", "1", 16, false, false}, // 没标记的机型
 		{"xiaomi-13t", "", 16, false, false},
 		{"xiaomi-13t", "1", 14, false, false},
 	} {
@@ -52,7 +56,11 @@ func TestBuiltinModelNFC(t *testing.T) {
 			svc, _, _ := newTestService(t, true, "software")
 			svc.run = &nfcImageRunner{label: tt.label}
 			got := ""
-			for _, b := range svc.featureBinds(context.Background(), "a", "img", svc.model(tt.model), tt.version, gms, false) {
+			m := svc.model(tt.model)
+			if tt.model == "" {
+				m = &Model{ID: "plain"}
+			}
+			for _, b := range svc.featureBinds(context.Background(), "a", "img", m, tt.version, gms, false) {
 				raw, _ := os.ReadFile(strings.SplitN(b, ":", 2)[0])
 				got += string(raw)
 			}
@@ -67,11 +75,12 @@ func TestBuiltinModelNFC(t *testing.T) {
 // 开机自检：标了 NFC 的内置机型，服务查得到就不报问题，查不到才报。
 func TestBuiltinModelNFCAudit(t *testing.T) {
 	svc, _, _ := newTestService(t, true, "software")
-	issue := func(model, feats, nfc string) bool {
-		return strings.Contains(strings.Join(assessDevice(svc.model(model), feats, "", "", "", nfc).Issues, " "), "NFC 服务未确认")
+	issue := func(m *Model, feats, nfc string) bool {
+		return strings.Contains(strings.Join(assessDevice(m, feats, "", "", "", nfc).Issues, " "), "NFC 服务未确认")
 	}
 	const f = "feature:android.hardware.nfc\n"
-	if issue("xiaomi-13t", f, "mState=on") || !issue("xiaomi-13t", f, "") || !issue("xiaomi-13t", "", "mState=on") || issue("xiaomi-12t", "", "") {
+	m := svc.model("xiaomi-13t")
+	if issue(m, f, "mState=on") || !issue(m, f, "") || !issue(m, "", "mState=on") || issue(&Model{ID: "plain"}, "", "") {
 		t.Fatal("NFC 自检判断不对")
 	}
 	if wantsNFC(nil) || !wantsNFC(&Model{Features: []string{q1NFC}}) || wantsNFC(&Model{NFC: true, Features: []string{"android.hardware.wifi"}}) {

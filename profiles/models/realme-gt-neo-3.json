@@ -1,5 +1,6 @@
 {
  "storeReference": {"typicalMah": 4500, "source": "https://www.realme.com/in/realme-gt-neo-3-150w/specs", "features": ["nfc", "sensor.accelerometer", "sensor.compass", "sensor.gyroscope", "sensor.light", "sensor.proximity"]},
+  "nfc": true,
   "id": "realme-gt-neo-3",
   "schema": 1,
   "verified": false,
