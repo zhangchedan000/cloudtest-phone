@@ -73,6 +73,7 @@ host/board/etc/local.d/binder-nodes.start:/etc/local.d/binder-nodes.start:755
 host/board/etc/local.d/pp-redir.start:/etc/local.d/pp-redir.start:755
 host/board/usr/local/bin/fan-control.sh:/usr/local/bin/fan-control.sh:755
 host/board/disk-guard.sh:/etc/periodic/daily/pp-disk-guard:755
+host/board/save-clock.sh:/etc/periodic/15min/pp-save-clock:755
 "
 AGENT=/opt/prism-phone/prism-phone-agent
 
