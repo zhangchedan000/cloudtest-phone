@@ -37,6 +37,25 @@ class Checks(unittest.TestCase):
   self.assertTrue(all(b[1]['model']!='blocked' for b in batches))
   self.ctx.update(mode="newest")
   self.assertEqual(len(self.ctx["select"](rows)),1)
+ def test_gpu_compare_selects_new_valid_profiles_per_version(self):
+  import importlib.util
+  if importlib.util.find_spec('PIL') is None:self.skipTest('Pillow required by external samples')
+  sys.path.insert(0,str(src.parent))
+  try:import gpu_compare
+  finally:sys.path.pop(0)
+  self.ctx.update(mode='full',compare_gpu=True,gpu_compare=gpu_compare,folder=P.cwd(),rep={'warnings':[]})
+  rows=[dict(id='ref',androidVersions=[15,16])]
+  for version in (15,16):
+   for index in (0,1,2,3):
+    model='future-%d-%d'%(version,index)
+    path=P(model+'.json')
+    path.write_text('{}')
+    os.utime(path,(100+index,100+index))
+    rows.append(dict(id=model,local=True,androidVersions=[version],q1Validation=dict(targets=[version],blocked=index==3)))
+  batches=self.ctx['select'](rows)
+  for i,v in enumerate((15,16)):
+   self.assertEqual([b[i]['model'] for b in batches],['ref','future-%d-2'%v,'future-%d-1'%v])
+  with self.assertRaises(RuntimeError):self.ctx['select'](rows[:2])
  def test_scope(self):
   self.assertEqual([v for v in range(12,19) for g in (True,False) if self.ctx['targets'](dict(androidVersion=v,gapps=g))],[15,16])
  def test_incomplete(self):

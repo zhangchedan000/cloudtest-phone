@@ -7,6 +7,16 @@ os.umask(0o077)
 lock=open('runner.lock','a')
 fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
 mode=sys.argv[1]
+compare_gpu=mode=='full' and sys.argv[5:]==['--compare-gpu']
+if compare_gpu:
+ if root.parent!=P('/mmc/pp-data') or not root.name.startswith('q1-graphics-exp-'):
+  raise RuntimeError('图形对照仅支持独立试验目录')
+ regular=root.parent/'q1-regression'
+ regular_lock=open(regular/'runner.lock','a')
+ fcntl.flock(regular_lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+ if (regular/'owned.json').exists() and json.loads((regular/'owned.json').read_bytes()):
+  raise RuntimeError('上次常规回归未清理')
+ import gpu_compare
 def now():return time.strftime('%Y-%m-%d %H:%M:%S')
 def read(p):return json.loads(P(p).read_text())
 def write(p,obj):
@@ -153,7 +163,7 @@ def select(catalog=None):
     native=v in versions
     allowed=(j.get('q1Validation') or {}).get('targets')
     if v<min(versions,default=0) or (allowed is not None and v not in allowed):continue
-    if not native and mode!='full' and allowed is None:continue
+    if not native and (mode!='full' or globals().get('compare_gpu')) and allowed is None:continue
     by[v].append(dict(model=ident,os=v,graphicsProfile={k:j.get(k) for k in ('gpuFamily','gpu')},path=f,mtime=f.stat().st_mtime_ns if f else 0,native=native,builtin=f is None,nfc='android.hardware.nfc' in fs,cam=len(j.get('cameras') or []),mics=len((j.get('audio') or {}).get('microphones') or []),hinge=36 in ts,steps=bool({18,19}&ts or {'android.hardware.sensor.stepcounter','android.hardware.sensor.stepdetector'}&fs),types=len(ts),features=bool(fs)))
   except Exception:skipped+=1
  if skipped:rep['warnings'].append('跳过无法解析的档案 '+str(skipped))
@@ -162,6 +172,7 @@ def select(catalog=None):
   original=[x for x in a if x['native']] or a
   best=max(original,key=lambda x:(x['steps'],x['nfc'],x['hinge'],x['mics']>1,x['cam'],x['types']))
   if mode=='newest':return [max(a,key=lambda x:(x['mtime'],x['native'],x['model']))]
+  if globals().get('compare_gpu'):return gpu_compare.pick(a,by)
   if mode=='six':
    choices=[best]+[x for x in sorted(a,key=lambda x:(x['native'],x['mtime']),reverse=True) if x!=best]
    return [choices[i%len(choices)] for i in range(3)]
@@ -1154,10 +1165,13 @@ def perform(batch,idx,scenario=''):
    save('第 %d 组 · Chrome 和本地 WebGL'%idx)
    def browser(m):
     live_services(m,'浏览器启动前')
+    if compare_gpu:m['external_probe']=gpu_compare.external
     try:web_qa(m)
     finally:
      if 'browser' in m['result']:m['result']['browser']['system']=graphics_stats(m,'com.android.chrome')
    pair(browser,ms)
+   if compare_gpu and not failed():
+    gpu_compare.compare(ms,idx,globals(),browser)
   for m in ms:check(m['result'],'来源档案未变',source_hash(m)==m['result']['profileSHA256'],True)
  finally:
   try:save('第 %d 组 · 清理临时实例'%idx)
@@ -1197,6 +1211,7 @@ try:
    for idx,batch in enumerate(selected,1):
     perform(batch,idx)
     if any(r['errors'] for r in rep['rows']):break
+   if compare_gpu:gpu_compare.verify(rep,out)
 except Exception as e:rep['errors'].append(err(e))
 finally:
  rep['end']=now()
