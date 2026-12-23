@@ -189,8 +189,13 @@ class BrowserQA(unittest.TestCase):
                 if m['index']==0:raise RuntimeError('failure')
             finally:
                 with lock:active-=1
-        with patch.object(qa,'_web_qa',task),patch.object(qa,'err',str,create=True),ThreadPoolExecutor(6) as pool:
-            jobs=[pool.submit(qa.web_qa,dict(index=i,result={})) for i in range(6)]
+        from contextlib import nullcontext
+        def verify(ok, reason):
+            if not ok:raise RuntimeError(reason)
+        with patch.dict(vars(qa),dict(_web_qa=task,err=str,owned=lambda m:None,clean={},require=verify,
+                        stream=lambda *a:nullcontext(),checkpoint=lambda *a:None,healthy=lambda *a:True,
+                        matrix_ok=lambda frame:True)),ThreadPoolExecutor(6) as pool:
+            jobs=[pool.submit(qa.web_qa,dict(index=i,id=str(i),result={})) for i in range(6)]
             with self.assertRaisesRegex(RuntimeError,'failure'):jobs[0].result(timeout=5)
             for job in jobs[1:]:job.result(timeout=5)
         self.assertEqual(peak,2)

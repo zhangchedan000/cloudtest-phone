@@ -137,8 +137,10 @@ async function sample(kind){
  }catch(e){}
  return {readback:result,png,pageGrid,context};
 }
+/*Q1_PRESENTATION*/
 (async()=>{
  const data={};
+ data.presentation=await presentationChecks();
  for(const kind of ['webgl','webgl2']){
    try{data[kind]=await sample(kind)}catch(e){data[kind]={error:'context or draw'}}
  }
@@ -166,7 +168,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
   self.wfile.write(body)
  def do_POST(self):
   n=int(self.headers.get('Content-Length','0'))
-  if self.path!='/'+key or not 1<=n<=8192:return self.send_error(400)
+  if self.path!='/'+key or not 1<=n<=16384:return self.send_error(400)
   data=self.rfile.read(n)
   self.send_response(204);self.end_headers()
   print(data.hex(),flush=True)
@@ -419,7 +421,35 @@ def web_qa(m, *, stress=False):
     report=m['result']['browser']={'state':'checking'}
     try:
         with browser_slot(report, stress):
-            _web_qa(m, report)
+            owned(m)
+            def execute(*args):
+                return agent(m,*args,timeout=16)
+            def command(*args,**kwargs):
+                return run('docker','exec','pp-'+m['id'],*args,**kwargs)
+            if 'stream' in globals():
+                # In the agent the trusted helpers precede this file.
+                monitor,point,valid,complete=stream,checkpoint,healthy,matrix_ok
+            else:
+                from gpu_watch import stream as monitor,checkpoint as point,healthy as valid,matrix_ok as complete
+            with monitor(m['id'],execute,clean) as live:
+                phases=['local']
+                def sample(phase):
+                    owned(m)
+                    point(report,phase,command,live)
+                try:
+                    _web_qa(m, report)
+                    sample('local')
+                    require(complete({'browser':report}),'WebGL 上下文组合验证失败')
+                    if m.get('external_probe'):
+                        phases.extend(['webgl','webgl2','canvas'])
+                        m['external_probe'](m,report,execute,command,sample,globals())
+                    else:
+                        phases.append('finish')
+                        sample('finish')
+                    require(valid(report,phases),'GPU 日志、子进程或采样覆盖异常')
+                finally:
+                    if len(report.get('gpuWatch',{}).get('samples',[]))<len(phases):
+                        sample('interrupted')
     except Exception as exc:
         report.update(state='failed',reason=err(exc))
         raise
@@ -462,7 +492,10 @@ def _web_qa(m, report):
     proc=subprocess.Popen(['nsenter','-t',device,'-n',sys.executable,'-I','-B','-c',WEB_SERVER,nonce],
             stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env=clean)
     try:
-        proc.stdin.write(WEB_PAGE.replace('__KEY__',nonce).encode())
+        page=WEB_PAGE.replace('__KEY__',nonce)
+        if '/*Q1_PRESENTATION*/' in page:
+            page=page.replace('/*Q1_PRESENTATION*/',(root/'presentation.js').read_text())
+        proc.stdin.write(page.encode())
         proc.stdin.close()
         port=line(proc,8).decode()
         require(port.isdecimal(),'本地测试页未启动')
@@ -502,6 +535,7 @@ def _web_qa(m, report):
                     execute('am','start','-W','-a','android.intent.action.VIEW','-d',url,'-p',CHROME)
             require(stable>=2,last if last!='通过' else '页面尚未稳定')
             data=json.loads(bytes.fromhex(line(proc,10).decode()))
+            report['presentation']=data.get('presentation',[])
             check_web_graphics(data,report,m['result'],m.get('graphicsProfile'))
             for capture in range(2):
                 owned(m)
@@ -521,7 +555,7 @@ def _web_qa(m, report):
                     continue
                 break
             require(state=='通过',state)
-        target=out/(m['name']+'-web.png')
+        target=out/(m['name']+m.get('chartSuffix','')+'-web.png')
         target.write_bytes(shot.stdout)
         report.update(state='passed',screenshot=target.name,sha256=hashlib.sha256(shot.stdout).hexdigest())
     finally:

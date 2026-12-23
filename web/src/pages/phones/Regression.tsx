@@ -94,6 +94,8 @@ export function Regression({hosts}:{hosts:Host[]}){
  </div>)}
  {r.browser&&<div>Chrome {r.browser.state==='passed'?'通过':r.browser.reason||'检查中'} · 等待入口 {r.browser.readySeconds??'待查'} 秒 · {r.browser.screenshot}
  <GraphicsStats stats={r.browser.system}/>
+ {r.browser.gpuWatch&&<div>GPU 日志覆盖 {r.browser.gpuWatch.samples.filter(s=>s.covered).length} / {r.browser.gpuWatch.samples.length} · 进程与图形异常 {r.browser.gpuWatch.events.length} 条</div>}
+ {r.browser.presentation&&<div>WebGL 上下文组合通过 {r.browser.presentation.filter(s=>s.ok).length} / 16</div>}
  {r.browser.contexts?Object.entries(r.browser.contexts).map(([name,g])=><div key={name}>
  {name==='webgl2'?'WebGL 2':'WebGL 1'} 回读 {g.readState==='passed'?'通过':'未通过'} · 标准图差异 {g.readback.different??'待查'} 像素 · 重绘差异 {g.readback.changed??'待查'} 通道 · 单像素对照 {g.readback.control??'待查'} / 1 · 纹理上限 {g.readback.maxTexture??'待查'} · PNG {g.pngState==='passed'?'通过':'未通过'} · {g.png.frames??0} 帧 · 差异 {g.png.mismatches??'待查'} 通道
  {g.context&&<div>网页接口报告 · {g.context.version||'版本未知'} · {g.context.details||g.context.renderer||'渲染器未知'}</div>}

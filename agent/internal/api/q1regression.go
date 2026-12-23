@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -50,7 +51,16 @@ func (s *Server) launchR6(mode string) error {
 		if err != nil {
 			return err
 		}
-		code = append(append(probe, '\n'), code...)
+		watch, err := fs.ReadFile(cfg.Tools, "gpu_watch.py")
+		if err != nil {
+			return err
+		}
+		matrix, err := fs.ReadFile(cfg.Tools, "presentation.js")
+		if err != nil {
+			return err
+		}
+		probe = bytes.Replace(probe, []byte("/*Q1_PRESENTATION*/"), matrix, 1)
+		code = bytes.Join([][]byte{watch, probe, code}, []byte("\n"))
 	}
 	dir := s.r6dir()
 	if e = os.MkdirAll(dir, 0700); e != nil {
