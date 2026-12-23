@@ -982,7 +982,13 @@ def graphics_result(r,data,profile,key,label):
   value=sample.get('driverGrid')
   grid={k:v for k,v in value.items() if k in ('detected','unexpected','repeat','residual') and type(v) is int and 0<=v<=65536} if type(value) is dict else {}
   expected_grid=dict(detected=256,unexpected=0,repeat=0,residual=0)
-  if grid==expected_grid:
+  if r.get('boardDriver') is not None:
+   driver=r['boardDriver']
+   native=grid==dict(detected=0,unexpected=256,repeat=0,residual=0)
+   match=driver['family'] and driver['family'].lower() in row['renderer'].lower()
+   state='not-applicable' if native and match and driver['verified'] else 'failed'
+   check(r,'板载 GPU 路径、无转接库及重复绘图一致',state,'not-applicable')
+  elif grid==expected_grid:
    state='passed'
   elif not gpu.get('renderer') and grid==dict(detected=0,unexpected=256,repeat=0,residual=0):
    state='unavailable'
@@ -990,7 +996,7 @@ def graphics_result(r,data,profile,key,label):
   else:
    state='failed'
   row['driverGrid']=dict(grid,state=state)
-  if state!='unavailable':
+  if state!='unavailable' and 'boardDriver' not in r:
    check(r,'已安装 APK 转接库开关、重绘与恢复',state,'passed')
 
 def native_graphics(r,data,profile,surface):
@@ -1007,10 +1013,21 @@ def native_graphics(r,data,profile,surface):
    r['warnings'].append('档案 GPU 与系统合成器不同，按实际能力验收')
  else:r['warnings'].append('系统合成器 GPU 未核实')
 
-def result(m):
+def native_check(m):
  r=m['result'];d=m['logs'];p=owned(m)
+ r.pop('boardDriver',None)
+ if p.get('boardGpu'):
+  require(targets(p) and p['status']=='running','无法确认商店版图形状态')
+  mounts=run('docker','inspect','--format','{{range .Mounts}}{{println .Destination}}{{end}}','pp-'+m['id'])
+  override=any(re.match(r'^/vendor/lib(?:64)?/(?:egl/|hw/(?:vulkan[.]|[.]vkreal))',x) for x in mounts.splitlines())
+  source=P('/sys/class/misc/mali0/device/gpuinfo')
+  family=source.read_text().split()[0] if source.is_file() else api('/info').get('gpuFamily','')
+  r['boardDriver']=dict(family=family,verified=bool(mounts and not override and family and family!='software'))
  native_graphics(r,d.get('graphics'),m['graphicsProfile'],agent(m,'sh','-c','dumpsys SurfaceFlinger | grep -m1 GLES:',timeout=12))
  r['nativeGraphics']['system']=graphics_stats(m,pkg)
+def result(m):
+ r=m['result'];d=m['logs'];p=owned(m)
+ native_check(m)
  i=d['info']
  h=p['hardwareCheck']
  r['appErrors']={k:v for k,v in d.items() if isinstance(v,str) and v.startswith('ERR')}

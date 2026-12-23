@@ -53,6 +53,24 @@ class Diagnostics(unittest.TestCase):
    self.assertEqual(r['nativeGraphics']['driverGrid']['state'],{'good':'passed','unsupported':'unavailable'}.get(bad,'failed'))
    self.assertEqual(bool(r['errors']),bad not in ('good','unsupported'))
 
+ def test_board_grid_requires_independent_confirmation(self):
+  for version in (15,16):
+   for case in ('valid','default','mount','family','renderer','missing','detected','unexpected','repeat','residual','bool','drawing'):
+    with self.subTest(version=version,case=case):
+     r=dict(os=version,checks=[],warnings=[],errors=[])
+     if case!='default':
+      r['boardDriver']=dict(family='' if case=='family' else 'Mali-G610',verified=case!='mount')
+     grid=dict(detected=0,unexpected=256,repeat=0,residual=0)
+     if case in grid:grid[case]=1
+     if case=='bool':grid['repeat']=False
+     a=dict(renderer='other' if case=='renderer' else 'Mali-G610',version='OpenGL ES 3.2',
+            pixels=16384,different=0,errors=int(case=='drawing'),changed=0,control=1,maxTexture=4096)
+     if case!='missing':a['driverGrid']=grid
+     native_graphics(r,json.dumps(a),{'gpu':{'renderer':'imported'}},'')
+     self.assertEqual(bool(r['errors']),case!='valid')
+     if case!='drawing':
+      self.assertEqual(r['nativeGraphics']['driverGrid']['state'],'not-applicable' if case=='valid' else 'failed')
+
  def test_standalone_guards(self):
   from unittest.mock import patch,Mock
   for version,gapps,path in [(15,False,''),(14,True,''),(16,True,'/data/local/tmp/other'),(15,True,'/data/local/tmp/q1-gfx-abcdefgh')]:

@@ -87,7 +87,8 @@ export function Regression({hosts}:{hosts:Host[]}){
  <div>标准图差异 {g.different??'待查'} / {g.pixels??'待查'} 像素 · 重绘差异 {g.changed??'待查'} 通道 · 单像素对照 {g.control??'待查'} / 1</div>
  <GraphicsStats stats={g.system}/>
  {g.stable!=null&&<div>上下文重建前后指标{g.stable?'一致':'不同'}</div>}
- {g.driverGrid&&<div>转接库校准 {g.driverGrid.state==='passed'?'通过':g.driverGrid.state==='unavailable'?'未验证':'未通过'} · 实测 {g.driverGrid.detected??'待查'} / 256 · 位置或强度不符 {g.driverGrid.unexpected??'待查'} · 重复差异 {g.driverGrid.repeat??'待查'} · 关闭后残留 {g.driverGrid.residual??'待查'}</div>}
+ {g.driverGrid?.state==='not-applicable'&&<div>板载 GPU 已核实 · 转接库校准不适用 · 重绘与恢复正常</div>}
+ {g.driverGrid&&g.driverGrid.state!=='not-applicable'&&<div>转接库校准 {g.driverGrid.state==='passed'?'通过':g.driverGrid.state==='unavailable'?'未验证':'未通过'} · 实测 {g.driverGrid.detected??'待查'} / 256 · 位置或强度不符 {g.driverGrid.unexpected??'待查'} · 重复差异 {g.driverGrid.repeat??'待查'} · 关闭后残留 {g.driverGrid.residual??'待查'}</div>}
  <div>档案 {g.declared||'未记录'} · {label} {g.renderer||'待查'}{g.systemRenderer&&' · 系统合成器 '+g.systemRenderer}</div>
  <div>纹理边长上限 · 档案 {g.declaredMaxTexture??'未记录'} · 实测 {g.maxTexture??'待查'}</div>
  </div>)}
