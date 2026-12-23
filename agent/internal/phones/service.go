@@ -326,6 +326,7 @@ type CreateRequest struct {
 	GroupID        string `json:"groupId"`
 	Note           string `json:"note"`
 	Gapps          bool   `json:"gapps"` // 带谷歌服务（GMS / Play 商店）
+	BoardGPU       bool   `json:"boardGpu"`
 }
 
 var ErrInvalid = errors.New("参数不对")
@@ -373,6 +374,9 @@ func (s *Service) Create(req CreateRequest) (store.Phone, error) {
 	if err := s.validateTarget(req.ModelID, req.AndroidVersion, req.Gapps); err != nil {
 		return store.Phone{}, err
 	}
+	if req.BoardGPU && !s.canUseBoardGPU(store.Phone{Gapps: req.Gapps, AndroidVersion: req.AndroidVersion}) {
+		return store.Phone{}, errBoardGPU
+	}
 	m := s.model(req.ModelID)
 	if strings.TrimSpace(req.Name) == "" {
 		return store.Phone{}, fmt.Errorf("%w：名称不能为空", ErrInvalid)
@@ -419,6 +423,7 @@ func (s *Service) Create(req CreateRequest) (store.Phone, error) {
 			Fields:         fields,
 			IP:             ip,
 			Gapps:          req.Gapps,
+			BoardGPU:       req.BoardGPU,
 			BootID:         randUUID(), // 固定的 boot_id：各台唯一、同台不变（反复开关看着没重启过，见 fakes.go）
 		}
 		st.Phones = append(st.Phones, created)
@@ -985,7 +990,9 @@ func (s *Service) Check(p store.Phone, st store.State) []Issue {
 	if m == nil {
 		issues = append(issues, Issue{"error", "model-missing", "机型不存在。"})
 	} else if s.cfg.GPUFamily != "software" && m.GPUFamily != s.cfg.GPUFamily {
-		if m.Disguised() && m.GPU != nil && m.GPU.Renderer != "" {
+		if s.boardGraphics(p) {
+			issues = append(issues, Issue{"warning", "board-gpu", fmt.Sprintf("档案显卡 %s，当前使用板载显卡 %s。", m.GPUFamily, s.cfg.GPUFamily)})
+		} else if m.Disguised() && m.GPU != nil && m.GPU.Renderer != "" {
 			issues = append(issues, Issue{"warning", "gpu-disguised", fmt.Sprintf("伪装档：显卡名对外报 %s（实际是 %s）。GL 和 Vulkan 的显卡名 / 厂商都已照真机报（阶段2），但 Vulkan driverVersion、扩展列表、OpenCL、渲染结果、跑分底层还是板子的 Mali，深度检测仍会露馅。", m.GPU.Renderer, s.cfg.GPUFamily)})
 		} else {
 			issues = append(issues, Issue{"error", "gpu-mismatch", fmt.Sprintf("机型显卡 %s 和机器显卡 %s 对不上。", m.GPUFamily, s.cfg.GPUFamily)})
@@ -1159,7 +1166,7 @@ func (s *Service) startLocked(ctx context.Context, id string) error {
 	// 启动参数在入口里改（withHardware）；这里只给改 build.prop 用。
 	hw := s.hardwareName(ctx, image, s.resolvedValues(*p, st))
 	// 伪装档：真机硬件名的显示模块、显卡字符串转接库，开机前挂进去（disguise.go）
-	dBinds, dProps, dhw := s.disguiseBinds(ctx, p.ID, image, s.model(p.ModelID), strings.Fields(s.imageLabel(ctx, image, "prism.hw")))
+	dBinds, dProps, dhw := s.disguiseBinds(ctx, p.ID, image, s.graphicsModel(*p), strings.Fields(s.imageLabel(ctx, image, "prism.hw")))
 	if dhw != "" {
 		hw = dhw
 	}
@@ -1551,17 +1558,29 @@ type SaveRequest struct {
 	Name     *string   `json:"name"`
 	Note     *string   `json:"note"`
 	Gapps    *bool     `json:"gapps"` // 切换带谷歌服务（下次开机生效）
-	Adb      *bool     `json:"adb"`   // 打开 / 关闭 USB 调试（开着的手机马上生效）
+	BoardGPU *bool     `json:"boardGpu"`
+	Adb      *bool     `json:"adb"` // 打开 / 关闭 USB 调试（开着的手机马上生效）
 }
 
 func (s *Service) Save(id string, req SaveRequest) error {
-	targetChange := req.ModelID != nil || req.Gapps != nil
+	targetChange := req.ModelID != nil || req.Gapps != nil || req.BoardGPU != nil
 	if targetChange || req.ProxyID != nil || req.ProxyIDs != nil {
 		defer s.plocks.lock(id)()
 	}
 	if targetChange {
 		modelPublish.Lock()
 		defer modelPublish.Unlock()
+	}
+	if req.BoardGPU != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		info, err := s.docker.InspectContainer(ctx, containerName(id))
+		if err != nil && !docker.IsNotFound(err) {
+			return fmt.Errorf("核实关机状态：%w", err)
+		}
+		if err == nil && info.State.Running {
+			return fmt.Errorf("%w：请先关机再切换板载 GPU 兼容模式", ErrInvalid)
+		}
 	}
 	err := s.save(id, req)
 	if err == nil && (req.ProxyID != nil || req.ProxyIDs != nil) {
@@ -1583,7 +1602,7 @@ func (s *Service) save(id string, req SaveRequest) error {
 		if err != nil {
 			return err
 		}
-		if req.ModelID != nil || req.Gapps != nil {
+		if req.ModelID != nil || req.Gapps != nil || req.BoardGPU != nil {
 			if err := s.checkRestoreJournal(id); err != nil {
 				return err
 			}
@@ -1592,6 +1611,15 @@ func (s *Service) save(id string, req SaveRequest) error {
 			}
 			if req.Gapps != nil {
 				p.Gapps = *req.Gapps
+				if !p.Gapps {
+					p.BoardGPU = false
+				}
+			}
+			if req.BoardGPU != nil {
+				if *req.BoardGPU && !s.canUseBoardGPU(*p) {
+					return errBoardGPU
+				}
+				p.BoardGPU = *req.BoardGPU
 			}
 			if err := s.validateTarget(p.ModelID, p.AndroidVersion, p.Gapps); err != nil {
 				return err

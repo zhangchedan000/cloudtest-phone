@@ -7,7 +7,7 @@ import { useWorkspace } from '@/data/store'
 import { proxyOptions } from './ProxySwitcher'
 import type { FieldSetting, Phone } from '@/data/types'
 
-interface Values { name: string; count: number; hostId: string; modelId: string; androidVersion: number; proxyId: string; groupId: string; gapps: boolean; region?: string }
+interface Values { name: string; count: number; hostId: string; modelId: string; androidVersion: number; proxyId: string; groupId: string; gapps: boolean; boardGpu?: boolean; region?: string }
 
 /** 国家 / 地区（用于 GPS 定位，照魔云腾）：选了就把这台的虚拟定位设到该地，value = "纬度,经度"。空 = 不单独设（语言 / 时区本来就跟代理走）。 */
 const REGIONS: { label: string; v: string }[] = [
@@ -33,6 +33,8 @@ export function NewPhoneModal({ open, onClose, presetHostId, presetName }: { ope
   // 这台机器 + 选中的安卓版本有没有「谷歌服务」镜像
   const gappsOK = !!host?.gappsVersions?.includes(androidVersion)
   // 代理库、分组每台服务器各一份：只列选中机器所在服务器上的
+  const play = Form.useWatch('gapps', form)
+  const boardOption = host?.boardGpuAvailable && (host.storeOnly || (play && gappsOK)) && [15, 16].includes(androidVersion)
   const same = <T extends { serverId?: string }>(x: T) => (x.serverId ?? 'local') === (host?.serverId ?? 'local')
   const model = ws.models.find((m) => m.id === modelId)
   const gpuWarn = host && model && host.gpuFamily !== 'software' && host.gpuFamily !== model.gpuFamily
@@ -71,7 +73,7 @@ export function NewPhoneModal({ open, onClose, presetHostId, presetName }: { ope
       const phone: Phone = {
         id: `ph-${Date.now().toString(36)}-${i}`, name: v.count > 1 ? `${v.name}-${String(i + 1).padStart(2, '0')}` : v.name,
         hostId: v.hostId, status: 'stopped', androidVersion: v.androidVersion, modelId: v.modelId, proxyId: v.proxyId, groupId: v.groupId,
-        gapps: !!host?.storeOnly || (v.gapps && gappsOK), createdAt: new Date().toISOString(), fields
+        gapps: !!host?.storeOnly || (v.gapps && gappsOK), boardGpu: !!(boardOption && v.boardGpu), createdAt: new Date().toISOString(), fields
       }
       checkPhone({ phone, model, proxy: ws.proxies.filter(same).find((p) => p.id === v.proxyId), host, others: ws.phones.filter(same) })
       const created = await ws.addPhone(phone)
@@ -112,10 +114,13 @@ export function NewPhoneModal({ open, onClose, presetHostId, presetName }: { ope
             /></Form.Item>
             <Form.Item label="安卓版本（镜像）" name="androidVersion" extra={verOffModel ? `这款机型出厂是 Android ${model?.androidVersions?.join('/')}，选更高版本相当于「升级后」，部分数据用兜底，原生版最稳。` : undefined}><Select options={availVers.map((v) => ({ value: v, label: `Android ${v}${model?.androidVersions?.includes(v) ? '（机型原生）' : ''}` }))} /></Form.Item>
           </div>
-          {gpuWarn && <Alert type="error" showIcon title="这个机型的显卡和机器对不上，会露馅" className="pp-alert" />}
+          {gpuWarn && <Alert type="warning" showIcon title="机型档案与板载 GPU 不同，请核对应用的图形兼容性" className="pp-alert" />}
           <Form.Item name="gapps" valuePropName="checked" className="pp-newphone-gapps" extra={host?.storeOnly ? '此板仅提供带商店版本。' : gappsOK ? '开机带谷歌服务（GMS / Play 商店），可登谷歌账号。镜像较大、开机稍慢。' : '这台机器没装当前安卓版本的谷歌服务镜像（在服务器上运行 host/build-gapps-image.sh 生成）。'}>
             <Checkbox disabled={!gappsOK || host?.storeOnly}>带谷歌服务（GMS / Play 商店）</Checkbox>
           </Form.Item>
+          {boardOption && <Form.Item name="boardGpu" valuePropName="checked" preserve={false} extra="仅影响本次创建的云机。应用使用板载 GPU 的实际型号与能力，机型档案保持不变。">
+            <Checkbox>板载 GPU 兼容模式</Checkbox>
+          </Form.Item>}
         </section>
         <section className="pp-formblock">
           <div className="pp-formblock-title">3 · 网络和分组</div>

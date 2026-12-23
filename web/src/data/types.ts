@@ -94,6 +94,7 @@ export interface Phone {
   groupId: string
   note?: string
   /** 带谷歌服务（GMS / Play 商店）：开机用谷歌服务镜像，需要机器装了对应镜像。 */
+  boardGpu?: boolean
   gapps?: boolean
   adb?: boolean
   createdAt: string
@@ -191,5 +192,6 @@ export interface Host {
   androidVersions?: number[]
   /** 这台机器装了哪些安卓版本的「谷歌服务」镜像（带 GMS / Play 商店）；空 = 不支持谷歌服务。 */
   storeOnly?: boolean
+  boardGpuAvailable?: boolean
   gappsVersions?: number[]
 }

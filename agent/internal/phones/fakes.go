@@ -155,7 +155,7 @@ func (s *Service) prepareFakes(p store.Phone, st store.State) (bool, error) {
 	}
 	// 显卡 gpuinfo：机型声称的显卡名（和 GL/Vulkan 转接库同一份 renderer），盖住板子真实的 Mali-G610 4 核（踩坑 #164）。
 	// renderer 没带 MCn 核心数的机型，用板子真实核心数兜底（读板子 gpuinfo 的「N cores」；开发机没这文件就是 0、不兜底）。
-	if m := s.model(p.ModelID); m != nil && m.GPU != nil {
+	if m := s.graphicsModel(p); m != nil && m.GPU != nil {
 		spec.GPURenderer = m.GPU.Renderer
 		spec.GPUCoresFallback = boardGPUCores(readHost("/sys/class/misc/mali0/device/gpuinfo"))
 	}

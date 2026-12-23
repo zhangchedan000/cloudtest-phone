@@ -247,7 +247,7 @@ func (s *Service) configureSettings(ctx context.Context, id string, fresh bool) 
 	// /dev 里服务器的硬件节点删掉（devclean.go，踩坑 #74）
 	s.cleanDev(ctx, id)
 	// 高通 Adreno 伪装档：补一个 /dev/kgsl-3d0 空壳，消掉「是高通却有 mali0、没 kgsl」的破绽（devclean.go，踩坑 #165）
-	s.fakeGPUNode(ctx, id, s.model(p.ModelID))
+	s.fakeGPUNode(ctx, id, s.graphicsModel(*p))
 	// 瑞芯微硬编节点 /dev/mpp_service、/dev/rga 对 App 藏起来（挪进 0710 隐藏目录 + 顶层留软链），
 	// App exists() 查不到、硬编 HAL 照常 open（devclean.go，踩坑 #236）
 	s.hideRkCodecNodes(ctx, id)

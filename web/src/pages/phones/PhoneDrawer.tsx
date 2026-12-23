@@ -274,6 +274,13 @@ export function PhoneDrawer({ phone, mode = 'view', onClose, onEdit, bare = fals
                         <span className="pp-muted pp-small">{host?.storeOnly ? '此板仅提供带商店版本' : host?.gappsVersions?.includes(live.androidVersion) ? 'GMS / Play 商店，下次开机生效。来回切换后若有 App 一直崩，是另一套系统留下的数据，重置这台手机即可' : '这台机器没装这个安卓版本的谷歌服务镜像'}</span>
                       </Space>
                     },
+                    ...(host?.boardGpuAvailable && live.gapps && [15, 16].includes(live.androidVersion) ? [{
+                      label: '板载 GPU 兼容模式', children: <Space wrap>
+                        <Switch size="small" checked={!!live.boardGpu} disabled={!liveMode || live.status !== 'stopped' || !!live.powerPhase}
+                          onChange={(on) => void ws.assign([live.id], { boardGpu: on })} />
+                        <span className="pp-muted pp-small">{live.boardGpu ? '使用板载 GPU 的实际能力' : '沿用默认图形配置'}，关机后可切换</span>
+                      </Space>
+                    }] : []),
                     ...(live.settings?.notices?.length ? [{ label: '可选预装', children: live.settings.notices.join('。') }] : []),
                     { label: '时区 / 语言', children: !live.settings ? '—' : live.settings.state === 'pending' ? '等开机完成后设置…' : live.settings.state === 'applied' ? '已设置' : `设置失败：${live.settings.error ?? ''}` },
                     { label: '创建时间', children: live.createdAt.slice(0, 16).replace('T', ' ') },

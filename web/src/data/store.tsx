@@ -38,7 +38,7 @@ interface Workspace {
   hibernate: (ids: string[]) => Promise<void>
   pin: (id: string, pinned: boolean) => Promise<void>
   saveFields: (id: string, fields: Record<string, FieldSetting>, patch?: Partial<Phone>) => Promise<void>
-  assign: (ids: string[], patch: { proxyId?: string; groupId?: string; gapps?: boolean; adb?: boolean; name?: string }) => Promise<void>
+  assign: (ids: string[], patch: { proxyId?: string; groupId?: string; gapps?: boolean; boardGpu?: boolean; adb?: boolean; name?: string }) => Promise<void>
   addPhone: (phone: Phone) => Promise<Phone | undefined>
   removePhones: (ids: string[]) => Promise<void>
   resetPhones: (ids: string[], androidVersion?: number) => Promise<void>
@@ -82,7 +82,7 @@ function hostFromInfo(info: HostInfo, serverId: string = LOCAL, url?: string): H
     gpu: info.gpuFamily === 'software' ? '无（软件渲染）' : info.gpuFamily, gpuFamily: info.gpuFamily,
     cpus: num(sys.cpus), memGb: num(sys.memGb), memUsedGb: num(num(sys.memGb) - num(sys.memAvailGb)), diskGb: num(sys.diskGb), diskUsedGb: num(num(sys.diskGb) - num(sys.diskFreeGb)),
     online: true, kernel: String(sys.kernel ?? '—'), maxRunning: info.maxRunning, networkEnabled: info.network === true, netHealth: info.netHealth, androidVersions: [...(info.androidVersions ?? [])].sort((a, b) => a - b),
-    storeOnly: info.storeOnly, gappsVersions: [...(info.gappsVersions ?? [])].sort((a, b) => a - b), oled: info.oled, oledOn: info.oledOn
+    storeOnly: info.storeOnly, boardGpuAvailable: info.boardGpuAvailable, gappsVersions: [...(info.gappsVersions ?? [])].sort((a, b) => a - b), oled: info.oled, oledOn: info.oledOn
   }
 }
 
@@ -332,7 +332,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         // 建在选中的机器所在的服务器上
         const sid = hosts.find((h) => h.id === phone.hostId)?.serverId ?? LOCAL
         let created: Phone | undefined
-        await each([phone.id], '创建', async () => { created = await api.createPhone({ name: phone.name, modelId: phone.modelId, androidVersion: phone.androidVersion, proxyId: phone.proxyId, groupId: phone.groupId, note: phone.note, gapps: phone.gapps }, sid) })
+        await each([phone.id], '创建', async () => { created = await api.createPhone({ name: phone.name, modelId: phone.modelId, androidVersion: phone.androidVersion, proxyId: phone.proxyId, groupId: phone.groupId, note: phone.note, gapps: phone.gapps, boardGpu: phone.boardGpu || undefined }, sid) })
         return created
       },
       resetPhones: async (ids, androidVersion) => {

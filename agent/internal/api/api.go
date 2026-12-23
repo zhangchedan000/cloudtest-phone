@@ -384,6 +384,7 @@ func (s *Server) host(w http.ResponseWriter, _ *http.Request) {
 		"id": cfg.HostID, "name": s.hostName(), "gpuFamily": cfg.GPUFamily, "devHost": cfg.DevHost,
 		"maxRunning": cfg.MaxRunning, "androidVersions": versions(available), "storeOnly": storeOnly, "system": rep.System,
 		"network": s.svc.NetworkEnabled(), "gappsVersions": versions(cfg.GappsImages),
+		"boardGpuAvailable": cfg.GPUMode == "host",
 	}
 	// 正面小屏：有 /dev/i2c-3 才算这台机器带屏（魔云腾 Q1 盒子带，服务器一般没有）。
 	if _, err := os.Stat("/dev/i2c-3"); err == nil {

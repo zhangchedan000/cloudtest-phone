@@ -66,6 +66,9 @@ func (s *Service) Reset(ctx context.Context, id string, req ResetRequest) error 
 		}
 		if req.AndroidVersion != 0 {
 			ph.AndroidVersion = req.AndroidVersion
+			if !s.canUseBoardGPU(*ph) {
+				ph.BoardGPU = false
+			}
 		}
 		if req.Renew {
 			m := s.model(ph.ModelID)
