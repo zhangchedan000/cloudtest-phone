@@ -1066,12 +1066,9 @@ def result(m):
  b=sorted(m['battery']);r['battery']=b
  full=h['designMah']*1000*(h.get('healthPercent') or 100)//100
  check(r,'电量、电压、电荷一致',bool(b) and all(a==q and v==3500+9*a and u==full*a//100 for a,q,v,u in b),True)
- old=(p.get('storeHealth') or {}).get('samples',0)
- action(m,'health-check')
- for _ in range(30):
-  time.sleep(1);q=owned(m)
-  if (q.get('storeHealth') or {}).get('samples',0)>old:break
- else:r['errors'].append('健康复查超时')
+ # A fresh sample can still be "checking" during a GMS module reload.
+ # Pair it with stable live processes and retain failures from the whole boot.
+ q=live_services(m,'应用采样后',refresh=True)
  health(q,r,'应用采样后 ')
 def evidence(m):
  # Only a disposable QA activity can be captured. Never capture a user's desktop.
@@ -1211,7 +1208,7 @@ try:
    for idx,batch in enumerate(selected,1):
     perform(batch,idx)
     if any(r['errors'] for r in rep['rows']):break
-   if compare_gpu:gpu_compare.verify(rep,out)
+   if compare_gpu and not any(r['errors'] for r in rep['rows']):gpu_compare.verify(rep,out)
 except Exception as e:rep['errors'].append(err(e))
 finally:
  rep['end']=now()

@@ -166,6 +166,26 @@ class Diagnostics(unittest.TestCase):
     with self.assertRaises(RuntimeError):live_services(m,'应用采样')
     self.assertNotIn('serviceChecks',m['result'])
     if state=='error':self.assertIn('errorStage',m['result']['bootPeaks']['a'])
+ def test_post_sample_waits_for_same_boot_reload(self):
+  from unittest.mock import patch
+  for case in ('recovered','anr','reboot','stalled'):
+   clock=[0]
+   m=dict(activeBoot='a',result=dict(boots=[{'run':'a'}]))
+   def phone(m):
+    reload=2<=clock[0]<6 or case=='stalled'
+    return dict(status='running',net=dict(boot='a'),
+      gmsInit=dict(boot='b' if case=='reboot' and reload else 'a',state='waiting' if reload else 'complete'),
+      storeHealth=dict(checkedAt=time.time(),samples=4+clock[0]//2,state='checking' if reload else 'notice',
+         pids={'com.google.android.gms':'9'},googleRestarts=int(clock[0]>=2),googleReloads=int(clock[0]>=6),
+         anr=int(case=='anr' and reload)))
+   def pause(t):clock[0]+=t
+   with patch.dict(globals(),owned=phone,agent=lambda *a,**kw:'9|42',action=lambda *a:None),patch.object(time,'sleep',pause),patch.object(time,'monotonic',lambda:clock[0]):
+    if case=='recovered':
+     self.assertEqual(live_services(m,'应用采样后',refresh=True)['gmsInit']['state'],'complete')
+     self.assertGreaterEqual(clock[0],10)
+     self.assertEqual(m['result']['bootPeaks']['a']['googleReloads'],1)
+    else:
+     with self.assertRaises(RuntimeError):live_services(m,'应用采样后',refresh=True)
  def test_late_recovery_saved_per_boot(self):
   from unittest.mock import patch
   clock=[0]
