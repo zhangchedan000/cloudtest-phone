@@ -56,6 +56,13 @@ class Checks(unittest.TestCase):
   for i,v in enumerate((15,16)):
    self.assertEqual([b[i]['model'] for b in batches],['ref','future-%d-2'%v,'future-%d-1'%v])
   with self.assertRaises(RuntimeError):self.ctx['select'](rows[:2])
+  # A single group must never acquire the full six-phone verdict.
+  pair=dict(rows=[dict(os=v,model='ref') for v in (15,16)])
+  with self.assertRaisesRegex(RuntimeError,'机型不完整'):gpu_compare.verify(pair,P.cwd())
+  pair['gpuRetryGroup']=1
+  with self.assertRaisesRegex(RuntimeError,'模式回归不完整'):gpu_compare.verify(pair,P.cwd())
+  self.assertNotIn('gpuComparisonVerified',pair)
+  self.assertNotIn('gpuRetryVerified',pair)
  def test_scope(self):
   self.assertEqual([v for v in range(12,19) for g in (True,False) if self.ctx['targets'](dict(androidVersion=v,gapps=g))],[15,16])
  def test_incomplete(self):

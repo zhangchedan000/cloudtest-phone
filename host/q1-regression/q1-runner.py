@@ -7,8 +7,13 @@ os.umask(0o077)
 lock=open('runner.lock','a')
 fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
 mode=sys.argv[1]
-compare_gpu=mode=='full' and sys.argv[5:]==['--compare-gpu']
+compare_gpu=mode=='full' and sys.argv[5:6]==['--compare-gpu']
+gpu_group=None
 if compare_gpu:
+ if sys.argv[6:]:
+  if len(sys.argv)!=8 or sys.argv[6]!='--group' or sys.argv[7] not in ('1','2','3'):
+   raise RuntimeError('图形补测组号无效')
+  gpu_group=int(sys.argv[7])
  if root.parent!=P('/mmc/pp-data') or not root.name.startswith('q1-graphics-exp-'):
   raise RuntimeError('图形对照仅支持独立试验目录')
  regular=root.parent/'q1-regression'
@@ -1205,7 +1210,9 @@ try:
    for idx,(name,batch) in enumerate([('并发一',[a,b]),('单开 15',[a]),('单开 16',[b]),('错峰',[a,b]),('并发二',[a,b])],1):
     perform(batch,idx,name)
   else:
+   if gpu_group:rep['gpuRetryGroup']=gpu_group
    for idx,batch in enumerate(selected,1):
+    if gpu_group and idx!=gpu_group:continue
     perform(batch,idx)
     if any(r['errors'] for r in rep['rows']):break
    if compare_gpu and not any(r['errors'] for r in rep['rows']):gpu_compare.verify(rep,out)

@@ -273,8 +273,10 @@ def compare(ms,idx,api,browser):
 def verify(rep,out):
     from gpu_watch import healthy,matrix_ok
     rows=rep['rows']
-    require(len(rows)==6 and all(len({r['model'] for r in rows if r['os']==v})==3 for v in (15,16)),
-            '六机回归不完整')
+    retry=rep.get('gpuRetryGroup')
+    expected=1 if retry else 3
+    require(len(rows)==2*expected and all(len({r['model'] for r in rows if r['os']==v})==expected for v in (15,16)),
+            '图形对照机型不完整')
     for r in rows:
         group=r.get('gpuComparison',{})
         require(set(group)=={'default','board','restored'},'图形模式回归不完整')
@@ -305,4 +307,4 @@ def verify(rep,out):
                 with Image.open(path) as image:
                     digest=hashlib.sha256(image.convert('RGB').tobytes()).hexdigest()
                 require(digest==page['hash']==base['browser']['external'][k]['hash'],'外页像素不一致 '+k)
-    rep['gpuComparisonVerified']=True
+    rep['gpuRetryVerified' if retry else 'gpuComparisonVerified']=True
