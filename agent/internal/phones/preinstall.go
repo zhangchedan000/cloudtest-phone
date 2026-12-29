@@ -96,9 +96,11 @@ func (s *Service) preinstallItemsFor(storeEdition bool) ([]preinstallItem, error
 			if err != nil {
 				return nil, err
 			}
-			if storeEdition && it.name == "AuroraStore.apk" && len(it.files) == 1 && digest == aurora484 {
-				upgrade := filepath.Join(s.cfg.DataDir, "preinstall-store", "AuroraStore.apk")
-				if info, statErr := os.Lstat(upgrade); statErr == nil && info.Mode().IsRegular() {
+			if storeEdition && it.name == auroraName && len(it.files) == 1 && digest == aurora484 {
+				dir := filepath.Join(s.cfg.DataDir, "preinstall-store")
+				upgrade := filepath.Join(dir, auroraName)
+				di, dirErr := os.Lstat(dir)
+				if info, statErr := os.Lstat(upgrade); dirErr == nil && di.IsDir() && statErr == nil && info.Mode().IsRegular() {
 					if sum, hashErr := payloadHash(upgrade); hashErr == nil && sum == aurora486 {
 						path, it.files[j], digest = upgrade, upgrade, sum
 						it.auroraUpdate = true
@@ -187,19 +189,29 @@ func (s *Service) installDefaults(ctx context.Context, id string, storeEdition b
 	}
 	var restoreVerifier func()
 	for _, it := range items {
+		if storeEdition && it.name == auroraName && it.singleSHA == aurora484 {
+			// Never install the vulnerable shared version as a fallback. Leave
+			// the marker intact so an upgrade can be retried on the next boot.
+			if notes != nil {
+				*notes = append(*notes, "Aurora 4.8.6 专用包缺失或校验失败，已跳过旧版，下次开机重试")
+			}
+			continue
+		}
 		prev := last[strings.Fields(it.key)[0]]
 		if prev == it.key {
 			continue
 		}
 		// Existing phones may have removed or independently upgraded Aurora.
 		// Never downgrade, reinstall a removed app or change signing channels.
-		if it.auroraUpdate && (prev != "" || last[it.name] != "") {
+		if it.auroraUpdate {
 			installedSHA, probeErr := s.run.Run(ctx, "docker", "exec", name, "sh", "-c", auroraInstalledSHA)
 			if probeErr != nil || strings.TrimSpace(installedSHA) == "" {
 				problems = append(problems, "无法核对 Aurora Store 安装状态，下次开机重试")
 				continue
 			}
-			if strings.TrimSpace(installedSHA) != aurora484 {
+			current := strings.TrimSpace(installedSHA)
+			fresh := current == "absent" && prev == "" && last[it.name] == ""
+			if current != aurora484 && !fresh {
 				mark(it)
 				continue
 			}

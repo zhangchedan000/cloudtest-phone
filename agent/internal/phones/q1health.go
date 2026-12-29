@@ -41,12 +41,13 @@ type StoreHealth struct {
 	GPU                string            `json:"gpu"`
 }
 
-// Count only clearly attributed application faults separately. System,
-// Google, native and malformed records remain conservative. Do not export
+// Classify by process, not by publisher. Core services, native crashes
+// and malformed records remain conservative. Do not export
 // package names, exception messages or stack traces from the device.
 const appFaultClassifier = `
 function other(p) {
- return p ~ /^[a-zA-Z_][a-zA-Z0-9_]*([.][a-zA-Z_][a-zA-Z0-9_]*)+(:[a-zA-Z0-9_.]+)?$/ && p !~ /^(com[.]google|com[.]android|android|org[.]chromium)([.:]|$)/
+ if (p !~ /^[a-zA-Z_][a-zA-Z0-9_]*([.][a-zA-Z_][a-zA-Z0-9_]*)+(:[a-zA-Z0-9_.]+)?$/) return 0
+ return p !~ /^(com[.]google[.]android[.](gms|gsf)|com[.]android[.](phone|systemui|nfc|bluetooth|vending|providers|networkstack|permissioncontroller)|android)([.:]|$)/
 }
 `
 
@@ -310,12 +311,14 @@ func evalStore(raw string, h *HardwareCheck, prev *StoreHealth, nfc bool) *Store
 		}
 		t.Issues = append(t.Issues, pending)
 	} else if t.GoogleRestarts > 0 {
-		confirmed := t.ANR == t.OtherAppANR && t.Crash == t.OtherAppCrash && t.Fatal == t.OtherAppFatal &&
-			boot && done && events && t.confirmedGoogle(t.Pids[google])
+		unresolved := t.ANR != t.OtherAppANR || t.Crash != t.OtherAppCrash || t.Fatal != t.OtherAppFatal
+		confirmed := !unresolved && boot && done && events && t.confirmedGoogle(t.Pids[google])
 		// 反复退出后又稳定跑了 googleCalm 没再退出（如板子忙时被系统回收过两次），降成提示，
 		// 不让这台一直显示异常到重启（12-21 复查第 5 条）。
 		calm := t.googleExitSeen > 0 && t.Checked-t.googleExitSeen >= googleCalm
-		if !confirmed && t.GoogleRestarts > 1 && !calm {
+		if unresolved && t.GoogleRestarts > 1 && !calm {
+			t.Issues = append(t.Issues, "启动期间有核心服务或未归属故障，Google 服务恢复待核实")
+		} else if !confirmed && t.GoogleRestarts > 1 && !calm {
 			t.Issues = append(t.Issues, "Google 服务在本次启动中反复退出")
 		} else if !confirmed && t.GoogleRestarts > 1 {
 			t.Notes = append(t.Notes, "Google 服务曾反复退出，之后已稳定运行")

@@ -46,15 +46,27 @@ class GpuWatchTests(unittest.TestCase):
         self.assertFalse(gpu.healthy(self.frame))
 
     def test_context_failure_and_exit_zero_counted_once(self):
-        self.log+='\n101.750 chromium: GPU state invalid after WaitForGetOffsetInRange.'
-        self.log+='\n101.800 chromium: GPU process exited unexpectedly: exit_code=0'
-        self.log+='\n102.200 chromium: Reinitialized the GPU process after a crash.'
+        self.log+='\n101.750 43 44 E chromium: GPU state invalid after WaitForGetOffsetInRange.'
+        self.log+='\n101.800 43 44 E chromium: GPU process exited unexpectedly: exit_code=0'
+        self.log+='\n102.200 43 44 E chromium: Reinitialized the GPU process after a crash.'
         self.collect()
         w=self.frame['gpuWatch']
         self.assertFalse(gpu.healthy(self.frame))
         self.assertEqual([x['kind'] for x in w['events']],['invalid','exit','reinit'])
         self.assertEqual(w['events'][1]['code'],0)
         self.assertEqual(w['exitReasons'][0]['reason'],'5')
+
+    def test_device_warning_is_not_chrome_exit(self):
+        self.log+='\n101.750 777 789 E OtherApp: VK_ERROR_DEVICE_LOST'
+        self.log+='\n101.800 chromium: GPU process exited unexpectedly: exit_code=9'
+        self.collect()
+        self.assertTrue(gpu.healthy(self.frame))
+        self.assertEqual([e['pid'] for e in self.frame['gpuWatch']['unattributed']],['777',None])
+
+    def test_chrome_exit_before_first_sample(self):
+        self.log+='\n101.750 123 456 I am_proc_died: [0,41,com.android.chrome:privileged_process0,0,0]'
+        self.collect()
+        self.assertFalse(gpu.healthy(self.frame))
 
     def test_pid_change_and_missing_sample(self):
         self.collect()

@@ -21,7 +21,11 @@ def events(log):
             if re.search(pattern, line, re.I):
                 stamp = re.match(r'\s*(\d+\.\d+)', line)
                 code = re.search(r'exit_code=(-?\d+)', line)
-                rows.append(dict(kind=kind, epoch=stamp[1] if stamp else None,
+                origin = re.match(r'\s*\d+\.\d+\s+(?:(?:\S+)\s+)?(\d+)\s+\d+\s+[A-Z]\s+([^:\s]+)',line)
+                pid = origin[1] if origin else None
+                chrome = bool(re.search(r'\bcom\.android\.chrome(?:[:\s,]|$)',line))
+                rows.append(dict(kind=kind, epoch=stamp[1] if stamp else None, pid=pid,
+                                 source='chrome' if chrome else ('unmatched' if pid else 'unknown'),
                                  code=int(code[1]) if code else None))
                 break
     return rows
@@ -78,13 +82,20 @@ def stream(ident,execute,clean):
 def checkpoint(frame, phase, command, monitor):
     watch = frame.setdefault('gpuWatch', dict(samples=[], events=[]))
     raw = command('sh','-c',r"""
-ps -A -o PID,ARGS | grep 'com.android.chrome:privileged_process' | grep -v grep
+ps -A -o PID,ARGS | grep 'com.android.chrome' | grep -v grep
 echo Q1_END""", timeout=20)
     pids = sorted(set(re.findall(r'^\s*(\d+)\s+com\.android\.chrome:privileged_process', raw, re.M)))
     seen = monitor.barrier(phase) and 'Q1_END' in raw
-    sample = dict(phase=phase, covered=seen, privileged=pids)
+    chrome = sorted(set(re.findall(r'^\s*(\d+)\s+com\.android\.chrome(?=[:\s]|$)', raw, re.M)))
+    sample = dict(phase=phase, covered=seen, privileged=pids, chrome=chrome)
     watch['samples'].append(sample)
-    watch['events']=monitor.rows.copy()
+    known = {p for s in watch['samples'] for p in s['chrome']}
+    watch['events'],watch['unattributed']=[],[]
+    for event in monitor.rows.copy():
+        if event['source']=='chrome' or event['pid'] in known:
+            watch['events'].append(dict(event,source='chrome'))
+        else:
+            watch['unattributed'].append(event)
     if watch['events'] and 'exitReasons' not in watch:
         info = command('dumpsys','activity','exit-info','com.android.chrome',timeout=10)
         watch['exitReasons'] = []

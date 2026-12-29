@@ -20,6 +20,9 @@ func TestStoreFaultAttribution(t *testing.T) {
 		confirmed           bool
 	}{
 		{"aurora", crash, fatal, true},
+		{"chrome", strings.ReplaceAll(crash, "com.aurora.store", "com.android.chrome"), strings.ReplaceAll(fatal, "com.aurora.store", "com.android.chrome"), true},
+		{"youtube", strings.ReplaceAll(crash, "com.aurora.store", "com.google.android.youtube"), strings.ReplaceAll(fatal, "com.aurora.store", "com.google.android.youtube"), true},
+		{"system-ui", strings.ReplaceAll(crash, "com.aurora.store", "com.android.systemui"), "", false},
 		{"other-anr", strings.Replace(anr, "com.google.android.gms", "test.example.app:worker", 1), "", true},
 		{"google-anr", anr, "", false},
 		{"mixed", crash + "\n" + anr, fatal, false},

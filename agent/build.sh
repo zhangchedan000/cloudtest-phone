@@ -37,6 +37,7 @@ qa="$root/host/q1-regression"
 (cd "$qa" && sha256sum -c SHA256SUMS)
 cp "$qa/q1-gles-arm64" "$qa/q1check.apk" "$qa/chart.apk" "$qa/q1-runner.py" "$qa/web_qa.py" "$qa/gpu_watch.py" "$qa/presentation.js" internal/assets/tools/
 if [ "${PP_RELEASE:-0}" = 1 ]; then
+  sh ./prepare-aurora.sh internal/assets/tools/aurora-play-78.apk
   for item in libGLES_pp.so libsensors_pp.so libvulkan_pp.so libprism_camera.so audio-lib.so audio-lib64.so q1-health sensors.virtual_steps.so chart.apk q1check.apk q1-gles-arm64 q1-runner.py web_qa.py gpu_watch.py presentation.js import-model.py extract-buildprops.py; do
     [ -s "internal/assets/tools/$item" ] || { echo "缺少必需组件 $item" >&2; exit 1; }
   done

@@ -1053,31 +1053,6 @@ func (s *Service) startLocked(ctx context.Context, id string) error {
 			return err
 		}
 	}
-	// Q1 上限制新数据盘首次启动的峰值。等候时尚未占用 binder 或网络资源。
-	var releaseCold func()
-	if managed(*p) && s.async && s.cfg.DataDir == "/mmc/pp-data" && dirEmpty(s.dataDir(id)) {
-		if _, statErr := os.Stat(s.dataImage(id)); os.IsNotExist(statErr) {
-			releaseCold, err = s.cold.acquire(ctx)
-			if err != nil {
-				return err
-			}
-			defer func() {
-				if releaseCold != nil {
-					releaseCold()
-				}
-			}()
-			st = s.store.Snapshot()
-			if p, err = st.Phone(id); err != nil {
-				return err
-			}
-			if !managed(*p) {
-				return fmt.Errorf("%w：等待期间镜像配置变更", ErrInvalid)
-			}
-			if err := s.validateTarget(p.ModelID, p.AndroidVersion, p.Gapps); err != nil {
-				return err
-			}
-		}
-	}
 	// 上次代理检测失败时先允许复检。其他错误仍在任何网络操作前拦截。
 	issues := s.Check(*p, st)
 	if s.proxyChecker != nil {
@@ -1118,6 +1093,43 @@ func (s *Service) startLocked(ctx context.Context, id string) error {
 			return fmt.Errorf("%w：未取得代理检测结果", ErrBlocked)
 		}
 	}
+	// Q1 上限制新数据盘首次启动的峰值。等候时尚未占用 binder 或网络资源。
+	var commitCold, releaseCold func()
+	if managed(*p) && s.async && s.cfg.DataDir == "/mmc/pp-data" && dirEmpty(s.dataDir(id)) {
+		if _, statErr := os.Stat(s.dataImage(id)); os.IsNotExist(statErr) {
+			commitCold, releaseCold, err = s.cold.reserve(ctx, coldStartGap)
+			if err != nil {
+				return err
+			}
+			defer func() {
+				if releaseCold != nil {
+					releaseCold()
+				}
+			}()
+			proxyID := p.ProxyID
+			st = s.store.Snapshot()
+			if p, err = st.Phone(id); err != nil {
+				return err
+			}
+			if !managed(*p) {
+				return fmt.Errorf("%w：等待期间镜像配置变更", ErrInvalid)
+			}
+			if err := s.validateTarget(p.ModelID, p.AndroidVersion, p.Gapps); err != nil {
+				return err
+			}
+			if p.ProxyID != proxyID {
+				return fmt.Errorf("%w：等待期间代理已变更", ErrBlocked)
+			}
+			if err := blocks(s.Check(*p, st)); err != nil {
+				return err
+			}
+			if s.netGuard != nil {
+				if err := s.netGuard(id); err != nil {
+					return fmt.Errorf("%w：%v", ErrBlocked, err)
+				}
+			}
+		}
+	}
 	byKey := map[string]any{}
 	for _, r := range s.resolve(*p, st) {
 		byKey[r.Key] = r.Value
@@ -1136,6 +1148,12 @@ func (s *Service) startLocked(ctx context.Context, id string) error {
 	s.touchActive(id) // 记一下最近开过（自动下沉挑最久没用的，踩坑 #178）
 	if err := s.docker.EnsureNetwork(ctx, s.cfg.Network, s.cfg.Subnet, s.gateway()); err != nil {
 		return fmt.Errorf("准备网络：%w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if commitCold != nil {
+		commitCold()
 	}
 	dataDir, err := s.prepareData(ctx, p.ID, byKey, s.model(p.ModelID))
 	if err != nil {

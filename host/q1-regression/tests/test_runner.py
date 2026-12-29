@@ -14,6 +14,22 @@ class Checks(unittest.TestCase):
   self.ctx['root']=P.cwd()
  def tearDown(self):
   os.chdir(self.cwd);self.tmp.cleanup()
+ def test_board_source_and_fallback(self):
+  src=P('gpuinfo')
+  calls=[]
+  self.ctx['api']=lambda path:calls.append(path) or {'gpuFamily':'Mali-G610'}
+  family=self.ctx['board_family']
+  for data in (None,b' ',b'\xff',b'Mali'):
+   if data is not None:src.write_bytes(data)
+   self.assertEqual(family(src),'Mali-G610')
+  src.write_text('Mali-G710 4 cores')
+  self.assertEqual(family(src),'Mali-G710')
+  self.assertEqual(calls,['/host']*4)
+  self.ctx['api']=lambda path:{}
+  with self.assertRaises(RuntimeError):family(P('missing'))
+  match=self.ctx['board_renderer_matches']
+  self.assertTrue(match('Mali-G610','ARM Mali-G610 MC4'))
+  self.assertFalse(match('Mali-G61','ARM Mali-G610'))
  def test_upload_choice(self):
   fn=self.ctx['qa_share_choice']
   app='test.qphone.qa'

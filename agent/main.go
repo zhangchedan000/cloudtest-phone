@@ -197,6 +197,11 @@ func main() {
 	}
 	svc := phones.NewService(cfg, dc, st, cat, models)
 	svc.WriteBuiltinPreinstalls() // 内置 APK（OAID 服务 com.mdid.msa）写进 preinstall 目录，每台开机自动装
+	if status, err := svc.PreparePlayAurora(); err != nil {
+		log.Printf("Aurora 商店专用包未就绪：%v", err)
+	} else {
+		log.Printf("Aurora 商店：%s", status)
+	}
 	// 本地机型库（导入的机型，<数据目录>/models）；之后导入新的走 POST /api/models/reload
 	if b, l := svc.ReloadModels(); l > 0 {
 		log.Printf("机型库：内置 %d 款、本地 %d 款", b, l)

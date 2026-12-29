@@ -437,7 +437,15 @@ def web_qa(m, *, stress=False):
                     owned(m)
                     point(report,phase,command,live)
                 try:
-                    _web_qa(m, report)
+                    try:
+                        _web_qa(m, report)
+                    except RuntimeError as exc:
+                        if not report.get('notificationIntro') or not retry_local_page(report, str(exc), execute('pidof',CHROME)):
+                            raise
+                        # Fresh server and nonce, same Chrome lifetime and GPU monitor.
+                        report['navigationRetry']=str(exc)
+                        m['result']['warnings'].append('Chrome 引导后首次导航未完成，已重新采样')
+                        _web_qa(m, report)
                     sample('local')
                     require(complete({'browser':report}),'WebGL 上下文组合验证失败')
                     if m.get('external_probe'):
@@ -446,6 +454,8 @@ def web_qa(m, *, stress=False):
                     else:
                         phases.append('finish')
                         sample('finish')
+                    if report.get('gpuWatch',{}).get('unattributed'):
+                        m['result']['warnings'].append('设备有未归属到 Chrome 的图形事件，已单独保留')
                     require(valid(report,phases),'GPU 日志、子进程或采样覆盖异常')
                 finally:
                     if len(report.get('gpuWatch',{}).get('samples',[]))<len(phases):
@@ -453,6 +463,12 @@ def web_qa(m, *, stress=False):
     except Exception as exc:
         report.update(state='failed',reason=err(exc))
         raise
+
+
+def retry_local_page(report, reason, live):
+    return bool(reason in ('页面未就绪','页面尚未稳定','页面渲染等待超时')
+                and report.get('notificationIntro') and not report.get('navigationRetry')
+                and report.get('newEvents')==[] and live and live==report.get('mainPid'))
 
 
 def _web_qa(m, report):
@@ -505,11 +521,12 @@ def _web_qa(m, report):
             execute('am','start','-W','-a','android.intent.action.VIEW','-d',url,'-p',CHROME)
             pid=execute('pidof',CHROME)
             require(pid.isdecimal(),'Chrome 主进程未启动')
+            require(report.setdefault('mainPid',pid)==pid,'Chrome 主进程变化')
             await_draw(proc,report,started)
             marker=nonce  # exact per-run URL plus the canvas callback below
             last='页面未就绪'
             stable=0
-            for attempt in range(12):
+            for attempt in range(16):
                 if attempt:time.sleep(1.5)
                 f,nodes=stable_ui(focus,ui)
                 last=page_state(f,nodes,marker,pid,execute('pidof',CHROME))
@@ -521,6 +538,9 @@ def _web_qa(m, report):
                     owned(m)
                     execute('input','keyevent','KEYCODE_BACK')
                     report['notificationIntro']='已返回，未操作系统授权'
+                    time.sleep(1)
+                    require(execute('pidof',CHROME)==pid,'Chrome 主进程变化')
+                    execute('am','start','-W','-a','android.intent.action.VIEW','-d',url,'-p',CHROME)
                     continue
                 if last in ('进程退出或变化','权限或对话框遮挡'):raise RuntimeError(last)
                 # Only decline optional Chrome sign-in in the first-run activity.

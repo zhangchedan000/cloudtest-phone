@@ -51,6 +51,10 @@ export function checkPhone({ phone, model, proxy, host, others = [] }: CheckInpu
   } else {
     if (host?.gpuFamily === 'software') {
       issues.push({ level: 'info', code: 'dev-host', message: '这台机器没有显卡（软件渲染），只用于开发测试，不要登录真实账号。' })
+    } else if (phone.boardGpu && phone.gapps && host?.boardGpuAvailable && [15, 16].includes(phone.androidVersion)) {
+      if (model.gpuFamily !== host.gpuFamily) {
+        issues.push({ level: 'warning', code: 'board-gpu', fields: ['model', 'gpuRenderer'], message: `档案显卡 ${model.gpuFamily}，当前使用板载显卡 ${host.gpuFamily}。` })
+      }
     } else if (host && model.gpuFamily !== host.gpuFamily && model.tier === 'disguised' && model.gpu?.renderer) {
       // 伪装档：GL 和 Vulkan 的显卡名 / 厂商都由转接库照真机回答（阶段2）；driverVersion / 扩展 / OpenCL / 渲染结果还是板子的（2026-12-09 更新）
       issues.push({ level: 'warning', code: 'gpu-disguised', fields: ['model', 'gpuRenderer'], message: `伪装档：显卡名对外报 ${model.gpu.renderer}（实际是 ${host.gpuFamily}）。GL 和 Vulkan 的显卡名 / 厂商都已照真机报（阶段2），但 Vulkan driverVersion、扩展列表、OpenCL、渲染结果、跑分底层还是板子的 Mali，深度检测仍会露馅。` })

@@ -8,6 +8,14 @@ import site_qa
 
 
 class BrowserQA(unittest.TestCase):
+    def test_only_retry_intro_with_same_process(self):
+        r=dict(mainPid='42',newEvents=[],notificationIntro='seen')
+        self.assertTrue(qa.retry_local_page(r,'页面未就绪','42'))
+        for v in [dict(newEvents=['am_crash']),dict(notificationIntro=''),dict(navigationRetry='done')]:
+            self.assertFalse(qa.retry_local_page(dict(r,**v),'页面未就绪','42'))
+        self.assertFalse(qa.retry_local_page(r,'页面未就绪','43'))
+        self.assertFalse(qa.retry_local_page(r,'权限或对话框遮挡','42'))
+
     def test_chrome_late(self):
         t = [0]
         def execute(*args):

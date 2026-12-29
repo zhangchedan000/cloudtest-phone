@@ -14,12 +14,12 @@ func TestColdStartAdmission(t *testing.T) {
 	second, _ := g.acquireSpaced(ctx, 0)
 	wait, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
 	defer cancel()
-	if _, err := g.acquire(wait); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := g.acquireSpaced(wait, coldStartGap); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal("third cold boot entered")
 	}
 	holdColdStart(wait, first, time.Hour)
 	first()
-	next, err := g.acquire(ctx)
+	next, err := g.acquireSpaced(ctx, coldStartGap)
 	if err != nil || len(g.slots) != 2 {
 		t.Fatal(err)
 	}
@@ -51,5 +51,34 @@ func TestColdStartSpacingAndCancellation(t *testing.T) {
 	defer second()
 	if time.Since(start) < gap {
 		t.Fatal("simultaneous cold starts")
+	}
+}
+
+func (g *coldStartGate) acquireSpaced(ctx context.Context, gap time.Duration) (func(), error) {
+	commit, release, err := g.reserve(ctx, gap)
+	if err == nil {
+		commit()
+	}
+	return release, err
+}
+
+func TestColdStartAbortedBeforeDisk(t *testing.T) {
+	var g coldStartGate
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_, release, err := g.reserve(ctx, coldStartGap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	release()
+	commit, next, err := g.reserve(ctx, coldStartGap)
+	if err != nil {
+		t.Fatal("aborted preflight charged a gap", err)
+	}
+	commit()
+	next()
+	if len(g.slots) != 0 || len(g.turn) != 0 || time.Until(g.next) <= 0 {
+		t.Fatal("incorrect commit/release")
 	}
 }

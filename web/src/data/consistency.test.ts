@@ -11,6 +11,22 @@ const codes = (phone: Phone, overrides: Partial<Parameters<typeof checkPhone>[0]
   checkPhone({ phone, model: model(phone.modelId), proxy: proxy(phone.proxyId), host: host(phone.hostId), others: phones, ...overrides }).map((i) => i.code)
 
 describe('一致性检查', () => {
+  it.each([15, 16])('Android %i 商店版按实际板载模式校验新机型', (androidVersion) => {
+    const phone = { ...phones[0], androidVersion, gapps: true, boardGpu: true }
+    const board = { ...host('rk3588-01')!, boardGpuAvailable: true }
+    const imported = { ...model('poco-x4-gt')!, id: 'future', gpuFamily: 'Other', gpu: undefined }
+    const input = { phone, model: imported, host: board, proxy: proxy('p-us-1') }
+    const issues = checkPhone(input)
+    expect(issues.map(i => i.code)).toContain('board-gpu')
+    expect(blocksStart(issues)).toBe(false)
+    expect(checkPhone({ ...input, model: { ...imported, tier: 'disguised', gpu: { renderer: 'Other', vendor: 'Other', version: '1' } } }).map(i => i.code)).toContain('board-gpu')
+    for (const patch of [{ gapps: false }, { boardGpu: false }, { androidVersion: 14 }]) {
+      expect(blocksStart(checkPhone({ ...input, phone: { ...phone, ...patch } }))).toBe(true)
+    }
+    expect(blocksStart(checkPhone({ ...input, host: { ...board, boardGpuAvailable: false } }))).toBe(true)
+    expect(blocksStart(checkPhone({ ...input, proxy: undefined }))).toBe(true)
+  })
+
   it('没有代理禁止开机', () => {
     const issues = checkPhone({ phone: phones[0], model: model('poco-x4-gt'), proxy: undefined, host: host('rk3588-01') })
     expect(issues.map((i) => i.code)).toContain('proxy-missing')

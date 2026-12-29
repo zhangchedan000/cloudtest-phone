@@ -137,10 +137,10 @@ def install_progress(ms,phase,plain=False):
 def pair(fn,ms):
  with concurrent.futures.ThreadPoolExecutor(min(6,max(2,len(ms)))) as ex:
   jobs=[ex.submit(fn,m) for m in ms]
-  if fn is install or fn is plain_graphics:
+  if fn in (install,plain_graphics,prepare_chart):
    phase=rep['phase']
    while concurrent.futures.wait(jobs,timeout=3).not_done:
-    install_progress(ms,phase,fn is plain_graphics)
+    install_progress(ms,phase,fn is not install)
   for job,m in zip(jobs,ms):
    try:job.result()
    except Exception as e:m['result']['errors'].append(err(e))
@@ -526,9 +526,10 @@ def boot(m):
  m['previousBoot']=last
  m.pop('activeBoot',None)
  w=m['watch']=Watch(m,t);w.thread.start()
- action(m,'start',timeout=240 if mode=='six' else 180)
+ action(m,'start',timeout=330 if mode=='six' else 180)
+ w.d['startRequestSeconds']=round(time.monotonic()-t,2)
  w.mark('startReturned')
- while time.monotonic()-t<(420 if mode=='six' else 235):
+ while time.monotonic()-t<(510 if mode=='six' else 235):
   p=owned(m)
   i=p.get('gmsInit') or {}
   if i.get('boot') and i['boot']!=last:
@@ -554,7 +555,12 @@ def boot(m):
  p=live_services(m,'启动')
  w.mark('ready')
  w.persist()
- r['boots'].append(dict(seconds=round(time.monotonic()-t,1),run=p['gmsInit']['boot']))
+ boot_row=dict(seconds=round(time.monotonic()-t,1),run=p['gmsInit']['boot'],startRequestSeconds=w.d['startRequestSeconds'])
+ r['boots'].append(boot_row)
+ if globals().get('compare_gpu') and (root.parent/'preinstall'/'AuroraStore.apk').is_file() and sha(root.parent/'preinstall'/'AuroraStore.apk')=='fd9c75d90d0f4a7c132b9b4a5a2cf1992a45e03b8d8ff988b7dcfbc0db2c4d11':
+  digest=agent(m,'sh','-c','p=$(pm path com.aurora.store | head -n1); test -n "$p" && sha256sum "${p#package:}" | cut -d " " -f1')
+  boot_row['aurora486']=digest=='83ead2873f1615e4ac87eafcba80dfb3f8c3969849f05faf1bcebeb9c1be2267'
+  check(r,'Aurora 4.8.6 安装文件校验',boot_row['aurora486'],True)
  health(p,r,'启动'+str(len(r['boots']))+' ')
 pkg='test.qphone.qa'
 def qa_share_choice(xml,package):
@@ -662,7 +668,7 @@ class QAInstall:
    focus=next((s for s in raw.splitlines() if 'mCurrentFocus=' in s),'')
    name=re.search(r'([\w.]+/[\w.$]+)',focus)
    if name:
-    d['focus']=name[1][:180] if name[1].startswith(('com.android.','com.google.android.',self.package+'/','android/')) else 'other'
+    d['focus']=name[1][:180] if name[1].startswith(('com.android.','com.google.android.',pkg+'/','test.qphone.chart/','android/')) else 'other'
    raw=self.execute('verification',self.docker+['sh','-c',
       'logcat -d -b main -b system -v brief -t 12000 | grep -F "'+self.package+'" | tail -40'],7)
    # Keep normalized observations. A scan failure alone is not a rejection.
@@ -676,7 +682,8 @@ class QAInstall:
    attempt['blocked']=attempt.get('blocked',False) or bool(set(d['verification'])&{'denied','confirmation'})
   except Exception as ex:
    d['captureError']=type(ex).__name__
-  if reason=='slow' and 'confirmation' in d.get('verification',[]):
+  if reason=='slow' and 'confirmation' in d.get('verification',[]) and not self.report.get('confirmationSeen'):
+   self.report['confirmationSeen']=True
    self.m['result']['warnings'].append('安装时检测到系统确认请求，已保留系统验证设置')
   self.save()
   return d
@@ -699,18 +706,27 @@ class QAInstall:
   # the command client has been stopped by the subprocess deadline.
   with concurrent.futures.ThreadPoolExecutor(1) as pool:
    pending=pool.submit(self.execute,'commit',args,155)
-   try:raw=pending.result(timeout=20)
-   except concurrent.futures.TimeoutError:
-    detail=self.snapshot(attempt,'slow')
-    if 'confirmation' in detail.get('verification',[]) and 'denied' not in detail['verification']:
-     try:self.decline_sample_upload(pending)
-     except Exception as e:self.report['consentCheck']=type(e).__name__
-    raw=pending.result()
+   raw=self.observe_commit(pending,attempt)
   step=next(x for x in reversed(self.report['steps']) if x['stage']=='commit')
   if step.get('timeout'):return 'timeout'
   if step.get('error'):return step['error']
   if step.get('exit')==0 and raw.strip()=='Success':return 'success'
   return 'unknown'
+ def observe_commit(self,pending,attempt):
+  # Verification can move to the foreground well after the first slow sample.
+  # Observe the same session, never create another one while it is pending.
+  delay=20
+  while True:
+   try:return pending.result(timeout=delay)
+   except concurrent.futures.TimeoutError:
+    if pending.done() or self.deadline-time.monotonic()<30:return pending.result()
+    detail=self.snapshot(attempt,'slow')
+    flags=detail.get('verification',[])
+    if 'denied' in flags:return pending.result()
+    if 'confirmation' in flags and not self.report.get('sampleUpload'):
+     try:self.decline_sample_upload(pending)
+     except Exception as e:self.report['consentCheck']=type(e).__name__
+    delay=10
  def reconcile(self,attempt):
   # Only a verified signed APK can advance. A pending/ambiguous session
   # never permits another commit. Two consecutive idle checks close races.
@@ -876,6 +892,22 @@ def plain_result(r,sample,profile):
   check(r,'普通 APK 上下文重建前后指标一致',stable,True)
   if not stable:first.update(state='failed',reason='重建后指标改变')
 
+def prepare_chart(m):
+ # Install once on a clean launcher. Reuse only on this owned disposable
+ # phone and verify the signed file again after every graphics-mode reboot.
+ p=owned(m)
+ require(targets(p) and p['status']=='running','普通 APK 需要运行中的商店版')
+ ins=QAInstall(m,plain=True)
+ require(ins.status()=='absent','已有同名普通 APK，未覆盖')
+ require(cmd(m,'sh','-c','test ! -e /data/local/tmp/Q1Chart.apk && echo free')=='free','普通 APK 临时文件已存在')
+ ins.run()
+ require(ins.status()=='verified','普通 APK 安装后核对失败')
+ m['chartOwner']=m['id']
+ m['chartInstaller']=ins
+ if cmd(m,'sha256sum',ins.remote).split()[:1]==[ins.expected]:
+  cmd(m,'rm','-f',ins.remote)
+ require(cmd(m,'sh','-c','test ! -e /data/local/tmp/Q1Chart.apk && echo free')=='free','普通 APK 临时文件清理失败')
+
 def plain_graphics(m):
  r=m['result']
  app='test.qphone.chart'
@@ -887,11 +919,18 @@ def plain_graphics(m):
   p=owned(m)
   require(targets(p) and p['status']=='running','只支持运行中的安卓 15/16 商店版')
   live_services(m,'普通 APK 启动前')
-  install=QAInstall(m,plain=True)
-  require(install.status()=='absent','已有同名普通 APK，未覆盖')
-  require(cmd(m,'sh','-c','test ! -e /data/local/tmp/Q1Chart.apk && echo free')=='free','普通 APK 临时文件已存在')
-  attempted=True
-  install.run()
+  if globals().get('compare_gpu'):
+   require(m.get('chartOwner')==m['id'],'普通 APK 安装归属未核实')
+   install=m['chartInstaller']
+   install.deadline=time.monotonic()+60
+   require(install.status()=='verified','重启后普通 APK 安装包不符')
+   attempted=m.get('chartSuffix')=='-restored'
+  else:
+   install=QAInstall(m,plain=True)
+   require(install.status()=='absent','已有同名普通 APK，未覆盖')
+   require(cmd(m,'sh','-c','test ! -e /data/local/tmp/Q1Chart.apk && echo free')=='free','普通 APK 临时文件已存在')
+   attempted=True
+   install.run()
   owned(m)
   nonce=uuid.uuid4().hex
   text=agent(m,'am','start','-W','-n',app+'/.Chart','--es','k',nonce,timeout=40)
@@ -1001,7 +1040,7 @@ def graphics_result(r,data,profile,key,label):
   if r.get('boardDriver') is not None:
    driver=r['boardDriver']
    native=grid==dict(detected=0,unexpected=256,repeat=0,residual=0)
-   match=driver['family'] and driver['family'].lower() in row['renderer'].lower()
+   match=board_renderer_matches(driver['family'],row['renderer'])
    state='not-applicable' if native and match and driver['verified'] else 'failed'
    check(r,'板载 GPU 路径、无转接库及重复绘图一致',state,'not-applicable')
   elif grid==expected_grid:
@@ -1029,6 +1068,21 @@ def native_graphics(r,data,profile,surface):
    r['warnings'].append('档案 GPU 与系统合成器不同，按实际能力验收')
  else:r['warnings'].append('系统合成器 GPU 未核实')
 
+def board_family(source):
+ try:
+  words=source.read_text().split()
+ except (OSError,UnicodeError):
+  words=[]
+ def usable(name):
+  return isinstance(name,str) and bool(re.search(r'\d',name)) and name.lower()!='software'
+ if words and usable(words[0]):return words[0]
+ family=(api('/host').get('gpuFamily') or '').strip()
+ require(usable(family),'板载 GPU 型号证据不足')
+ return family
+
+def board_renderer_matches(family,renderer):
+ return bool(family and re.search(r'(?<![a-z0-9])'+re.escape(family)+r'(?![a-z0-9])',renderer,re.I))
+
 def native_check(m):
  r=m['result'];d=m['logs'];p=owned(m)
  r.pop('boardDriver',None)
@@ -1037,7 +1091,7 @@ def native_check(m):
   mounts=run('docker','inspect','--format','{{range .Mounts}}{{println .Destination}}{{end}}','pp-'+m['id'])
   override=any(re.match(r'^/vendor/lib(?:64)?/(?:egl/|hw/(?:vulkan[.]|[.]vkreal))',x) for x in mounts.splitlines())
   source=P('/sys/class/misc/mali0/device/gpuinfo')
-  family=source.read_text().split()[0] if source.is_file() else api('/info').get('gpuFamily','')
+  family=board_family(source)
   r['boardDriver']=dict(family=family,verified=bool(mounts and not override and family and family!='software'))
  native_graphics(r,d.get('graphics'),m['graphicsProfile'],agent(m,'sh','-c','dumpsys SurfaceFlinger | grep -m1 GLES:',timeout=12))
  r['nativeGraphics']['system']=graphics_stats(m,pkg)
@@ -1123,10 +1177,10 @@ def perform(batch,idx,scenario=''):
   def failed():return any(m['result']['errors'] for m in ms)
   if mode in ('startup','six'):
    save('第 %d 组 · '%idx+scenario)
-   if scenario=='错峰':
+   if scenario in ('错峰','反向错峰'):
     pair(boot,ms[:1])
     if ms[0]['result']['errors']:return
-    save('第 %d 组 · 错峰启动安卓 16'%idx)
+    save('第 %d 组 · 错峰启动安卓 %d'%(idx,ms[1]['os']))
     pair(boot,ms[1:])
    else:pair(boot,ms)
    for m in ms:check(m['result'],'来源档案未变',source_hash(m)==m['result']['profileSHA256'],True)
@@ -1135,7 +1189,9 @@ def perform(batch,idx,scenario=''):
   pair(boot,ms)
   if failed():return
   def test_apps():
-   for stage,fn in [('安装验收应用',install),('二次开机',reboot),('应用采样',launch)]:
+   stages=[('安装验收应用',install),('二次开机',reboot)]
+   if compare_gpu:stages.append(('安装普通 APK',prepare_chart))
+   for stage,fn in stages+[('应用采样',launch)]:
     save('第 %d 组 · '%idx+stage)
     if fn in (install,launch):
      pair(lambda m:live_services(m,stage+'前'),ms)
@@ -1162,7 +1218,11 @@ def perform(batch,idx,scenario=''):
   save('第 %d 组 · 独立程序 GLES'%idx)
   pair(standalone_graphics,ms)
   save('第 %d 组 · 普通 APK 首次绘制和重建上下文'%idx)
-  pair(plain_graphics,ms)
+  eligible=[m for m in ms if not compare_gpu or m.get('chartOwner')==m['id']]
+  for m in ms:
+   if compare_gpu and m.get('chartOwner')!=m['id']:
+    m['result']['plainGraphics']=dict(state='skipped',reason='安装阶段未完成')
+  if eligible:pair(plain_graphics,eligible)
   if mode in ('full','newest'):
    save('第 %d 组 · Chrome 和本地 WebGL'%idx)
    def browser(m):
@@ -1207,14 +1267,16 @@ try:
    perform([m for batch in selected for m in batch],1,'双版各三台并发')
   elif mode=='startup':
    a,b=selected[0]
-   for idx,(name,batch) in enumerate([('并发一',[a,b]),('单开 15',[a]),('单开 16',[b]),('错峰',[a,b]),('并发二',[a,b])],1):
+   for idx,(name,batch) in enumerate([('并发一',[a,b]),('单开 15',[a]),('单开 16',[b]),('错峰',[a,b]),('反向错峰',[b,a]),('并发二',[b,a])],1):
     perform(batch,idx,name)
   else:
    if gpu_group:rep['gpuRetryGroup']=gpu_group
    for idx,batch in enumerate(selected,1):
     if gpu_group and idx!=gpu_group:continue
     perform(batch,idx)
-    if any(r['errors'] for r in rep['rows']):break
+    # A failed graphics pair stays failed. Continue only after perform()
+    # confirms cleanup, so the other profiles still get independent coverage.
+    if not compare_gpu and any(r['errors'] for r in rep['rows']):break
    if compare_gpu and not any(r['errors'] for r in rep['rows']):gpu_compare.verify(rep,out)
 except Exception as e:rep['errors'].append(err(e))
 finally:

@@ -6,57 +6,58 @@ import (
 	"time"
 )
 
-// Leave the board's two-slot limit intact, but separate first-boot writes
-// (package extraction, dexopt and initial preferences). A six-phone burst
-// can still enter in under the 240s start deadline. Warm starts bypass this.
+// Space actual first writes. Preflight failures return the turn immediately.
 const coldStartGap = 40 * time.Second
 
 type coldStartGate struct {
 	once  sync.Once
 	slots chan struct{}
-	mu    sync.Mutex
-	next  time.Time
+	turn  chan struct{}
+	next  time.Time // protected by turn
 }
 
-func (g *coldStartGate) acquire(ctx context.Context) (func(), error) {
-	return g.acquireSpaced(ctx, coldStartGap)
-}
-
-func (g *coldStartGate) acquireSpaced(ctx context.Context, gap time.Duration) (func(), error) {
-	g.once.Do(func() { g.slots = make(chan struct{}, 2) })
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
+// reserve takes a slot and the next write turn. The caller either commits
+// immediately before preparing the data disk or releases without charging a gap.
+func (g *coldStartGate) reserve(ctx context.Context, gap time.Duration) (commit, release func(), err error) {
+	g.once.Do(func() {
+		g.slots = make(chan struct{}, 2)
+		g.turn = make(chan struct{}, 1)
+	})
 	select {
 	case g.slots <- struct{}{}:
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, nil, ctx.Err()
 	}
-	release := sync.OnceFunc(func() { <-g.slots })
-	for {
-		g.mu.Lock()
-		if err := ctx.Err(); err != nil {
-			g.mu.Unlock()
-			release()
-			return nil, err
-		}
-		now := time.Now()
-		wait := g.next.Sub(now)
-		if wait <= 0 {
-			g.next = now.Add(gap)
-			g.mu.Unlock()
-			return release, nil
-		}
-		g.mu.Unlock()
+	select {
+	case g.turn <- struct{}{}:
+	case <-ctx.Done():
+		<-g.slots
+		return nil, nil, ctx.Err()
+	}
+	var once sync.Once
+	commit = func() {
+		once.Do(func() {
+			g.next = time.Now().Add(gap)
+			<-g.turn
+		})
+	}
+	release = sync.OnceFunc(func() {
+		once.Do(func() { <-g.turn })
+		<-g.slots
+	})
+	if wait := time.Until(g.next); wait > 0 {
 		timer := time.NewTimer(wait)
+		defer timer.Stop()
 		select {
 		case <-ctx.Done():
-			timer.Stop()
-			release()
-			return nil, ctx.Err()
 		case <-timer.C:
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		release()
+		return nil, nil, err
+	}
+	return commit, release, nil
 }
 
 func holdColdStart(ctx context.Context, release func(), duration time.Duration) {

@@ -3,6 +3,7 @@ package phones
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -281,7 +282,8 @@ func TestAuroraPlayOverlay(t *testing.T) {
 		previous, installed string
 		want                int
 	}{
-		{"", "", 1}, {legacy[0].key, aurora484, 1}, {legacy[0].legacy, aurora484, 1},
+		{"", "absent", 1}, {"", aurora486, 0}, {"", "another-build", 0},
+		{legacy[0].key, aurora484, 1}, {legacy[0].legacy, aurora484, 1},
 		{legacy[0].key, "absent", 0}, {legacy[0].key, "another-build", 0}, {legacy[0].key, aurora486, 0},
 	} {
 		r := &auroraMarkerRunner{current: tc.installed}
@@ -296,11 +298,51 @@ func TestAuroraPlayOverlay(t *testing.T) {
 			}
 		}
 	}
-	for _, path := range []string{store[0].files[0], legacy[0].files[0]} {
+	s.cfg.GappsImages = map[int]string{15: "a", 16: "b"}
+	overlay := store[0].files[0]
+	s.cfg.Tools = os.DirFS(t.TempDir())
+	if err := os.Remove(overlay); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PreparePlayAurora(); err == nil {
+		t.Fatal("missing agent resource")
+	}
+	checkSkip := func() {
+		r := &auroraMarkerRunner{current: aurora486}
+		r.marker = store[0].key + "\n"
+		s.run = r
+		var notes []string
+		_, fail := s.installDefaults(context.Background(), "a", true, &notes)
+		if len(fail) != 0 || len(notes) != 1 || r.installs != 0 || r.marker != store[0].key+"\n" {
+			t.Fatal(fail, notes, r.installs)
+		}
+	}
+	checkSkip()
+	tools := t.TempDir()
+	s.cfg.Tools = os.DirFS(tools)
+	apk, err := fs.ReadFile(os.DirFS(data), "preinstall-store/AuroraStore.apk")
+	if err != nil || os.WriteFile(filepath.Join(tools, "aurora-play-78.apk"), apk, 0600) != nil {
+		t.Fatal("fixture unavailable", err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := s.PreparePlayAurora(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if sum, err := payloadHash(overlay); err != nil || sum != aurora486 {
+		t.Fatal("automatic staging failed")
+	}
+	for _, path := range []string{overlay, legacy[0].files[0]} {
 		if err := os.WriteFile(path, []byte("custom"), 0644); err != nil {
 			t.Fatal(err)
 		}
 		items, err := s.preinstallItemsFor(true)
+		if path == overlay {
+			if _, err := s.PreparePlayAurora(); err == nil {
+				t.Fatal("custom overlay overwritten")
+			}
+			checkSkip()
+		}
 		if err != nil || len(items) != 1 || items[0].auroraUpdate || items[0].files[0] != legacy[0].files[0] {
 			t.Fatal(items, err)
 		}

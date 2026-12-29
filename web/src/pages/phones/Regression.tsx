@@ -62,7 +62,7 @@ export function Regression({hosts}:{hosts:Host[]}){
  </Space>}>
  <Space wrap><Select options={options} value={target} style={{minWidth:150}} disabled={busy} onChange={v=>{setSid(v);setRun(undefined)}}/>
  <Select value={mode} disabled={busy||active} onChange={setMode} options={[{label:'快速检查',value:'quick'},{label:'标准回归',value:'standard'},{label:'完整回归',value:'full'},{label:'并发启动对照',value:'startup'},{label:'六机并发',value:'six'},{label:'最新机型验收',value:'newest'}]}/></Space>
- <p>{needPair?'单版本板仅支持快速检查。':mode==='six'?'两版各三台同时请求，Q1 首次启动分批错峰，需六个空闲网络节点、16 GiB 可用内存和 32 GiB 剩余空间，仅在其他实例停止时运行。':mode==='newest'?'各版本选最近更新的兼容档案，使用两个临时机检查应用、设备及本地 Chrome 页面。':mode==='quick'?'复查运行中的商店版，不安装应用。':'只在其他云机停止后启动临时机，测试后自动清理。请保留两个可用网络节点。'+(mode==='startup'?'两轮同时启动、两版各自单开和错峰启动，记录启动阶段与板子负载。':mode==='full'?'增加代表档案并分别校验独立程序、普通 APK、验收 APK 和 Chrome（WebGL 1、2 及 PNG 导出）。':'两版各选一个代表档案，分别验证独立程序、普通 APK 和验收 APK。')}关闭页面不影响任务。</p>
+ <p>{needPair?'单版本板仅支持快速检查。':mode==='six'?'两版各三台同时请求，Q1 首次启动分批错峰，需六个空闲网络节点、16 GiB 可用内存和 32 GiB 剩余空间，仅在其他实例停止时运行。':mode==='newest'?'各版本选最近更新的兼容档案，使用两个临时机检查应用、设备及本地 Chrome 页面。':mode==='quick'?'复查运行中的商店版，不安装应用。':'只在其他云机停止后启动临时机，测试后自动清理。请保留两个可用网络节点。'+(mode==='startup'?'两轮同时启动、两版各自单开及双向错峰启动，记录启动阶段与板子负载。':mode==='full'?'增加代表档案并分别校验独立程序、普通 APK、验收 APK 和 Chrome（WebGL 1、2 及 PNG 导出）。':'两版各选一个代表档案，分别验证独立程序、普通 APK 和验收 APK。')}关闭页面不影响任务。</p>
  {run&&<><Alert showIcon type={run.state==='passed'?'success':run.state==='failed'||run.state==='interrupted'?'error':'info'} title={(labels[run.state]??run.state)+' · '+run.phase} description={run.errors?.join('、')}/>
  <p>{run.historical?'历史报告 · ':''}{run.version} {run.started} {run.end&&'至 '+run.end} {run.id&&' · '+run.id}</p>
  {run.previous&&<p>上次任务 {run.previous.id} · {labels[run.previous.state]}</p>}
@@ -94,7 +94,7 @@ export function Regression({hosts}:{hosts:Host[]}){
  </div>)}
  {r.browser&&<div>Chrome {r.browser.state==='passed'?'通过':r.browser.reason||'检查中'} · 等待入口 {r.browser.readySeconds??'待查'} 秒 · {r.browser.screenshot}
  <GraphicsStats stats={r.browser.system}/>
- {r.browser.gpuWatch&&<div>GPU 日志覆盖 {r.browser.gpuWatch.samples.filter(s=>s.covered).length} / {r.browser.gpuWatch.samples.length} · 进程与图形异常 {r.browser.gpuWatch.events.length} 条</div>}
+ {r.browser.gpuWatch&&<div>GPU 日志覆盖 {r.browser.gpuWatch.samples.filter(s=>s.covered).length} / {r.browser.gpuWatch.samples.length} · Chrome 图形事件 {r.browser.gpuWatch.events.length} 条 · 未归属 {r.browser.gpuWatch.unattributed?.length??0} 条</div>}
  {r.browser.presentation&&<div>WebGL 上下文组合通过 {r.browser.presentation.filter(s=>s.ok).length} / 16</div>}
  {r.browser.contexts?Object.entries(r.browser.contexts).map(([name,g])=><div key={name}>
  {name==='webgl2'?'WebGL 2':'WebGL 1'} 回读 {g.readState==='passed'?'通过':'未通过'} · 标准图差异 {g.readback.different??'待查'} 像素 · 重绘差异 {g.readback.changed??'待查'} 通道 · 单像素对照 {g.readback.control??'待查'} / 1 · 纹理上限 {g.readback.maxTexture??'待查'} · PNG {g.pngState==='passed'?'通过':'未通过'} · {g.png.frames??0} 帧 · 差异 {g.png.mismatches??'待查'} 通道

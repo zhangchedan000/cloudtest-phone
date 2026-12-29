@@ -88,6 +88,26 @@ class InstallTests(unittest.TestCase):
   self.assertEqual(d['attempts'][0]['outcome'],'timeout')
   self.assertEqual(d['installedSHA256'],APK)
 
+ def test_delayed_verification_observes_one_session(self):
+  m=dict(name='qa',id='123456789abc',result={'warnings':[]})
+  ins=self.ctx['QAInstall'](m)
+  flags=iter([[],['requested'],['confirmation'],['confirmation']])
+  ins.snapshot=lambda attempt,reason:dict(verification=next(flags))
+  seen=[]
+  def result(timeout=None):
+   if len(seen)==4:return 'Success'
+   seen.append(timeout)
+   raise concurrent.futures.TimeoutError()
+  calls=[]
+  def decline(pending):
+   calls.append(True)
+   ins.report['sampleUpload']='decline-requested'
+  ins.decline_sample_upload=decline
+  pending=SimpleNamespace(done=lambda:False,result=result)
+  self.assertEqual(ins.observe_commit(pending,{}),'Success')
+  self.assertEqual(seen,[20,10,10,10])
+  self.assertEqual(calls,[True])
+
  def test_active_finishes_without_duplicate(self):
   self.session=SESSION.format(' Session 17:\n   appPackageName=test.qphone.qa')
   self.packages=[BASE,INSTALLED]

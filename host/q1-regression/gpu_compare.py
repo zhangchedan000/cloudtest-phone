@@ -291,7 +291,8 @@ def verify(rep,out):
             require(grid=='not-applicable' if board else grid in ('passed','unavailable'),'校准分支不匹配')
             if board:
                 family=f['boardDriver']['family'].lower()
-                require(f['boardDriver']['verified'] and family in f['plainGraphics']['renderer'].lower(),
+                require(f['boardDriver']['verified'] and family and re.search(
+                        r'(?<![a-z0-9])'+re.escape(family)+r'(?![a-z0-9])',f['plainGraphics']['renderer'],re.I),
                         '普通 APK 未使用板载 GPU')
             elif name=='restored':
                 require(f['plainGraphics']['renderer']==base['plainGraphics']['renderer']
