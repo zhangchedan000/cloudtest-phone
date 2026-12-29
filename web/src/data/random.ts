@@ -40,7 +40,7 @@ function randomUuid(): string {
 
 /** 内核版本号：跟机型出厂安卓版本对应的 GKI 格式，例如 5.10.198-android12-9-g<12位哈希>。 */
 function randomKernel(model?: DeviceModel): string {
-  const shipped = model?.androidVersions[0] ?? 12
+  const shipped = model?.androidVersions?.[0] ?? 12
   const base = shipped >= 14 ? `6.1.${int(57, 118)}-android14-11` : shipped >= 13 ? `5.15.${int(94, 153)}-android13-8` : `5.10.${int(160, 218)}-android12-9`
   return `${base}-g${hex(12)}`
 }

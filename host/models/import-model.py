@@ -939,7 +939,10 @@ def reconcile_hardware(j, v):
     for key in ("features", "sensors", "androidVersions"):
         entries = j.get(key)
         if entries is None:
-            j.pop(key, None)
+            if key == "androidVersions":
+                j[key] = []  # Unknown capture versions, independent of validation targets.
+            else:
+                j.pop(key, None)
             continue
         if not isinstance(entries, list):
             raise ValueError(f"{key} 必须为列表")

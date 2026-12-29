@@ -60,15 +60,17 @@ class Checks(unittest.TestCase):
   try:import gpu_compare
   finally:sys.path.pop(0)
   self.ctx.update(mode='full',compare_gpu=True,gpu_compare=gpu_compare,folder=P.cwd(),rep={'warnings':[]})
-  rows=[dict(id='ref',androidVersions=[15,16])]
+  rows=[dict(id='ref',androidVersions=[15,16],q1GpuModes=['default','board'])]
   for version in (15,16):
    for index in (0,1,2,3):
     model='future-%d-%d'%(version,index)
     path=P(model+'.json')
     path.write_text('{}')
     os.utime(path,(100+index,100+index))
-    rows.append(dict(id=model,local=True,androidVersions=[version],q1Validation=dict(targets=[version],blocked=index==3)))
+    rows.append(dict(id=model,local=True,androidVersions=[version],q1Validation=dict(targets=[version],blocked=index==3),q1GpuModes=['default','board']))
+  rows.append(dict(id='board-only',androidVersions=[15,16],q1GpuModes=['board']))
   batches=self.ctx['select'](rows)
+  self.assertEqual(self.ctx['rep']['gpuSkipped'][0]['model'],'board-only')
   for i,v in enumerate((15,16)):
    self.assertEqual([b[i]['model'] for b in batches],['ref','future-%d-2'%v,'future-%d-1'%v])
   with self.assertRaises(RuntimeError):self.ctx['select'](rows[:2])

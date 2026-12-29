@@ -7,6 +7,12 @@ imp = runpy.run_path(str(Path(__file__).with_name('import-model.py')))
 
 
 class StoreTargets(unittest.TestCase):
+    def test_unknown_versions(self):
+        for p in ({}, {"androidVersions": None}, {"androidVersions": []}):
+            imp["reconcile_hardware"](p, {})
+            self.assertEqual(p["androidVersions"], [])
+            self.assertEqual(imp["store_targets"](p), [15, 16])
+
     def test_cross_version(self):
         for version, targets in [(14,[15,16]),(15,[15,16]),(16,[16]),(17,[])]:
             p = dict(id='sample', androidVersions=[version], values={'resolution':dict(w=0,h=2000)})

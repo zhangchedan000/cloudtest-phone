@@ -162,6 +162,14 @@ func optionalInstall(it preinstallItem) string {
 	}
 	return ""
 }
+
+// Keep the shared v2 key readable by older agents. The Play overlay must
+// never become the last digest for the shared 4.8.4 package.
+func auroraV2(digest string) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%q:%s\n", auroraName, digest)))
+	return fmt.Sprintf("v2:%x %x", auroraName, sum)
+}
+
 func (s *Service) installDefaults(ctx context.Context, id string, storeEdition bool, notes *[]string) (installed, problems []string) {
 	items, err := s.preinstallItemsFor(storeEdition)
 	if err != nil {
@@ -173,7 +181,10 @@ func (s *Service) installDefaults(ctx context.Context, id string, storeEdition b
 	name := containerName(id)
 	done, err := s.run.Run(ctx, "docker", "exec", name, "cat", preinstallMarker)
 	if err != nil {
-		// 没有记录文件 = 一个都没装过（出错时输出里是 "No such file" 的报错，不能当成记录，否则会误判成不是新手机）
+		// A transient exec/read error is not evidence of a fresh phone.
+		if storeEdition && strings.TrimSpace(done) != "cat: "+preinstallMarker+": No such file or directory" {
+			return nil, []string{"无法读取预装记录，已跳过预装，下次开机重试"}
+		}
 		done = ""
 	}
 	last := map[string]string{}
@@ -189,15 +200,29 @@ func (s *Service) installDefaults(ctx context.Context, id string, storeEdition b
 	}
 	var restoreVerifier func()
 	for _, it := range items {
+		prev := last[strings.Fields(it.key)[0]]
+		if storeEdition && it.name == auroraName && (it.auroraUpdate || it.singleSHA == aurora484) {
+			shared, overlay := auroraV2(aurora484), auroraV2(aurora486)
+			play := "play:" + overlay
+			applied := last[strings.Fields(play)[0]] == play
+			// One append for both records. Also migrate earlier candidates that
+			// wrote the 4.8.6 digest into the shared namespace.
+			it.key = shared + "\n" + play
+			if prev == overlay || (applied && prev != shared) {
+				mark(it)
+				applied = true
+			}
+			if it.auroraUpdate && applied {
+				continue
+			}
+		}
 		if storeEdition && it.name == auroraName && it.singleSHA == aurora484 {
-			// Never install the vulnerable shared version as a fallback. Leave
-			// the marker intact so an upgrade can be retried on the next boot.
+			// Never install the shared version as a fallback.
 			if notes != nil {
 				*notes = append(*notes, "Aurora 4.8.6 专用包缺失或校验失败，已跳过旧版，下次开机重试")
 			}
 			continue
 		}
-		prev := last[strings.Fields(it.key)[0]]
 		if prev == it.key {
 			continue
 		}

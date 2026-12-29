@@ -10,7 +10,8 @@ EVENTS = {
     'reinit': r'Reinitialized the GPU process after a crash',
     'invalid': r'GPU state invalid after',
     'deviceLost': r'VK_ERROR_DEVICE_LOST',
-    'childDied': r'am_(?:proc_died|crash).*com\.android\.chrome:privileged_process',
+    'childDied': (r'^\s*\d+\.\d+\s+(?:\S+\s+)?\d+\s+\d+\s+[A-Z]\s+am_(?:proc_died|crash)\s*:\s*'
+                  r'\[\s*\d+\s*,\s*\d+\s*,\s*com\.android\.chrome:privileged_process\d*(?=,|\])'),
 }
 
 
@@ -23,7 +24,7 @@ def events(log):
                 code = re.search(r'exit_code=(-?\d+)', line)
                 origin = re.match(r'\s*\d+\.\d+\s+(?:(?:\S+)\s+)?(\d+)\s+\d+\s+[A-Z]\s+([^:\s]+)',line)
                 pid = origin[1] if origin else None
-                chrome = bool(re.search(r'\bcom\.android\.chrome(?:[:\s,]|$)',line))
+                chrome = kind == 'childDied'
                 rows.append(dict(kind=kind, epoch=stamp[1] if stamp else None, pid=pid,
                                  source='chrome' if chrome else ('unmatched' if pid else 'unknown'),
                                  code=int(code[1]) if code else None))

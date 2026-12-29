@@ -63,6 +63,14 @@ class GpuWatchTests(unittest.TestCase):
         self.assertTrue(gpu.healthy(self.frame))
         self.assertEqual([e['pid'] for e in self.frame['gpuWatch']['unattributed']],['777',None])
 
+    def test_mentions_are_not_process_identity(self):
+        self.log+='\n101.750 900 901 E OtherApp: VK_ERROR_DEVICE_LOST while sharing with com.android.chrome'
+        self.log+='\n101.800 123 456 I am_crash: [0,41,other.app,0,com.android.chrome:privileged_process0]'
+        self.log+='\n101.900 900 901 I OtherApp: am_proc_died: [0,41,com.android.chrome:privileged_process0,0,0]'
+        self.collect()
+        self.assertTrue(gpu.healthy(self.frame))
+        self.assertEqual([e['pid'] for e in self.frame['gpuWatch']['unattributed']],['900'])
+
     def test_chrome_exit_before_first_sample(self):
         self.log+='\n101.750 123 456 I am_proc_died: [0,41,com.android.chrome:privileged_process0,0,0]'
         self.collect()

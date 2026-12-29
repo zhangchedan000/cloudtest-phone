@@ -11,6 +11,15 @@ const codes = (phone: Phone, overrides: Partial<Parameters<typeof checkPhone>[0]
   checkPhone({ phone, model: model(phone.modelId), proxy: proxy(phone.proxyId), host: host(phone.hostId), others: phones, ...overrides }).map((i) => i.code)
 
 describe('一致性检查', () => {
+  it.each([15, 16])('Android %i 缺少采集版本也能检查新档案', (androidVersion) => {
+    for (const androidVersions of [undefined, null, []]) {
+      const imported = { ...model('poco-x4-gt')!, androidVersions: androidVersions as number[] }
+      const issues = codes({ ...phones[0], androidVersion, gapps: true }, { model: imported })
+      expect(issues).toContain('android-version-unknown')
+      expect(issues).not.toContain('android-version')
+    }
+  })
+
   it.each([15, 16])('Android %i 商店版按实际板载模式校验新机型', (androidVersion) => {
     const phone = { ...phones[0], androidVersion, gapps: true, boardGpu: true }
     const board = { ...host('rk3588-01')!, boardGpuAvailable: true }

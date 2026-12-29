@@ -165,6 +165,9 @@ func readModels(fsys fs.FS, dir string, strict bool) ([]Model, error) {
 			}
 			continue
 		}
+		if m.AndroidVersions == nil {
+			m.AndroidVersions = []int{}
+		}
 		m.Raw = data
 		if !strict {
 			m.Reference = nil
@@ -176,6 +179,7 @@ func readModels(fsys fs.FS, dir string, strict bool) ([]Model, error) {
 			if m.Validation != nil {
 				public["q1Validation"], _ = json.Marshal(m.Validation)
 			}
+			public["androidVersions"], _ = json.Marshal(m.AndroidVersions)
 			public["local"], _ = json.Marshal(!strict)
 			if m.Reference != nil {
 				public["storeReference"], _ = json.Marshal(m.Reference)

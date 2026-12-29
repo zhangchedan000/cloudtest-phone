@@ -34,12 +34,12 @@ export function ModelsPage() {
   const [serverId, setServerId] = useState(LOCAL)
 
   const gpus = useMemo(() => new Set(ws.hosts.filter((h) => h.online && h.gpuFamily !== 'software').map((h) => h.gpuFamily)), [ws.hosts])
-  const versions = useMemo(() => [...new Set(ws.models.flatMap((m) => m.androidVersions))].sort((a, b) => a - b), [ws.models])
+  const versions = useMemo(() => [...new Set(ws.models.flatMap((m) => m.androidVersions ?? []))].sort((a, b) => a - b), [ws.models])
   const inUse = (m: DeviceModel) => ws.phones.filter((p) => p.modelId === m.id).length
   const tierOf = (m: DeviceModel) => m.tier ?? 'consistent'
 
   const list = ws.models.filter((m) => {
-    if (android && !m.androidVersions.includes(android)) return false
+    if (android && !m.androidVersions?.includes(android)) return false
     if (tier && tierOf(m) !== tier) return false
     if (source === 'builtin' && m.local) return false
     if (source === 'local' && !m.local) return false
@@ -130,8 +130,8 @@ export function ModelsPage() {
                 : <Tooltip title="还没有这款的真机 CPU 目录：/sys/devices/system/cpu 是板子的（RK3588）"><Tag>板子的</Tag></Tooltip>
           },
           {
-            title: '安卓', key: 'android', width: 130, sortValue: (m) => Math.max(0, ...m.androidVersions),
-            render: (_, m) => <Space size={2} wrap>{m.androidVersions.map((v) => (
+            title: '安卓', key: 'android', width: 130, sortValue: (m) => Math.max(0, ...(m.androidVersions ?? [])),
+            render: (_, m) => !m.androidVersions?.length ? <Tag>未记录</Tag> : <Space size={2} wrap>{m.androidVersions.map((v) => (
               <Tooltip key={v} title={m.fingerprints?.[String(v)] ? `真机指纹：${m.fingerprints[String(v)]}` : '这个版本没有真机指纹：开机后指纹带 eng.* 字样'}>
                 <Tag color={m.fingerprints?.[String(v)] ? 'default' : 'warning'}>{v}</Tag>
               </Tooltip>

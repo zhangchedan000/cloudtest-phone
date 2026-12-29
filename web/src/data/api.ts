@@ -231,7 +231,10 @@ export const api = {
   updateGroup: (group: Group, sid?: string) => call<Group>('PUT', `/groups/${group.id}`, group, sid),
   deleteGroup: (id: string, sid?: string) => call('DELETE', `/groups/${id}`, undefined, sid),
   /** 机型库（内置 + 本地导入的）。 */
-  models: (sid?: string) => call<DeviceModel[]>('GET', '/models', undefined, sid),
+  models: async (sid?: string) => {
+    const models = await call<DeviceModel[]>('GET', '/models', undefined, sid)
+    return models.map(m => ({ ...m, androidVersions: m.androidVersions ?? [] }))
+  },
   /** 重新读本地机型库（手动往 <数据目录>/models 放了档案之后）。 */
   reloadModels: (sid?: string) => call<{ builtin: number; local: number }>('POST', '/models/reload', undefined, sid),
   /** 别的服务器（只在本机上管）。 */

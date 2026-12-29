@@ -992,7 +992,7 @@ func (s *Service) Check(p store.Phone, st store.State) []Issue {
 	} else if s.cfg.GPUFamily != "software" && m.GPUFamily != s.cfg.GPUFamily {
 		if s.boardGraphics(p) {
 			issues = append(issues, Issue{"warning", "board-gpu", fmt.Sprintf("档案显卡 %s，当前使用板载显卡 %s。", m.GPUFamily, s.cfg.GPUFamily)})
-		} else if m.Disguised() && m.GPU != nil && m.GPU.Renderer != "" {
+		} else if m.hasRenderer() {
 			issues = append(issues, Issue{"warning", "gpu-disguised", fmt.Sprintf("伪装档：显卡名对外报 %s（实际是 %s）。GL 和 Vulkan 的显卡名 / 厂商都已照真机报（阶段2），但 Vulkan driverVersion、扩展列表、OpenCL、渲染结果、跑分底层还是板子的 Mali，深度检测仍会露馅。", m.GPU.Renderer, s.cfg.GPUFamily)})
 		} else {
 			issues = append(issues, Issue{"error", "gpu-mismatch", fmt.Sprintf("机型显卡 %s 和机器显卡 %s 对不上。", m.GPUFamily, s.cfg.GPUFamily)})

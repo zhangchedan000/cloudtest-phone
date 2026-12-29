@@ -271,7 +271,7 @@ class Diagnostics(unittest.TestCase):
     def fake(m,*args,**kw):
      if 'stat -c' in args[2]:return trace
      if 'lastanr' in args[2]:return 'ANR in test.qphone.qa\nPID: 731\nReason: Input timeout\n'
-     return 'boot=1\n'+event+'\nQ1_SCAN_OK'
+     return 'boot=1\n'+event+'\nQ1_EVENTS_OK\nQ1_SCAN_OK'
     cmd=fake;agent=fake
     w=m['watch']=Watch(m,time.monotonic());w.thread.start()
     w.scan();w.scan()
@@ -297,17 +297,58 @@ class Diagnostics(unittest.TestCase):
    r=dict(profileSHA256='def',errors=[],warnings=[])
    m=dict(board=board,name='qa',model='new',image='image',result=r,os=16)
    owned=lambda _:dict(status='starting')
-   cmd=lambda *a,**kw:'boot=0\nQ1_SCAN_OK'
+   cmd=lambda *a,**kw:'boot=0\nQ1_EVENTS_OK\nQ1_SCAN_OK'
    w=m['watch']=Watch(m,time.monotonic());w.thread.start()
    self.assertTrue(w.scan())
    self.assertIn('firstLogScan',read(out/w.d['file'])['stages'])
    self.assertNotIn('android',w.d['stages'])
    owned=lambda _:dict(status='running',gmsInit={'boot':'now'})
-   cmd=lambda *a,**kw:'boot=1\nQ1_SCAN_OK'
+   cmd=lambda *a,**kw:'boot=1\nQ1_EVENTS_OK\nQ1_SCAN_OK'
    finish_watch(m);board.close()
    self.assertEqual(w.d['run'],'now')
    self.assertIn('android',w.d['stages'])
    self.assertFalse(r['errors'])
+ def test_fatal_privacy_and_pid(self):
+  raw='''100.001 30 31 E AndroidRuntime: FATAL EXCEPTION: token=secret
+100.002 30 31 E AndroidRuntime: Process: bad.app, PID: 33
+100.003 40 41 F libc    : Fatal signal 11 (SIGSEGV) in tid 41 (render), pid 40 (org.test:gpu)
+100.004 30 31 E AndroidRuntime: Process: test.app, PID: 30'''
+  self.assertEqual(fatal_events(raw,101),[])
+  events=fatal_events(raw,100)
+  self.assertEqual([e['process'] for e in events],['test.app','org.test:gpu'])
+  self.assertEqual(events[1]['signal'],11)
+  self.assertNotIn('secret',str(events))
+  self.assertEqual(fatal_events(raw.rsplit('\n',1)[0],100)[0]['process'],'unknown')
+
+ def test_fatal_only(self):
+  from unittest.mock import patch
+  for v in (15,16):
+   for known in (True,False):
+    with tempfile.TemporaryDirectory(dir='.') as td,patch.dict(globals(),dict(out=P(td),rep={'warnings':[]})):
+     from types import SimpleNamespace
+     board=SimpleNamespace(path=P('log'),elapsed=lambda:0,rows=[])
+     r=dict(profileSHA256='x',errors=[],warnings=[],bootPeaks={'now':dict(fatal=1)})
+     m=dict(board=board,name='qa',model='future',image='image',result=r,os=v)
+     w=Watch(m,time.monotonic());w.thread.start()
+     stamp=w.d['epoch']+1
+     lines=f'{stamp:.3f} 90 91 E AndroidRuntime: FATAL EXCEPTION: main\n{stamp:.3f} 90 91 E AndroidRuntime: Process: test.app, PID: 90' if known else ''
+     with patch.dict(globals(),dict(owned=lambda m:dict(status='running',gmsInit={'boot':'now'}),cmd=lambda *a,**kw:'boot=1\nQ1_EVENTS_OK\n'+lines+'\nQ1_SCAN_OK')):
+      w.scan();w.scan();w.close()
+     self.assertEqual(len(w.d['fatalEvents']),int(known))
+     self.assertEqual(w.d['crashComplete'],known)
+     self.assertTrue(r['errors'])
+
+ def test_board_only_auto_selection(self):
+  from unittest.mock import patch
+  p=dict(id='future',q1Validation=dict(targets=[15,16]),q1GpuModes=['board'])
+  with patch.dict(globals(),dict(mode='newest',rep={'warnings':[]},compare_gpu=False)):
+   selected=select([p,dict(p,id='z',q1GpuModes=[])])[0]
+   self.assertEqual([(m['os'],m['boardGpu']) for m in selected],[(15,True),(16,True)])
+   self.assertFalse(select([dict(p,q1GpuModes=['default','board'])])[0][0]['boardGpu'])
+  with patch.dict(globals(),dict(mode='full',rep={'warnings':[]},compare_gpu=True)):
+   with self.assertRaises(RuntimeError):select([p])
+   self.assertEqual(rep['gpuSkipped'][0]['modes'],['board'])
+
  def test_new_catalog(self):
   global folder,rep,mode
   mode='full';rep={'warnings':[]}

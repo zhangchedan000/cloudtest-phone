@@ -16,6 +16,23 @@ func (s *Service) boardGraphics(p store.Phone) bool {
 	return p.BoardGPU && s.canUseBoardGPU(p)
 }
 
+func (m Model) hasRenderer() bool {
+	return m.Disguised() && m.GPU != nil && m.GPU.Renderer != ""
+}
+
+// StoreGPUModes is computed on this host, never trusted from a profile.
+// Validation targets and available images constrain Android versions separately.
+func (s *Service) StoreGPUModes(m Model) []string {
+	modes := []string{}
+	if s.cfg.GPUFamily == "software" || m.GPUFamily == s.cfg.GPUFamily || m.hasRenderer() {
+		modes = append(modes, "default")
+	}
+	if s.cfg.GPUMode == "host" {
+		modes = append(modes, "board")
+	}
+	return modes
+}
+
 // Keep display HAL bindings and the shared catalog intact. Only the runtime
 // EGL, Vulkan, device node and GPU info paths consume this read-only view.
 func (s *Service) graphicsModel(p store.Phone) *Model {

@@ -162,6 +162,10 @@ def select(catalog=None):
    versions=j.get('androidVersions') or []
    if f is not None and not f.is_file():raise ValueError('profile')
    if (f is not None and ident!=f.stem) or (j.get("q1Validation") or {}).get("blocked"):continue
+   modes=j.get('q1GpuModes',['default'])
+   if not modes or (globals().get('compare_gpu') and not {'default','board'}.issubset(modes)):
+    rep.setdefault('gpuSkipped',[]).append(dict(model=ident,modes=modes,reason='无可用模式' if not modes else '不支持双模式对照'))
+    continue
    ts={s['type'] for s in j.get('sensors') or []}
    fs={x.split('=')[0] for x in j.get('features') or []}
    for v in (15,16):
@@ -169,7 +173,7 @@ def select(catalog=None):
     allowed=(j.get('q1Validation') or {}).get('targets')
     if v<min(versions,default=0) or (allowed is not None and v not in allowed):continue
     if not native and (mode!='full' or globals().get('compare_gpu')) and allowed is None:continue
-    by[v].append(dict(model=ident,os=v,graphicsProfile={k:j.get(k) for k in ('gpuFamily','gpu')},path=f,mtime=f.stat().st_mtime_ns if f else 0,native=native,builtin=f is None,nfc='android.hardware.nfc' in fs,cam=len(j.get('cameras') or []),mics=len((j.get('audio') or {}).get('microphones') or []),hinge=36 in ts,steps=bool({18,19}&ts or {'android.hardware.sensor.stepcounter','android.hardware.sensor.stepdetector'}&fs),types=len(ts),features=bool(fs)))
+    by[v].append(dict(model=ident,os=v,gpuModes=modes,boardGpu='default' not in modes,graphicsProfile={k:j.get(k) for k in ('gpuFamily','gpu')},path=f,mtime=f.stat().st_mtime_ns if f else 0,native=native,builtin=f is None,nfc='android.hardware.nfc' in fs,cam=len(j.get('cameras') or []),mics=len((j.get('audio') or {}).get('microphones') or []),hinge=36 in ts,steps=bool({18,19}&ts or {'android.hardware.sensor.stepcounter','android.hardware.sensor.stepdetector'}&fs),types=len(ts),features=bool(fs)))
   except Exception:skipped+=1
  if skipped:rep['warnings'].append('跳过无法解析的档案 '+str(skipped))
  def pick(a):
@@ -314,6 +318,32 @@ def context_for(m,event):
    if event.get('activityReason'):break
  event['missing']=[v for k,v in [('main','未取得匹配的主线程栈'),('activityReason','未取得匹配的系统原因摘要')] if not event.get(k)]
 
+def fatal_events(raw,start):
+ # A process line is evidence only for the same emitting PID and recent fatal.
+ pending={};events=[]
+ for line in raw.splitlines():
+  hit=re.match(r'^\s*(\d+\.\d+)\s+(?:\S+\s+)?(\d+)\s+\d+\s+[FE]\s+(\S+?)\s*:\s*(.*)$',line)
+  if not hit:continue
+  epoch,pid,tag,msg=hit.groups()
+  epoch=float(epoch);pid=int(pid)
+  if epoch<start:continue
+  if tag=='AndroidRuntime' and msg.startswith('FATAL EXCEPTION:'):
+   event=dict(kind='java',epoch=epoch,pid=pid,process='unknown')
+   pending[pid]=event
+   events.append(event)
+  elif tag=='AndroidRuntime' and pid in pending:
+   proc=re.fullmatch(r'Process: ([\w.$:-]{1,180}), PID: (\d+)',msg)
+   if proc and int(proc[2])==pid and 0<=epoch-pending[pid]['epoch']<=3:
+    pending.pop(pid)['process']=proc[1]
+  elif tag=='libc' and msg.startswith('Fatal signal '):
+   event=dict(kind='native',epoch=epoch,pid=pid,process='unknown')
+   signal=re.match(r'Fatal signal (\d{1,3})\b',msg)
+   if signal:event['signal']=int(signal[1])
+   proc=re.search(r'\bpid (\d+) \(([\w.$:-]{1,180})\)',msg)
+   if proc and int(proc[1])==pid:event['process']=proc[2]
+   events.append(event)
+ return events
+
 class Watch:
  def __init__(self,m,start):
   self.m=m; self.board=m['board'];self.start=start
@@ -321,7 +351,7 @@ class Watch:
   current=m['result'].setdefault('diagnostics',[])
   self.d=dict(file=m['name']+'-boot%d.json'%(len(current)+1),board=self.board.path.name,
               os=m['os'],model=m['model'],image=m['image'],profileSHA256=m['result']['profileSHA256'],
-              start=self.board.elapsed(),epoch=round(time.time(),3),samples=0,missed=0,events=[],stages={},missing=[])
+              start=self.board.elapsed(),epoch=round(time.time(),3),samples=0,missed=0,events=[],fatalEvents=[],crashSamples=0,stages={},missing=[])
   current.append(self.d)
   self.io=threading.Lock()
   self.thread=threading.Thread(target=self.watch,daemon=True)
@@ -347,11 +377,22 @@ class Watch:
     self.warn('启动编号已变化');return False
    d['run']=init['boot']
   # No user logs or whole trace files are written to the report.
-  script='echo boot=$(getprop sys.boot_completed); logcat -b events -d -v epoch -s am_anr:V am_crash:V "*:S" 2>/dev/null && echo Q1_SCAN_OK'
+  script='echo boot=$(getprop sys.boot_completed); logcat -b events -d -v epoch -s am_anr:V am_crash:V "*:S" 2>/dev/null && echo Q1_EVENTS_OK && logcat -b crash -d -v epoch -t 800 2>/dev/null && echo Q1_SCAN_OK'
   raw=cmd(self.m,'sh','-c',script,timeout=8)
   if raw.startswith('boot=1'):self.mark('android')
-  if not raw.endswith('Q1_SCAN_OK'):
+  events,split,crash=raw.partition('\nQ1_EVENTS_OK\n')
+  if not split or not crash.endswith('Q1_SCAN_OK'):
    d['missed']+=1;return False
+  d['crashSamples']+=1
+  for event in fatal_events(crash,d['epoch']):
+   prev=next((e for e in d['fatalEvents'] if (e['epoch'],e['pid'],e['kind'])==(event['epoch'],event['pid'],event['kind'])),None)
+   if prev:
+    if event['process']!='unknown':prev.update(event)
+   elif len(d['fatalEvents'])<12:
+    d['fatalEvents'].append(event)
+    self.persist()
+   else:self.warn('致命异常超过 12 条')
+  raw=events
   d['samples']+=1
   if d['samples']==1:
    self.mark('firstLogScan');self.persist()
@@ -396,6 +437,15 @@ class Watch:
    for k in ('cpuPct','ioWaitPct','cpusome','iosome','memorysome'):
     vals=[x[k] for x in window if k in x]
     if vals:d['loadSummary'][k]={'mean':round(sum(vals)/len(vals),2),'peak':max(vals)}
+  peak=r.get('bootPeaks',{}).get(d.get('run'),{})
+  for key in ('fatal','anr','crashes'):
+   d[key]=max(d.get(key,0),peak.get(key,0))
+  if d['fatal']>len(d['fatalEvents']):self.warn('致命异常计数高于已提取记录，进程未知')
+  for e in d['fatalEvents']:
+   if e['process']=='unknown':self.warn('致命异常缺少匹配的进程记录')
+   r['errors'].append('fatal '+e['kind']+' '+e['process'])
+  d['crashComplete']=bool(d['crashSamples'] and not self.thread.is_alive() and
+    d['fatal']<=len(d['fatalEvents']) and all(e['process']!='unknown' for e in d['fatalEvents']) and not d['missing'])
   if not d['samples']:self.warn('未读取到事件缓冲区')
   for k,tag in [('anr','am_anr'),('crashes','am_crash')]:
    if d.get(k,0)>sum(e['kind']==tag for e in d['events']):self.warn(tag+' 计数高于已提取记录')
@@ -542,7 +592,7 @@ def boot(m):
    net=p.get('net') or {}
    if net.get('ok') and net.get('boot')==i['boot']:w.mark('net')
    status=p.get('storeHealth') or {}
-   for k in ('anr','crashes'):
+   for k in ('anr','crashes','fatal'):
     w.d[k]=max(w.d.get(k,0),status.get(k,0))
    if status.get('samples'):w.mark('health')
   if p['status']=='running' and (p.get('settings') or {}).get('state')=='applied' and (p.get('gmsInit') or {}).get('state')=='complete' and m.get('activeBoot') and i.get('boot')==m['activeBoot'] and (p.get('storeHealth') or {}).get('samples',0)>=2 and (p.get('storeHealth') or {}).get('state') in ('ok','notice') and (p.get('net') or {}).get('ok'):break
@@ -1161,19 +1211,22 @@ def perform(batch,idx,scenario=''):
    r['profileSHA256']=source_hash(m)
    r['profileSource']='builtin' if m['builtin'] else 'local'
    r['crossVersion']=not m['native']
+   r.update(gpuModes=m['gpuModes'],initialGpu='board' if m['boardGpu'] else 'default')
+   if m['boardGpu']:r['warnings'].append('该档案仅支持板载 GPU，默认模式不适用')
    if not m['native']:r['warnings'].append('跨版本档案，按实际运行版本验收')
    if mode=='startup':
     require(all(x['profileSHA256']==r['profileSHA256'] for x in rep['rows'] if x['os']==v),'对照档案发生变化')
    r['image']=m['image']=run('docker','image','inspect','--format','{{.Id}}',sys.argv[3 if v==15 else 4])
    require(m['image'].startswith('sha256:'),'镜像不可用')
    m['name']='R6QA-'+key+'-'+str(v)+'-'+str(len(records)+1 if mode=='six' else idx)
-   body=dict(modelId=m['model'],name=m['name'],androidVersion=v,gapps=True,proxyId=x['id'])
+   body=dict(modelId=m['model'],name=m['name'],androidVersion=v,gapps=True,boardGpu=m['boardGpu'],proxyId=x['id'])
    intent=reserve(records,m)
    got=api('/phones',body);m['id']=got['id']
    require(re.fullmatch('[0-9a-f]{12}',m['id']) and all(z['id']!=m['id'] for z in base),'临时 ID 异常')
    intent['id']=m['id']
    intent['priorTrash']=[n for n in intent['priorTrash'] if n.startswith(m['id']+'-')]
-   write('owned.json',records);owned(m)
+   write('owned.json',records)
+   require(owned(m).get('boardGpu',False)==m['boardGpu'],'新建后图形模式不符')
   def failed():return any(m['result']['errors'] for m in ms)
   if mode in ('startup','six'):
    save('第 %d 组 · '%idx+scenario)
@@ -1262,7 +1315,9 @@ try:
    probe=runpy.run_path(str(P(__file__).resolve().with_name('web_qa.py')))
    probe['web_qa'].__globals__.update({k:globals()[k] for k in ('owned','agent','api','run','require','clean','root','out','err')})
    web_qa=probe['web_qa']
-  selected=select(api('/models'))
+  catalog=api('/models')
+  require(all('q1GpuModes' in j for j in catalog),'缺少当前管家的机型图形能力')
+  selected=select(catalog)
   if mode=='six':
    perform([m for batch in selected for m in batch],1,'双版各三台并发')
   elif mode=='startup':

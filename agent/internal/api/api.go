@@ -440,7 +440,13 @@ func (s *Server) fields(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) models(w http.ResponseWriter, _ *http.Request) {
 	raws := make([]json.RawMessage, 0)
 	for _, m := range s.svc.Models() {
-		raws = append(raws, m.Raw)
+		var profile map[string]json.RawMessage
+		if json.Unmarshal(m.Raw, &profile) != nil || profile == nil {
+			continue
+		}
+		profile["q1GpuModes"], _ = json.Marshal(s.svc.StoreGPUModes(m))
+		raw, _ := json.Marshal(profile)
+		raws = append(raws, raw)
 	}
 	writeJSON(w, http.StatusOK, raws)
 }

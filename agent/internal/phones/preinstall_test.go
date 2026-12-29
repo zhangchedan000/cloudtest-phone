@@ -241,9 +241,13 @@ func TestExplicitLegacyInstall(t *testing.T) {
 type auroraMarkerRunner struct {
 	markerRunner
 	current string
+	readErr bool
 }
 
 func (r *auroraMarkerRunner) Run(ctx context.Context, name string, args ...string) (string, error) {
+	if r.readErr && len(args) >= 4 && args[2] == "cat" && args[3] == preinstallMarker {
+		return "permission denied", errors.New("read failed")
+	}
 	if len(args) == 5 && args[4] == auroraInstalledSHA {
 		return r.current, nil
 	}
@@ -282,6 +286,7 @@ func TestAuroraPlayOverlay(t *testing.T) {
 		previous, installed string
 		want                int
 	}{
+		{store[0].key, "absent", 0}, {store[0].key, aurora486, 0},
 		{"", "absent", 1}, {"", aurora486, 0}, {"", "another-build", 0},
 		{legacy[0].key, aurora484, 1}, {legacy[0].legacy, aurora484, 1},
 		{legacy[0].key, "absent", 0}, {legacy[0].key, "another-build", 0}, {legacy[0].key, aurora486, 0},
@@ -297,6 +302,28 @@ func TestAuroraPlayOverlay(t *testing.T) {
 				t.Fatal(tc, probs, r.installs)
 			}
 		}
+		// Exercise the v2 shared package reader that the old agent uses.
+		if !strings.HasSuffix(r.marker, legacy[0].key+"\nplay:"+store[0].key+"\n") {
+			t.Fatal("missing rollback baseline", tc, r.marker)
+		}
+		before := r.marker
+		for _, play := range []bool{false, true} {
+			_, probs := s.installDefaults(context.Background(), "a", play, nil)
+			if len(probs) != 0 || r.installs != tc.want || r.marker != before {
+				t.Fatal("rollback/re-entry", tc, probs, r.installs)
+			}
+		}
+	}
+	r := &auroraMarkerRunner{current: "absent", readErr: true}
+	r.marker = legacy[0].key + "\n"
+	s.run = r
+	before := r.marker
+	if _, probs := s.installDefaults(context.Background(), "a", true, nil); len(probs) == 0 || r.installs != 0 || r.marker != before {
+		t.Fatal("read error must not reinstall or mark", probs, r.installs)
+	}
+	r.readErr = false
+	if _, probs := s.installDefaults(context.Background(), "a", true, nil); len(probs) != 0 || r.installs != 0 {
+		t.Fatal("lost opt-out on retry", probs, r.installs)
 	}
 	s.cfg.GappsImages = map[int]string{15: "a", 16: "b"}
 	overlay := store[0].files[0]
@@ -313,7 +340,7 @@ func TestAuroraPlayOverlay(t *testing.T) {
 		s.run = r
 		var notes []string
 		_, fail := s.installDefaults(context.Background(), "a", true, &notes)
-		if len(fail) != 0 || len(notes) != 1 || r.installs != 0 || r.marker != store[0].key+"\n" {
+		if len(fail) != 0 || len(notes) != 1 || r.installs != 0 || r.marker != store[0].key+"\n"+legacy[0].key+"\nplay:"+store[0].key+"\n" {
 			t.Fatal(fail, notes, r.installs)
 		}
 	}
