@@ -23,10 +23,20 @@ depend() {
 # 板子没有硬件时钟：开机时间是上次断电前记下的（踩坑 #280），断电几天就差几天。刚开机时先对一次时再启动，
 # 免得 HTTPS / 订阅拉取失败、日志时间错乱、手机带着旧时间开机（踩坑 #283）。对不上最多等 40 秒，照样启动（ntpd 服务会接着对）。
 # 开机超过 3 分钟就不等：平时重启 / 升级管家不用多花时间。
+# 一家一家试：busybox 的 ntpd -q 一次给几家时，有一家不通就整个失败（10 秒闹钟）。
 wait_clock() {
-  [ "$(cut -d. -f1 /proc/uptime)" -lt 180 ] || return 0
-  ( . /etc/conf.d/ntpd 2>/dev/null; timeout 40 ntpd -n -q ${NTPD_OPTS:--p ntp.aliyun.com} >/dev/null 2>&1 ) \
-    || ewarn "开机对时没成功，先启动（时间可能是旧的，联网后会自动对准）"
+  up=$(cut -d. -f1 /proc/uptime)
+  [ "$up" -lt 180 ] || return 0
+  end=$((up + 40))
+  peers=$(. /etc/conf.d/ntpd 2>/dev/null; echo "$NTPD_OPTS" | tr ' ' '\n' | sed -n '/^-p$/{n;p}')
+  while [ "$(cut -d. -f1 /proc/uptime)" -lt "$end" ]; do
+    for h in ${peers:-ntp.aliyun.com}; do
+      timeout 5 ntpd -n -q -p "$h" >/dev/null 2>&1 && return 0
+      [ "$(cut -d. -f1 /proc/uptime)" -lt "$end" ] || break
+    done
+    sleep 1
+  done
+  ewarn "开机对时没成功，先启动（时间可能是旧的，联网后会自动对准）"
   return 0
 }
 
