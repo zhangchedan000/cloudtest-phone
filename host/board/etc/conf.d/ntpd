@@ -1,0 +1,3 @@
+# 板子对时（踩坑 #283）。板子没有时钟芯片，断电后全靠联网对时；手机用的就是板子的时钟，差了手机里验证码会超时。
+# 写三家：一家连不上还有别家。
+NTPD_OPTS="-N -p ntp.aliyun.com -p ntp.tencent.com -p time.apple.com"

@@ -48,6 +48,7 @@ rc-service docker restart                   # 让 conf.d/docker 生效（去掉 
 | `etc/init.d/prism-phone-agent` | 管家主服务（supervise-daemon 守护，崩了自动拉起；启动前等时间同步、补 binder 设备和网络规则） |
 | `etc/conf.d/prism-phone-agent.example` | 管家启动参数 `PP_ARGS` 和令牌 `PP_TOKEN` 的模板。复制成 `/etc/conf.d/prism-phone-agent`、**chmod 600、改令牌** |
 | `etc/conf.d/docker` | Docker 只走本机 socket（原厂开着不加密的 `tcp://0.0.0.0:2375`，局域网谁都能拿 root） |
+| `etc/conf.d/ntpd` | 板子对时，配三家来源（没有时钟芯片，断电后全靠它，踩坑 #283） |
 | `etc/logrotate.d/prism-phone` | 管家 / mihomo / 风扇 / 小屏 / DC 日志超过 2M 就轮转（根分区只有 3.5G） |
 | `etc/sysctl.d/98-pp-scale.conf` | 多开余量：`pid_max`、inotify 上限（默认值到二十几台会碰顶） |
 | `etc/init.d/prism-phone-mihomo` | 网络模块 mihomo（配置 `config.yaml` 由管家自动生成，含代理订阅，**不进仓库**） |

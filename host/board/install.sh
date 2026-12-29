@@ -64,6 +64,7 @@ host/board/etc/init.d/prism-phone-oled:/etc/init.d/prism-phone-oled:755
 host/board/etc/init.d/prism-phone-mihomo:/etc/init.d/prism-phone-mihomo:755
 host/board/etc/init.d/prism-phone-ai-tunnel:/etc/init.d/prism-phone-ai-tunnel:755
 host/board/etc/conf.d/docker:/etc/conf.d/docker:644
+host/board/etc/conf.d/ntpd:/etc/conf.d/ntpd:644
 host/board/etc/conf.d/prism-phone-agent.example:/etc/conf.d/prism-phone-agent.example:644
 host/board/etc/conf.d/prism-phone-ai-tunnel.example:/etc/conf.d/prism-phone-ai-tunnel.example:644
 host/board/etc/logrotate.d/prism-phone:/etc/logrotate.d/prism-phone:644
@@ -362,6 +363,7 @@ if has /etc/conf.d/docker; then
   if [ "$running" = 0 ]; then rc-service docker restart; sleep 3
   else say "⚠ docker 配置改了，但有 $running 台手机在跑，没重启 docker；手机都关了以后执行 rc-service docker restart"; fi
 fi
+has /etc/conf.d/ntpd && rc-service ntpd restart
 has /etc/init.d/prism-phone-mihomo && rc-service prism-phone-mihomo restart
 if [ "$agent_changed" = 1 ] || [ "$conf_changed" = 1 ] || has /etc/init.d/prism-phone-agent; then
   rc-service prism-phone-agent restart >/dev/null 2>&1 || rc-service prism-phone-agent start
