@@ -20,11 +20,6 @@ function savedQuality(): Quality {
   return 'normal'
 }
 
-// 实时拖拽（dobox 那样鼠标跟手，踩坑 #186）：右键按下在手机里按下真手指、鼠标移动实时跟手、松开抬手。
-// 实机验证（手机-3）：忠实流 + 按下后先按住 DRAG_HOLD_MS（手指停在图标上触发长按拾取）再开始跟手，
-// 能把 App 从抽屉拎到桌面。按住期间不送移动，手指就停在起点，和真手机「长按拎起再拖」一个道理。
-const LIVE_DRAG = true
-
 type Size = { w: number; h: number }
 // 每台手机截图拿到的真实分辨率（这次打开页面期间记着）：再打开同一台时不用等截图就知道，点击坐标、视频尺寸马上能用。
 const knownDevice = new Map<string, Size>()
@@ -41,7 +36,7 @@ function sameSize(a: Size, b: Size): boolean {
   const la = Math.max(a.w, a.h), sa = Math.min(a.w, a.h), lb = Math.max(b.w, b.h), sb = Math.min(b.w, b.h)
   return Math.abs(sa / la - sb / lb) < 0.01 && Math.abs(la - lb) / lb < 0.05
 }
-const DRAG_HOLD_MS = 480 // 按住多久算拎起（实测 0.5s 稳；小于桌面长按阈值拎不起来）
+const DRAG_HOLD_MS = 480 // 右键按住多久算拎起图标（实测 0.5s 稳；小于桌面长按阈值拎不起来），之后才跟手（踩坑 #186）
 
 /**
  * 运行中设备的实时画面。
@@ -66,12 +61,9 @@ export function LiveScreen({ id, size, onReady }: { id: string; size: 'thumb' | 
   const [quality, setQuality] = useState<Quality>(savedQuality)
   // 视频连上了不等于画面出来了：第一帧解出来之前继续显示截图，免得一打开是黑屏
   const [gotFrame, setGotFrame] = useState(false)
-  const down = useRef<{ x: number; y: number; landscape: boolean; at: number; moveAt: number; right: boolean } | null>(null)
-  // 右键实时拖拽会话（dobox 那样鼠标跟手，踩坑 #186）：按下开 dragstart，移动实时发 dragmove，松开 dragend。
-  // mode: pending=还在开；stream=小助手支持、走实时流；fallback=老小助手不支持、松手时退回一次性 draganddrop。
-  // 左键正在进行的实时跟手（liveTouch.ts，踩坑 #284）
+  const down = useRef<{ x: number; y: number; landscape: boolean; at: number; moveAt: number; right: boolean; dragged?: boolean } | null>(null)
+  // 正在进行的实时跟手，左键右键共用（liveTouch.ts，踩坑 #284）
   const live = useRef<LiveTouch | undefined>(undefined)
-  const dragSess = useRef<{ mode: 'pending' | 'stream' | 'fallback'; start: Promise<unknown>; sx: number; sy: number; moved: boolean; lastSent: number; downAt: number } | null>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const imgRef = useRef<HTMLImageElement>(null)
@@ -243,7 +235,7 @@ export function LiveScreen({ id, size, onReady }: { id: string; size: 'thumb' | 
   // 鼠标分工：
   //   左键 点一下=点击；左键 拖动=滑动，手机里的手指实时跟着鼠标走（走框架注入、不是真触摸屏，桌面不会误弹菜单，踩坑 #181 / #284）。
   //   右键 点一下=长按（开长按菜单 / 图标快捷方式 / 选中文字）。
-  //   右键 拖动=「按住再拖」= 拎起图标拖走（把 App 从抽屉拖到桌面、挪图标，走安卓 input draganddrop，踩坑 #184）。
+  //   右键 拖动=「按住再拖」= 拎起图标拖走（把 App 从抽屉拖到桌面、挪图标）：先原地按住半秒，之后同样实时跟手（踩坑 #184 / #186）。
   const pointer = interactive ? {
     // 按下就「捕获」这根指针：之后即使拖出画面外，移动和松手也还归这里，拖动跟手不丢
     onPointerDown: (event: PointerEvent<HTMLElement>) => {
@@ -252,14 +244,8 @@ export function LiveScreen({ id, size, onReady }: { id: string; size: 'thumb' | 
       if (!p) return
       down.current = { x: p.x, y: p.y, landscape: p.landscape, at: Date.now(), moveAt: 0, right: event.button === 2 }
       try { event.currentTarget.setPointerCapture(event.pointerId) } catch { /* 忽略 */ }
-      if (event.button === 2 && LIVE_DRAG) {
-        // 右键：当场在手机里按下一个真手指，开实时拖拽会话（跟手）
-        const sess = { mode: 'pending' as 'pending' | 'stream' | 'fallback', sx: p.x, sy: p.y, moved: false, lastSent: 0, downAt: Date.now(), start: Promise.resolve() as Promise<unknown> }
-        sess.start = ws.input(id, { kind: 'dragstart', x: p.x, y: p.y, landscape: p.landscape })
-          .then(() => { if (dragSess.current === sess && sess.mode === 'pending') sess.mode = 'stream' })
-          .catch(() => { if (dragSess.current === sess) sess.mode = 'fallback' }) // 老小助手不支持：松手时走一次性兜底
-        dragSess.current = sess
-      }
+      // 右键：当场按下手指，先按住半秒把图标拎起来
+      if (event.button === 2) live.current = new LiveTouch((req) => wsRef.current.input(id, req), p, performance.now(), DRAG_HOLD_MS)
     },
     // 挡掉浏览器自己的右键菜单
     onContextMenu: (event: MouseEvent<HTMLElement>) => { event.preventDefault() },
@@ -270,26 +256,17 @@ export function LiveScreen({ id, size, onReady }: { id: string; size: 'thumb' | 
       if (!p) return
       // 记录「真正开始拖」的时刻（左键滑动时长用；按住不动那段不算）
       if (!d.moveAt && Math.hypot(p.x - d.x, p.y - d.y) >= 8) d.moveAt = Date.now()
-      // 右键拖拽：实时把鼠标位置发给手机，节流 ~25ms
-      if (!d.right) {
-        const at = performance.now()
-        if (live.current) live.current.move(p, at)
-        else if (Math.hypot(p.x - d.x, p.y - d.y) >= 24) { // 够 24px 才算拖，不然还是点击
-          const t = new LiveTouch((req) => wsRef.current.input(id, req), d, at - Math.min(60, Math.max(8, Date.now() - d.moveAt)))
-          t.move(p, at)
-          live.current = t
-        }
-        return
-      }
-      const sess = dragSess.current
-      if (d.right && sess) {
-        if (Math.hypot(p.x - sess.sx, p.y - sess.sy) >= 8) sess.moved = true
-        const now = Date.now()
-        // 先按住 DRAG_HOLD_MS（手指停在起点、不送移动）把图标拎起来，之后再实时跟手，节流 ~25ms
-        if (sess.mode === 'stream' && now - sess.downAt >= DRAG_HOLD_MS && now - sess.lastSent >= 25) {
-          sess.lastSent = now
-          void ws.input(id, { kind: 'dragmove', x: p.x, y: p.y, landscape: p.landscape }).catch(() => {})
-        }
+      // 实时把鼠标位置发给手机（节奏由 LiveTouch 管）
+      const at = performance.now()
+      const dist = Math.hypot(p.x - d.x, p.y - d.y)
+      if (d.right) {
+        if (dist >= 8) d.dragged = true // 手抖几个像素不算拖
+        if (d.dragged) live.current?.move(p, at)
+      } else if (live.current) live.current.move(p, at)
+      else if (dist >= 24) { // 够 24px 才算拖，不然还是点击
+        const t = new LiveTouch((req) => wsRef.current.input(id, req), d, at - Math.min(60, Math.max(8, Date.now() - d.moveAt)))
+        t.move(p, at)
+        live.current = t
       }
     },
     onPointerUp: (event: PointerEvent<HTMLElement>) => {
@@ -299,23 +276,20 @@ export function LiveScreen({ id, size, onReady }: { id: string; size: 'thumb' | 
       try { event.currentTarget.releasePointerCapture(event.pointerId) } catch { /* 忽略 */ }
       if (!start) return
       if (start.right) {
-        const sess = dragSess.current
-        dragSess.current = null
+        const t = live.current
+        live.current = undefined
+        if (!t) return
+        t.end(start.dragged ? end : undefined, performance.now())
         const ex = end ? end.x : start.x, ey = end ? end.y : start.y
         const moved = Math.hypot(ex - start.x, ey - start.y)
-        // 一次性拖拽（稳的那条，踩坑 #184）：点一下=长按（0.6s 原地 swipe），拖=拎起拖走（1.8s draganddrop）
+        // 没连上实时跟手时的一次性兜底（踩坑 #184）：点一下=长按（0.6s 原地 swipe），拖=拎起拖走（1.8s draganddrop）
         const oneShot = () => {
           const req: InputRequest = moved < 24
             ? { kind: 'swipe', x: start.x, y: start.y, x2: start.x, y2: start.y, durationMs: 600, landscape: start.landscape }
             : { kind: 'drag', x: start.x, y: start.y, x2: ex, y2: ey, durationMs: 1800, landscape: start.landscape }
           void ws.input(id, req).then(() => setTick((t) => t + 1)).catch(() => {})
         }
-        if (!sess) { oneShot(); return } // 没开实时流（LIVE_DRAG 关）：走一次性
-        // 等 dragstart 落定再收尾：支持实时流就 dragend；老小助手不支持就退回一次性
-        void sess.start.finally(() => {
-          if (sess.mode === 'fallback') oneShot()
-          else void ws.input(id, { kind: 'dragend', x: ex, y: ey, landscape: start.landscape }).then(() => setTick((t) => t + 1)).catch(() => {})
-        })
+        void t.done.then((ok) => { if (ok) setTick((n) => n + 1); else oneShot() })
         return
       }
       // 左键：拖过就松手；没连上实时跟手的退回老办法（一次性滑动）。没划够 24px=点击
@@ -340,8 +314,6 @@ export function LiveScreen({ id, size, onReady }: { id: string; size: 'thumb' | 
       down.current = null
       live.current?.cancel(); live.current = undefined
       try { event.currentTarget.releasePointerCapture(event.pointerId) } catch { /* 忽略 */ }
-      const sess = dragSess.current
-      if (sess) { dragSess.current = null; void sess.start.finally(() => { void ws.input(id, { kind: 'dragend', x: sess.sx, y: sess.sy }).catch(() => {}) }) }
     }
   } : {}
 

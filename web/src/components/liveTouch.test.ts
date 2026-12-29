@@ -31,6 +31,34 @@ describe('左键实时跟手', () => {
     expect(log.map((r) => r.kind)).toEqual(['touchdown', 'touchup'])
     expect(log[1].points?.map((p) => p[2])).toEqual([700, 300])
   })
+  it('右键：先按住半秒不动，再跟手', async () => {
+    const log: { r: InputRequest; at: number }[] = []
+    const t0 = performance.now()
+    const t = new LiveTouch(async (r) => { log.push({ r, at: performance.now() - t0 }) }, { x: 10, y: 10 }, t0, 150)
+    await sleep(30); t.move({ x: 40, y: 10 }, performance.now())
+    await sleep(80); expect(log.map((l) => l.r.kind)).toEqual(['touchdown'])
+    await sleep(80); t.move({ x: 90, y: 10 }, performance.now()); await sleep(40)
+    t.end(undefined, performance.now()); expect(await t.done).toBe(true)
+    const first = log.find((l) => l.r.kind === 'touchmove')!
+    expect(first.at).toBeGreaterThanOrEqual(149)
+    expect(first.r.points?.[0].slice(1)).toEqual([40, 10])
+    expect(log[log.length - 1].r.kind).toBe('touchup')
+  })
+  it('右键点一下 = 长按，够久才松；快甩也先拎起来', async () => {
+    const log: { r: InputRequest; at: number }[] = []
+    const t0 = performance.now()
+    const t = new LiveTouch(async (r) => { log.push({ r, at: performance.now() - t0 }) }, { x: 10, y: 10 }, t0, 150)
+    t.end(undefined, performance.now()); await t.done
+    expect(log.map((l) => l.r.kind)).toEqual(['touchdown', 'touchup'])
+    expect(log[1].at).toBeGreaterThanOrEqual(619)
+    log.length = 0
+    const t1 = performance.now()
+    const f = new LiveTouch(async (r) => { log.push({ r, at: performance.now() - t1 }) }, { x: 10, y: 10 }, t1, 150)
+    f.move({ x: 200, y: 10 }, performance.now()); f.end({ x: 300, y: 10 }, performance.now()); await f.done
+    expect(log.map((l) => l.r.kind)).toEqual(['touchdown', 'touchmove', 'touchup'])
+    expect(log[1].at).toBeGreaterThanOrEqual(149)
+    expect(log[1].r.points?.at(-1)?.slice(1)).toEqual([300, 10])
+  })
   it('按不下去返回 false（改用老办法）；取消会发取消', async () => {
     const bad = new LiveTouch(async () => { throw new Error('x') }, { x: 0, y: 0 }, 0)
     bad.end(undefined, 0)
