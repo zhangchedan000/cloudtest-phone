@@ -77,8 +77,13 @@ public class Swipe {
                     int deviceId;
                     if ("ts".equals(dev)) { if (ts == null || ts < 0) ts = touchscreenId(); deviceId = ts; }
                     else deviceId = resolveDevice(dev);
+                    liveCancel(); // 滚轮插进来：先把没松开的手指收掉
                     swipe(Integer.parseInt(a[1]), Integer.parseInt(a[2]), Integer.parseInt(a[3]), Integer.parseInt(a[4]),
                           Integer.parseInt(a[5]), deviceId, a.length > 7 && "flat".equals(a[7]));
+                    System.out.println("ok");
+                } else if (a.length >= 2 && "touch".equals(a[0])) {
+                    if (ts == null || ts < 0) ts = touchscreenId();
+                    live(a, ts);
                     System.out.println("ok");
                 } else {
                     System.out.println("err 不认识：" + line);
@@ -88,6 +93,50 @@ public class Swipe {
             }
             System.out.flush();
         }
+        liveCancel(); // 管家断开：绝不把手指留在按下状态
+    }
+
+    // 左键实时跟手（踩坑 #284）：鼠标按着拖的时候，手机里的手指一直按着、跟着走。一行一步：
+    //   touch b x y              按下
+    //   touch m t x y [t x y …]  移动（t = 离按下多少毫秒，按鼠标真实的时间盖，松手后的惯性才对）
+    //   touch u [t x y …]        走完剩下的点再抬手
+    //   touch c                  取消
+    static boolean liveOn;
+    static long liveDown, liveLast;
+    static double liveX, liveY;
+    static double[] liveSt;
+    static int liveDev;
+
+    static void live(String[] a, int deviceId) throws Exception {
+        String op = a[1];
+        if ("b".equals(op)) {
+            liveCancel();
+            liveDown = liveLast = SystemClock.uptimeMillis();
+            liveX = Integer.parseInt(a[2]); liveY = Integer.parseInt(a[3]); liveDev = deviceId;
+            liveSt = new double[]{0.2 + RND.nextDouble() * 0.25, 0.05 + RND.nextDouble() * 0.13};
+            liveOn = true;
+            send(MotionEvent.ACTION_DOWN, liveDown, liveDown, liveX, liveY, liveSt, liveDev);
+            return;
+        }
+        if ("c".equals(op)) { liveCancel(); return; }
+        if (!liveOn) throw new IllegalStateException("没有按下的手指");
+        for (int i = 2; i + 2 < a.length; i += 3) {
+            // 时间只往前走、不超过现在（晚到的点按现在算）
+            long t = Math.max(liveLast, Math.min(SystemClock.uptimeMillis(), liveDown + Long.parseLong(a[i])));
+            liveX = Integer.parseInt(a[i + 1]); liveY = Integer.parseInt(a[i + 2]); liveLast = t;
+            wobble(liveSt);
+            send(MotionEvent.ACTION_MOVE, liveDown, t, liveX, liveY, liveSt, liveDev);
+        }
+        if ("u".equals(op)) {
+            liveOn = false;
+            send(MotionEvent.ACTION_UP, liveDown, Math.max(liveLast, Math.min(SystemClock.uptimeMillis(), liveLast + 8)), liveX, liveY, liveSt, liveDev);
+        }
+    }
+
+    static void liveCancel() {
+        if (!liveOn) return;
+        liveOn = false;
+        try { send(MotionEvent.ACTION_CANCEL, liveDown, SystemClock.uptimeMillis(), liveX, liveY, liveSt, liveDev); } catch (Throwable ignored) { }
     }
 
     static InputManager im() {

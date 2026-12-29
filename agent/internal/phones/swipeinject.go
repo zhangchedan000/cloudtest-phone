@@ -90,6 +90,10 @@ type swiper struct {
 	cmd *exec.Cmd
 	in  io.WriteCloser
 	out *bufio.Reader
+
+	live  int         // 正在跟手的那一次（0 = 没有）
+	seq   int         // 每次按下加一
+	timer *time.Timer // 太久没动静自动松手
 }
 
 type swiperPool struct {
@@ -113,6 +117,7 @@ func (p *swiperPool) get(id string) *swiper {
 
 // stop 关掉常驻进程（调用方持有 sw.mu）。
 func (sw *swiper) stop() {
+	sw.endLive()
 	if sw.cmd == nil {
 		return
 	}
@@ -189,6 +194,7 @@ func (s *Service) swipeResident(id string, x1, y1, x2, y2, d int) error {
 				return err
 			}
 		}
+		sw.endLive() // 小程序收到滑动会先松开没松的手指
 		line := fmt.Sprintf("swipe %d %d %d %d %d\n", x1, y1, x2, y2, d)
 		if _, err := io.WriteString(sw.in, line); err != nil {
 			sw.stop() // 进程没了（手机重启过），重起再试一次
@@ -205,6 +211,134 @@ func (s *Service) swipeResident(id string, x1, y1, x2, y2, d int) error {
 		return fmt.Errorf("滑动注入失败：%s", reply)
 	}
 	return errors.New("常驻滑动注入器连不上")
+}
+
+// endLive 这次跟手结束（调用方持有 sw.mu）。
+func (sw *swiper) endLive() {
+	sw.live = 0
+	if sw.timer != nil {
+		sw.timer.Stop()
+		sw.timer = nil
+	}
+}
+
+// ask 写一行、等一行回复（调用方持有 sw.mu）。连不上返回 errSwiperGone。
+func (sw *swiper) ask(line string) error {
+	if _, err := io.WriteString(sw.in, line+"\n"); err != nil {
+		return errSwiperGone
+	}
+	reply, err := sw.readLine(5 * time.Second)
+	if err != nil {
+		return errSwiperGone
+	}
+	if reply != "ok" {
+		return errors.New(reply)
+	}
+	return nil
+}
+
+var errSwiperGone = errors.New("常驻滑动注入器断开了")
+
+// liveTouchTTL 跟手时超过这么久没有任何动静（浏览器关了、断网）就自动松手；管理页按着不动时会定时报平安。
+const liveTouchTTL = 20 * time.Second
+
+// liveTouch 左键实时跟手（踩坑 #284）：以前左键拖动要等松手才把整段滑动一次发给手机，拖的过程中画面不动，
+// 滑块、拖进度条这类要看着画面拖的操作没法用。现在按下、移动、松手分开发，走常驻注入器（框架注入，
+// 不是真触摸屏，避开 #181 谷歌桌面误判长按）。
+//
+//	touchwarm   先把常驻注入器起好（打开手机窗口时），第一下不用等
+//	touchdown   在 X,Y 按下
+//	touchmove   走 Points 里的点：[离按下多少毫秒, x, y]
+//	touchup     走完 Points 再松手
+//	touchcancel 取消
+func (s *Service) liveTouch(ctx context.Context, id string, req InputRequest) error {
+	if !s.cfg.Sensors {
+		return fmt.Errorf("%w：没有虚拟触摸屏，用不了实时跟手", ErrInvalid)
+	}
+	if len(req.Points) > 400 {
+		return fmt.Errorf("%w：一次的点太多", ErrInvalid)
+	}
+	var pts strings.Builder
+	for _, p := range req.Points {
+		if p[0] < 0 || p[0] > 3600_000 || p[1] < 0 || p[1] > 10000 || p[2] < 0 || p[2] > 10000 {
+			return fmt.Errorf("%w：坐标超出范围", ErrInvalid)
+		}
+		fmt.Fprintf(&pts, " %d %d %d", p[0], p[1], p[2])
+	}
+	sw := s.swipers.get(id)
+	if req.Kind == "touchdown" || req.Kind == "touchwarm" {
+		if req.X < 0 || req.X > 10000 || req.Y < 0 || req.Y > 10000 {
+			return fmt.Errorf("%w：坐标超出范围", ErrInvalid)
+		}
+		if err := s.requireRunning(ctx, id, true); err != nil {
+			return err
+		}
+		sw.mu.Lock()
+		defer sw.mu.Unlock()
+		for attempt := 0; ; attempt++ {
+			if sw.cmd == nil {
+				if err := s.startSwiper(sw, id); err != nil {
+					return err
+				}
+			}
+			line := fmt.Sprintf("touch b %d %d", req.X, req.Y)
+			if req.Kind == "touchwarm" {
+				if sw.live != 0 {
+					return nil
+				}
+				line = "touch c" // 没有手指按着时什么也不做，只确认它还活着
+			}
+			err := sw.ask(line)
+			if errors.Is(err, errSwiperGone) && attempt == 0 {
+				sw.stop() // 手机重启过，重起再试一次
+				continue
+			}
+			if err != nil {
+				sw.stop()
+				return err
+			}
+			break
+		}
+		if req.Kind == "touchwarm" {
+			return nil
+		}
+		sw.endLive()
+		sw.seq++
+		n := sw.seq
+		sw.live = n
+		sw.timer = time.AfterFunc(liveTouchTTL, func() {
+			sw.mu.Lock()
+			defer sw.mu.Unlock()
+			if sw.live != n || sw.cmd == nil {
+				return
+			}
+			sw.endLive()
+			if sw.ask("touch c") != nil {
+				sw.stop() // 停掉它自己也会松手
+			}
+		})
+		return nil
+	}
+	sw.mu.Lock()
+	defer sw.mu.Unlock()
+	if sw.live == 0 || sw.cmd == nil {
+		if req.Kind == "touchcancel" {
+			return nil
+		}
+		return fmt.Errorf("%w：没有进行中的拖动", ErrInvalid)
+	}
+	op := map[string]string{"touchmove": "m", "touchup": "u", "touchcancel": "c"}[req.Kind]
+	err := sw.ask("touch " + op + pts.String())
+	if err != nil {
+		sw.stop()
+		return err
+	}
+	if op == "m" {
+		sw.timer.Reset(liveTouchTTL)
+	} else {
+		sw.endLive()
+	}
+	return nil
 }
 
 // swipeInject 像真手指一样滑一下（经手机 SELinux 身份跑注入小程序）。先走常驻注入器；不行再一次性起一个；

@@ -1,5 +1,6 @@
 import { LoadingOutlined } from '@ant-design/icons'
 import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react'
+import { LiveTouch } from './liveTouch'
 import { apiUrl, authHeaders, screenshot, type InputRequest } from '@/data/api'
 import { useWorkspace } from '@/data/store'
 import { playStream, videoSupported } from './h264'
@@ -68,6 +69,8 @@ export function LiveScreen({ id, size, onReady }: { id: string; size: 'thumb' | 
   const down = useRef<{ x: number; y: number; landscape: boolean; at: number; moveAt: number; right: boolean } | null>(null)
   // 右键实时拖拽会话（dobox 那样鼠标跟手，踩坑 #186）：按下开 dragstart，移动实时发 dragmove，松开 dragend。
   // mode: pending=还在开；stream=小助手支持、走实时流；fallback=老小助手不支持、松手时退回一次性 draganddrop。
+  // 左键正在进行的实时跟手（liveTouch.ts，踩坑 #284）
+  const live = useRef<LiveTouch | undefined>(undefined)
   const dragSess = useRef<{ mode: 'pending' | 'stream' | 'fallback'; start: Promise<unknown>; sx: number; sy: number; moved: boolean; lastSent: number; downAt: number } | null>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
@@ -231,8 +234,14 @@ export function LiveScreen({ id, size, onReady }: { id: string; size: 'thumb' | 
   }, [size, device, id])
 
   const interactive = size === 'large'
+  // 打开手机窗口就先把手机里的滑动工具起好，第一下拖动 / 滚轮不用等一两秒；关窗口时松开没松的手指
+  useEffect(() => {
+    if (!interactive || !device) return
+    void wsRef.current.input(id, { kind: 'touchwarm', x: 0, y: 0 }).catch(() => {})
+    return () => { live.current?.cancel(); live.current = undefined }
+  }, [interactive, device, id])
   // 鼠标分工：
-  //   左键 点一下=点击；左键 拖动=滑动（翻页/滚动，走安卓 input swipe，桌面不会误弹菜单，踩坑 #181）。
+  //   左键 点一下=点击；左键 拖动=滑动，手机里的手指实时跟着鼠标走（走框架注入、不是真触摸屏，桌面不会误弹菜单，踩坑 #181 / #284）。
   //   右键 点一下=长按（开长按菜单 / 图标快捷方式 / 选中文字）。
   //   右键 拖动=「按住再拖」= 拎起图标拖走（把 App 从抽屉拖到桌面、挪图标，走安卓 input draganddrop，踩坑 #184）。
   const pointer = interactive ? {
@@ -262,6 +271,16 @@ export function LiveScreen({ id, size, onReady }: { id: string; size: 'thumb' | 
       // 记录「真正开始拖」的时刻（左键滑动时长用；按住不动那段不算）
       if (!d.moveAt && Math.hypot(p.x - d.x, p.y - d.y) >= 8) d.moveAt = Date.now()
       // 右键拖拽：实时把鼠标位置发给手机，节流 ~25ms
+      if (!d.right) {
+        const at = performance.now()
+        if (live.current) live.current.move(p, at)
+        else if (Math.hypot(p.x - d.x, p.y - d.y) >= 24) { // 够 24px 才算拖，不然还是点击
+          const t = new LiveTouch((req) => wsRef.current.input(id, req), d, at - Math.min(60, Math.max(8, Date.now() - d.moveAt)))
+          t.move(p, at)
+          live.current = t
+        }
+        return
+      }
       const sess = dragSess.current
       if (d.right && sess) {
         if (Math.hypot(p.x - sess.sx, p.y - sess.sy) >= 8) sess.moved = true
@@ -299,10 +318,19 @@ export function LiveScreen({ id, size, onReady }: { id: string; size: 'thumb' | 
         })
         return
       }
-      // 左键：没划够 24px=点击，否则=滑动
+      // 左键：拖过就松手；没连上实时跟手的退回老办法（一次性滑动）。没划够 24px=点击
+      const t = live.current
+      live.current = undefined
+      if (t) t.end(end, performance.now())
       if (!end) return
       const moved = Math.hypot(end.x - start.x, end.y - start.y)
       const dragMs = Math.min(600, Math.max(60, Date.now() - (start.moveAt || start.at)))
+      if (t) {
+        void t.done.then((ok) => (ok || moved < 24 ? undefined
+          : ws.input(id, { kind: 'swipe', x: start.x, y: start.y, x2: end.x, y2: end.y, durationMs: dragMs, landscape: start.landscape })))
+          .then(() => setTick((n) => n + 1)).catch(() => {})
+        return
+      }
       const req: InputRequest = moved < 24
         ? { kind: 'tap', x: start.x, y: start.y, landscape: start.landscape }
         : { kind: 'swipe', x: start.x, y: start.y, x2: end.x, y2: end.y, durationMs: dragMs, landscape: start.landscape }
@@ -310,6 +338,7 @@ export function LiveScreen({ id, size, onReady }: { id: string; size: 'thumb' | 
     },
     onPointerCancel: (event: PointerEvent<HTMLElement>) => {
       down.current = null
+      live.current?.cancel(); live.current = undefined
       try { event.currentTarget.releasePointerCapture(event.pointerId) } catch { /* 忽略 */ }
       const sess = dragSess.current
       if (sess) { dragSess.current = null; void sess.start.finally(() => { void ws.input(id, { kind: 'dragend', x: sess.sx, y: sess.sy }).catch(() => {}) }) }

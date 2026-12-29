@@ -12,6 +12,11 @@ describe('群控坐标换算', () => {
     const from = { w: 1080, h: 2400 }, to = { w: 1220, h: 2712 }
     expect(scaleInput({ kind: 'tap', x: 1200, y: 540, landscape: true }, from, to)).toMatchObject({ x: 1356, y: 610 })
   })
+  it('拖拽和实时跟手也换算，时间不动', () => {
+    const from = { w: 1080, h: 2400 }, to = { w: 1220, h: 2712 }
+    expect(scaleInput({ kind: 'dragmove', x: 540, y: 1200 }, from, to)).toMatchObject({ x: 610, y: 1356 })
+    expect(scaleInput({ kind: 'touchmove', points: [[16, 540, 1200], [32, 1080, 2400]] }, from, to).points).toEqual([[16, 610, 1356], [32, 1220, 2712]])
+  })
   it('机型分辨率', () => {
     expect(screenOf({ resolution: { w: 1080, h: 2460 } })).toEqual({ w: 1080, h: 2460 })
     expect(screenOf({})).toEqual({ w: 1080, h: 2400 })

@@ -422,9 +422,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           return f ? [api.input(fid, scaleInput(req, from, screenOf(modelOf(f)?.values))).then(() => true, () => false)] : []
         })
         let res: { landscape?: boolean; wantLandscape?: boolean } | undefined
-        try { res = await api.input(id, req) } catch (error) { message.error((error as Error).message) }
+        // 实时跟手一秒几十次，失败不逐次弹提示：交给调用方（LiveTouch）决定退回老办法
+        const following = req.kind.startsWith('touch')
+        try { res = await api.input(id, req) } catch (error) { if (following) throw error; message.error((error as Error).message) }
         const ok = await Promise.all(others)
-        if (ok.includes(false)) message.warning({ content: `群控：${ok.filter((x) => !x).length} 台没跟上`, key: 'pp-follow' })
+        if (ok.includes(false) && (!following || req.kind === 'touchdown')) message.warning({ content: `群控：${ok.filter((x) => !x).length} 台没跟上`, key: 'pp-follow' })
         return res
       },
       paste: async (id, text) => {

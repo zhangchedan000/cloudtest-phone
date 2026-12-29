@@ -101,7 +101,7 @@ export interface HostInfo {
 export interface Backup { id: string; phoneId: string; phoneName: string; modelId: string; androidVersion: number; gapps: boolean; note?: string; createdAt: string; kind: 'image' | 'dir'; sizeMB: number }
 export interface TrashItem { name: string; phoneId: string; kind: 'delete' | 'reset' | 'restore'; at: string; sizeMB: number }
 
-export interface InputRequest { kind: 'tap' | 'swipe' | 'drag' | 'dragstart' | 'dragmove' | 'dragend' | 'text' | 'key' | 'rotate'; /** 坐标是横屏画面上的（群控换算用） */ landscape?: boolean; x?: number; y?: number; x2?: number; y2?: number; durationMs?: number; text?: string; key?: string; /** 电脑键盘打字：按人的节奏发、中文粘完放回原剪贴板 */ human?: boolean }
+export interface InputRequest { kind: 'tap' | 'swipe' | 'drag' | 'dragstart' | 'dragmove' | 'dragend' | 'touchwarm' | 'touchdown' | 'touchmove' | 'touchup' | 'touchcancel' | 'text' | 'key' | 'rotate'; /** 坐标是横屏画面上的（群控换算用） */ landscape?: boolean; x?: number; y?: number; x2?: number; y2?: number; durationMs?: number; text?: string; key?: string; /** 实时跟手经过的点：[离按下多少毫秒, x, y] */ points?: [number, number, number][]; /** 电脑键盘打字：按人的节奏发、中文粘完放回原剪贴板 */ human?: boolean }
 
 /** 一把 AI 钥匙：备注名 + 口令 + 权限（能操作哪些手机 + 能做哪些动作）+ 有效期。 */
 export type AIActionKind = 'view' | 'control' | 'power' | 'sim' | 'apps' | 'files' | 'proxy' | 'edit' | 'create' | 'reset' | 'delete' | 'backup'

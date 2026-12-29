@@ -171,6 +171,8 @@ type InputRequest struct {
 	Y2       int    `json:"y2"`
 	Duration int    `json:"durationMs"`
 	Text     string `json:"text"`
+	// Points 实时跟手（touchmove / touchup）经过的点：[离按下多少毫秒, x, y]，见 liveTouch。
+	Points [][3]int `json:"points,omitempty"`
 	// Human 电脑键盘打字（管理页手机窗口里直接打）：英文一个字一个字按人的节奏发，中文粘贴后把手机原来的剪贴板放回去。
 	Human bool   `json:"human,omitempty"`
 	Key   string `json:"key"` // back / home / recents / power / enter / delete / volume_up / volume_down / tab / up … / select_all / copy …
@@ -306,6 +308,8 @@ func (s *Service) Input(ctx context.Context, id string, req InputRequest) error 
 		return s.dragMove(id, req.X, req.Y)
 	case "dragend":
 		return s.dragEnd(id, req.X, req.Y)
+	case "touchwarm", "touchdown", "touchmove", "touchup", "touchcancel": // 左键实时跟手（踩坑 #284）
+		return s.liveTouch(ctx, id, req)
 	}
 	if req.Kind == "text" && req.Human && req.Text != "" && len(req.Text) <= 500 && isPlainASCII(req.Text) {
 		if err := s.requireRunning(ctx, id, true); err != nil {
