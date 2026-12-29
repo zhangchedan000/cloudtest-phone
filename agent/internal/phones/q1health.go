@@ -30,6 +30,9 @@ type StoreHealth struct {
 	Crash              int               `json:"crashes"`
 	ANR                int               `json:"anr"`
 	Fatal              int               `json:"fatal"`
+	OtherAppCrash      int               `json:"otherAppCrashes,omitempty"`
+	OtherAppANR        int               `json:"otherAppAnr,omitempty"`
+	OtherAppFatal      int               `json:"otherAppFatal,omitempty"`
 	Restarts           int               `json:"restarts"`
 	Issues             []string          `json:"issues,omitempty"`
 	Notes              []string          `json:"notes,omitempty"`
@@ -38,6 +41,41 @@ type StoreHealth struct {
 	GPU                string            `json:"gpu"`
 }
 
+// Count only clearly attributed application faults separately. System,
+// Google, native and malformed records remain conservative. Do not export
+// package names, exception messages or stack traces from the device.
+const appFaultClassifier = `
+function other(p) {
+ return p ~ /^[a-zA-Z_][a-zA-Z0-9_]*([.][a-zA-Z_][a-zA-Z0-9_]*)+(:[a-zA-Z0-9_.]+)?$/ && p !~ /^(com[.]google|com[.]android|android|org[.]chromium)([.:]|$)/
+}
+`
+
+const faultProbe = `logcat -b events -d -v brief -t 2400 2>/dev/null | awk '` + appFaultClassifier + `
+/^[A-Z]\/am_(crash|anr) *\(/ {
+ crash=($0 ~ /\/am_crash *\(/)
+ if(crash)c++;else a++
+ if(!sub(/^[^:]+: *\[/,""))next
+ if(split($0,f,",")<4 || f[1]!~/^[0-9]+$/ || f[2]!~/^[0-9]+$/ || !other(f[3]))next
+ if(crash)oc++;else oa++
+}
+END{print "events",NR,c+0,a+0; print "other_events",oc+0,oa+0}'
+logcat -b crash -d -v brief -t 800 2>/dev/null | awk '` + appFaultClassifier + `
+/FATAL EXCEPTION|Fatal signal/ {
+ f++
+ if($0 ~ /^E\/AndroidRuntime\( *[0-9]+\): FATAL EXCEPTION:/) {
+  sub(/^[^(]+\( */,""); sub(/\).*/,""); pending[$0]++
+ }
+ next
+}
+/^E\/AndroidRuntime\( *[0-9]+\): Process: / {
+ pid=$0; sub(/^[^(]+\( */,"",pid); sub(/\).*/,"",pid)
+ if(!pending[pid])next
+ pending[pid]--
+ sub(/^.*\): Process: /,"")
+ if(split($0,a,", PID: ")==2 && a[2] ~ /^[0-9]+$/ && a[2]==pid && other(a[1]))o++
+}
+END{print "fatal",f+0;print "other_fatal",o+0}'`
+
 const storeProbe = `echo "boot $(getprop sys.boot_completed)"
 for p in system_server surfaceflinger audioserver cameraserver com.android.phone com.android.nfc com.android.bluetooth; do
  echo "pid $p $(pidof $p)"
@@ -45,8 +83,7 @@ done
 if test -c /dev/mali0 || test -c /dev/dri/renderD128; then echo gpu; fi
 service check media.audio_flinger | grep -q ': found' && echo audio
 service list | grep -Eq 'media.codec|media.player|media.extractor' && echo media
-logcat -b events -d -v brief -t 2400 2>/dev/null | awk '/\/am_crash *\(/{c++}/\/am_anr *\(/{a++} END{print "events",NR,c+0,a+0}'
-logcat -b crash -d -v brief -t 800 2>/dev/null | awk '/FATAL EXCEPTION|Fatal signal/{f++} END{print "fatal",f+0}'
+` + faultProbe + `
 echo google $(pidof com.google.android.gms)
 # Join by main PID, event time and the next process start. Do not return raw logs.
 logcat -d -b events -b main -b system -v epoch -s ChimeraModuleLdr:V am_proc_died:V am_proc_start:V am_kill:V ActivityManager:I '*:S' 2>/dev/null | awk '
@@ -232,14 +269,25 @@ func evalStore(raw string, h *HardwareCheck, prev *StoreHealth, nfc bool) *Store
 		case "media":
 			t.Media = "媒体服务已注册"
 		case "events":
+			t.OtherAppCrash, t.OtherAppANR = 0, 0
 			if len(f) == 4 {
 				events = f[1] != "0"
 				t.Crash, _ = strconv.Atoi(f[2])
 				t.ANR, _ = strconv.Atoi(f[3])
 			}
 		case "fatal":
+			t.OtherAppFatal = 0
 			if len(f) == 2 {
 				t.Fatal, _ = strconv.Atoi(f[1])
+			}
+		case "other_events":
+			if len(f) == 3 {
+				t.OtherAppCrash, _ = strconv.Atoi(f[1])
+				t.OtherAppANR, _ = strconv.Atoi(f[2])
+			}
+		case "other_fatal":
+			if len(f) == 2 {
+				t.OtherAppFatal, _ = strconv.Atoi(f[1])
 			}
 		}
 	}
@@ -262,7 +310,8 @@ func evalStore(raw string, h *HardwareCheck, prev *StoreHealth, nfc bool) *Store
 		}
 		t.Issues = append(t.Issues, pending)
 	} else if t.GoogleRestarts > 0 {
-		confirmed := t.ANR+t.Crash+t.Fatal == 0 && boot && done && events && t.confirmedGoogle(t.Pids[google])
+		confirmed := t.ANR == t.OtherAppANR && t.Crash == t.OtherAppCrash && t.Fatal == t.OtherAppFatal &&
+			boot && done && events && t.confirmedGoogle(t.Pids[google])
 		// 反复退出后又稳定跑了 googleCalm 没再退出（如板子忙时被系统回收过两次），降成提示，
 		// 不让这台一直显示异常到重启（12-21 复查第 5 条）。
 		calm := t.googleExitSeen > 0 && t.Checked-t.googleExitSeen >= googleCalm
@@ -304,7 +353,10 @@ func evalStore(raw string, h *HardwareCheck, prev *StoreHealth, nfc bool) *Store
 	if t.Restarts > 0 {
 		t.Notes = append(t.Notes, fmt.Sprintf("本轮核心进程号变化 %d 次", t.Restarts))
 	}
-	if t.Crash+t.ANR+t.Fatal > 0 {
+	if t.OtherAppCrash+t.OtherAppANR+t.OtherAppFatal > 0 {
+		t.Notes = append(t.Notes, "其他应用出现崩溃或无响应，已单独记录")
+	}
+	if t.Crash != t.OtherAppCrash || t.ANR != t.OtherAppANR || t.Fatal != t.OtherAppFatal {
 		t.Notes = append(t.Notes, "日志窗口出现崩溃或无响应，需核对所属应用")
 	}
 	if h == nil {
