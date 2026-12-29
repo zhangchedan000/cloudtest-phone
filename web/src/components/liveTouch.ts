@@ -52,7 +52,8 @@ export class LiveTouch {
   }
 
   end(p: Pos | undefined, at: number) {
-    if (p && (p.x !== this.last.x || p.y !== this.last.y)) this.move(p, at)
+    // 位置没变也补一个点：手机靠它知道松手前停了多久，停住再松才不会带着惯性多滑一段
+    if (p) this.move(p, at)
     this.ended = true
     this.kick()
   }

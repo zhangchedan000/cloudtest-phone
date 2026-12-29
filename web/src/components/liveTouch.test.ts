@@ -23,6 +23,14 @@ describe('左键实时跟手', () => {
     expect(pts.map((p) => p[0])).toEqual([...pts.map((p) => p[0])].sort((a, b) => a - b))
     expect(pts[pts.length - 1].slice(1)).toEqual([320, 500])
   })
+  it('停住再松手：松手那一刻补一个原地的点，不带惯性', async () => {
+    const log: InputRequest[] = []
+    const t0 = performance.now()
+    const t = new LiveTouch(async (r) => { log.push(r) }, { x: 0, y: 0 }, t0)
+    t.move({ x: 100, y: 0 }, performance.now()); await sleep(80)
+    const at = performance.now(); t.end({ x: 100, y: 0 }, at); await t.done
+    expect(log[log.length - 1]).toMatchObject({ kind: 'touchup', points: [[Math.round(at - t0), 100, 0]] })
+  })
   it('快速一甩：按下还没回来就松手，点也全带上', async () => {
     const log: InputRequest[] = []
     const t = new LiveTouch(async (r) => { await sleep(30); log.push(r) }, { x: 0, y: 1000 }, performance.now())
