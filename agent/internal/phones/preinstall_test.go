@@ -236,3 +236,73 @@ func TestExplicitLegacyInstall(t *testing.T) {
 		t.Fatal("custom", installed, fail)
 	}
 }
+
+type auroraMarkerRunner struct {
+	markerRunner
+	current string
+}
+
+func (r *auroraMarkerRunner) Run(ctx context.Context, name string, args ...string) (string, error) {
+	if len(args) == 5 && args[4] == auroraInstalledSHA {
+		return r.current, nil
+	}
+	return r.markerRunner.Run(ctx, name, args...)
+}
+
+func TestAuroraPlayOverlay(t *testing.T) {
+	data := os.Getenv("Q1_AURORA_FIXTURES")
+	if data == "" {
+		t.Skip("requires signed F-Droid APK fixtures")
+	}
+	s, _, _ := newTestService(t, true, "software")
+	for _, dir := range []string{"preinstall", "preinstall-store"} {
+		path := filepath.Join(dir, "AuroraStore.apk")
+		b, err := os.ReadFile(filepath.Join(data, path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dst := filepath.Join(s.cfg.DataDir, path)
+		if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dst, b, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	legacy, err := s.preinstallItems()
+	if err != nil || len(legacy) != 1 || legacy[0].singleSHA != aurora484 {
+		t.Fatal(err, legacy)
+	}
+	store, err := s.preinstallItemsFor(true)
+	if err != nil || len(store) != 1 || store[0].singleSHA != aurora486 || !store[0].auroraUpdate || store[0].key == legacy[0].key {
+		t.Fatal(err, store)
+	}
+	for _, tc := range []struct {
+		previous, installed string
+		want                int
+	}{
+		{"", "", 1}, {legacy[0].key, aurora484, 1}, {legacy[0].legacy, aurora484, 1},
+		{legacy[0].key, "absent", 0}, {legacy[0].key, "another-build", 0}, {legacy[0].key, aurora486, 0},
+	} {
+		r := &auroraMarkerRunner{current: tc.installed}
+		if tc.previous != "" {
+			r.marker = tc.previous + "\n"
+		}
+		s.run = r
+		for i := 0; i < 2; i++ {
+			_, probs := s.installDefaults(context.Background(), "a", true, nil)
+			if len(probs) > 0 || r.installs != tc.want {
+				t.Fatal(tc, probs, r.installs)
+			}
+		}
+	}
+	for _, path := range []string{store[0].files[0], legacy[0].files[0]} {
+		if err := os.WriteFile(path, []byte("custom"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		items, err := s.preinstallItemsFor(true)
+		if err != nil || len(items) != 1 || items[0].auroraUpdate || items[0].files[0] != legacy[0].files[0] {
+			t.Fatal(items, err)
+		}
+	}
+}

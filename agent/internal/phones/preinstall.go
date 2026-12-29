@@ -33,15 +33,27 @@ func (s *Service) preinstallDir() string { return filepath.Join(s.cfg.DataDir, "
 
 // preinstallItem 一个要预装的东西：单个 apk，或一组分包（base + split_*）。
 type preinstallItem struct {
-	name      string // 记录名（文件名或子目录名）
-	singleSHA string
-	legacy    string // v1 名称和大小
-	key       string
-	files     []string // apk 绝对路径；1 个 = 单包，多个 = 分包
+	name         string // 记录名（文件名或子目录名）
+	singleSHA    string
+	legacy       string // v1 名称和大小
+	key          string
+	files        []string // apk 绝对路径；1 个 = 单包，多个 = 分包
+	auroraUpdate bool
 }
 
 // preinstallItems 预装目录里要装的东西（按名字排序）。
 func (s *Service) preinstallItems() ([]preinstallItem, error) {
+	return s.preinstallItemsFor(false)
+}
+
+const (
+	aurora484 = "fd9c75d90d0f4a7c132b9b4a5a2cf1992a45e03b8d8ff988b7dcfbc0db2c4d11"
+	aurora486 = "83ead2873f1615e4ac87eafcba80dfb3f8c3969849f05faf1bcebeb9c1be2267"
+)
+
+// Only replace the known F-Droid build on managed Play images. Keep the
+// shared directory, user APKs and missing (opted-out) packages untouched.
+func (s *Service) preinstallItemsFor(storeEdition bool) ([]preinstallItem, error) {
 	entries, err := os.ReadDir(s.preinstallDir())
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -79,10 +91,19 @@ func (s *Service) preinstallItems() ([]preinstallItem, error) {
 	for i := range items {
 		it := &items[i]
 		h := sha256.New()
-		for _, path := range it.files {
+		for j, path := range it.files {
 			digest, err := payloadHash(path)
 			if err != nil {
 				return nil, err
+			}
+			if storeEdition && it.name == "AuroraStore.apk" && len(it.files) == 1 && digest == aurora484 {
+				upgrade := filepath.Join(s.cfg.DataDir, "preinstall-store", "AuroraStore.apk")
+				if info, statErr := os.Lstat(upgrade); statErr == nil && info.Mode().IsRegular() {
+					if sum, hashErr := payloadHash(upgrade); hashErr == nil && sum == aurora486 {
+						path, it.files[j], digest = upgrade, upgrade, sum
+						it.auroraUpdate = true
+					}
+				}
 			}
 			if len(it.files) == 1 {
 				it.singleSHA = digest
@@ -140,7 +161,7 @@ func optionalInstall(it preinstallItem) string {
 	return ""
 }
 func (s *Service) installDefaults(ctx context.Context, id string, storeEdition bool, notes *[]string) (installed, problems []string) {
-	items, err := s.preinstallItems()
+	items, err := s.preinstallItemsFor(storeEdition)
 	if err != nil {
 		return nil, []string{"读预装目录失败：" + err.Error()}
 	}
@@ -170,8 +191,20 @@ func (s *Service) installDefaults(ctx context.Context, id string, storeEdition b
 		if prev == it.key {
 			continue
 		}
-		// 首次迁移无法判断用户是否主动卸载。只登记基线，不强制补装。
-		if prev == "" && last[it.name] == it.legacy {
+		// Existing phones may have removed or independently upgraded Aurora.
+		// Never downgrade, reinstall a removed app or change signing channels.
+		if it.auroraUpdate && (prev != "" || last[it.name] != "") {
+			installedSHA, probeErr := s.run.Run(ctx, "docker", "exec", name, "sh", "-c", auroraInstalledSHA)
+			if probeErr != nil || strings.TrimSpace(installedSHA) == "" {
+				problems = append(problems, "无法核对 Aurora Store 安装状态，下次开机重试")
+				continue
+			}
+			if strings.TrimSpace(installedSHA) != aurora484 {
+				mark(it)
+				continue
+			}
+		} else if prev == "" && last[it.name] == it.legacy {
+			// 首次迁移无法判断用户是否主动卸载。只登记基线，不强制补装。
 			mark(it)
 			continue
 		}
@@ -211,6 +244,14 @@ func (s *Service) installDefaults(ctx context.Context, id string, storeEdition b
 	}
 	return installed, problems
 }
+
+const auroraInstalledSHA = `p=$(pm path com.aurora.store)
+case "$p" in
+  "") pm list packages com.aurora.store | grep -qx 'package:com.aurora.store' && exit 1
+      pm path android | grep -q '^package:' && echo absent ;;
+  package:*) file=$(echo "$p" | head -n 1); sha256sum "${file#package:}" | cut -d' ' -f1 ;;
+  *) exit 1 ;;
+esac`
 
 // preinstallTimeout 一个预装应用最多装多久（Chrome 分包 240MB 也就几十秒）。超时算这一个装失败，不把开机后设置整个卡住。
 var preinstallTimeout = 3 * time.Minute
