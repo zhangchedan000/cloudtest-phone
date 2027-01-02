@@ -1035,7 +1035,12 @@ public class Probe extends Activity {
         mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4); mr.setOutputFile(out.getPath());
         mr.setVideoEncoder(MediaRecorder.VideoEncoder.H264); mr.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
         mr.setVideoSize(1280, 720); mr.setVideoFrameRate(30); mr.setVideoEncodingBitRate(4_000_000); mr.setAudioSamplingRate(44100); mr.setAudioEncodingBitRate(96000);
+        final JSONArray ev = new JSONArray();
+        mr.setOnErrorListener((m, what, extra) -> ev.put("err " + what + "/" + extra));
+        mr.setOnInfoListener((m, what, extra) -> ev.put("info " + what + "/" + extra));
         mr.prepare();
+        r.put("events", ev);
+        final AtomicInteger camFrames = new AtomicInteger();
         final BlockingQueue<Object> q = new LinkedBlockingQueue<>();
         cm.openCamera(back, new CameraDevice.StateCallback() {
             public void onOpened(CameraDevice d) { q.add(d); }
@@ -1055,11 +1060,16 @@ public class Probe extends Activity {
             if (!(got instanceof CameraCaptureSession)) throw new IllegalStateException("会话：" + got);
             CameraCaptureSession ses = (CameraCaptureSession) got;
             CaptureRequest.Builder rb = dev.createCaptureRequest(CameraDevice.TEMPLATE_RECORD); rb.addTarget(sf);
-            ses.setRepeatingRequest(rb.build(), null, bgh);
-            mr.start(); Thread.sleep(3000); mr.stop();
+            ses.setRepeatingRequest(rb.build(), new CameraCaptureSession.CaptureCallback() {
+                public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest rq, TotalCaptureResult tr) { camFrames.incrementAndGet(); }
+            }, bgh);
+            mr.start(); Thread.sleep(3000);
+            r.put("camFrames", camFrames.get());
+            try { mr.stop(); } catch (RuntimeException e) { r.put("stopError", e.getMessage()); out.delete(); }
             ses.close();
         } finally { dev.close(); mr.release(); }
         r.put("bytes", out.length());
+        if (r.has("stopError")) return r.put("ok", "fail");
         MediaMetadataRetriever mm = new MediaMetadataRetriever(); mm.setDataSource(out.getPath());
         long dur = Long.parseLong(String.valueOf(mm.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)));
         r.put("durationMs", dur).put("hasVideo", "yes".equals(mm.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)))
@@ -1098,10 +1108,10 @@ public class Probe extends Activity {
         startForegroundService(new Intent(this, Fgs.class));
         boolean up = FGS.await(8, TimeUnit.SECONDS);
         JSONObject r = ok(up).put("latencyMs", SystemClock.elapsedRealtime() - t);
-        Thread.sleep(500);
+        Thread.sleep(11000); // 安卓 12 起前台服务通知最多推迟 10 秒才显示
         boolean shown = false; for (StatusBarNotification sb : getSystemService(NotificationManager.class).getActiveNotifications()) if (sb.getId() == 43) shown = true;
         stopService(new Intent(this, Fgs.class));
-        return r.put("notificationShown", shown);
+        return r.put("notificationShown", shown).put("ok", up && shown ? "ok" : up ? "warn" : "fail");
     }
 
     // ---------- 精确闹钟（闹钟、提醒类 App）----------
@@ -1115,8 +1125,9 @@ public class Probe extends Activity {
         registerReceiver(br, new IntentFilter(act), Context.RECEIVER_NOT_EXPORTED);
         PendingIntent pi = PendingIntent.getBroadcast(this, 2, new Intent(act).setPackage(getPackageName()), PendingIntent.FLAG_IMMUTABLE);
         long t = SystemClock.elapsedRealtime();
-        am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, t + 3000, pi);
-        boolean fired = l.await(15, TimeUnit.SECONDS); long late = SystemClock.elapsedRealtime() - t - 3000;
+        // 系统规定闹钟最早 5 秒后响（AlarmManager 最小提前量），设 6 秒
+        am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, t + 6000, pi);
+        boolean fired = l.await(20, TimeUnit.SECONDS); long late = SystemClock.elapsedRealtime() - t - 6000;
         unregisterReceiver(br);
         return r.put("fired", fired).put("lateMs", late).put("ok", fired && late < 1500 ? "ok" : fired ? "warn" : "fail");
     }

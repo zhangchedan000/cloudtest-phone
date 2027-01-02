@@ -66,6 +66,7 @@ def syscheck(p):
     s['tombstones'] = X(p, 'ls /data/tombstones 2>/dev/null | grep -vc pb')
     s['avcDenied'] = X(p, "logcat -d -b all | grep 'avc:  denied' | grep -oE 'scontext=u:r:[a-z0-9_]+|tcontext=u:object_r:[a-z0-9_]+|\\{ [a-z_ ]+ \\}' | paste - - - | sort | uniq -c | sort -rn | head -10")
     s['errTags'] = X(p, "logcat -d -b main,system '*:E' | sed -E 's/^.{31}[EF] ([^:]+):.*/\\1/' | sed 's/ *$//' | sort | uniq -c | sort -rn | head -15")
+    s['recorderLog'] = X(p, "logcat -d | grep -iE 'MediaRecorder|StagefrightRecorder|MPEG4Writer|CameraSource|Camera3-|CCodec|GraphicBufferSource|MediaCodec|Codec2|C2[A-Z]' | grep -E ' [EF] ' | sed -E 's/^.{31}//' | sort | uniq -c | sort -rn | head -25")
     s['errTotal'] = X(p, "logcat -d -b main,system '*:E' | wc -l")
     s['verityErr'] = X(p, "logcat -d | grep -c 'verity-protect'")
     s['deviceConfigDenied'] = X(p, "logcat -d | grep -c 'mutate flag'")
