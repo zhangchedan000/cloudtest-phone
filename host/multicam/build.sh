@@ -8,7 +8,7 @@ source ../android-toolchain.sh
 tc="$PP_NDK/toolchains/llvm/prebuilt/linux-x86_64"
 # CI may use the system clang++ with only the Android sysroot and runtime installed.
 resdir=$(ls -d "$tc"/lib/clang/*/ | sort -V | tail -1)
-cc=(clang++ --target=aarch64-linux-android35 --sysroot="$tc/sysroot" -resource-dir "${resdir%/}" -std=c++17 -Iinclude -O2 -fPIC -fno-exceptions -fno-rtti -nostdlib++ -fuse-ld=lld)
+cc=(clang++ --target=aarch64-linux-android35 --sysroot="$tc/sysroot" -resource-dir "${resdir%/}" -std=c++17 -Iinclude -O2 -fPIC -fno-exceptions -fno-rtti -nostdlib++ -fuse-ld=lld -rtlib=compiler-rt -unwindlib=libunwind)
 # Build the provider and standalone HAL checks with Android platform libc++.
 for lib in libc++ libjsoncpp libprism_camera_base libgooglecamerahal libgooglecamerahalutils; do
   "${cc[@]}" -shared -nostdlib -Wl,-soname,"$lib.so" -x c++ /dev/null -o "out/$lib.so"
