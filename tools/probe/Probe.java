@@ -242,6 +242,8 @@ public class Probe extends Activity {
                     .put("refresh", d.getRefreshRate()).put("modes", modes).put("rotation", d.getRotation()).put("state", d.getState())
                     .put("hdr", hc == null ? 0 : hc.getSupportedHdrTypes().length).put("wideColor", d.isWideColorGamut()));
             if (m.widthPixels <= 0 || d.getState() != Display.STATE_ON) r.put("ok", "fail");
+            boolean hit = false; for (Display.Mode md : d.getSupportedModes()) if (Math.abs(md.getRefreshRate() - d.getRefreshRate()) < 1) hit = true;
+            if (!hit && !"fail".equals(r.optString("ok"))) r.put("ok", "warn").put("refreshNotInModes", true);
         }
         r.put("displays", ds).put("brightness", Settings.System.getInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, -1))
          .put("fontScale", getResources().getConfiguration().fontScale);
@@ -777,7 +779,8 @@ public class Probe extends Activity {
                 .put("health", b.getIntExtra(BatteryManager.EXTRA_HEALTH, -1)).put("present", b.getBooleanExtra(BatteryManager.EXTRA_PRESENT, false))
                 .put("capacityProp", bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)).put("currentNowUa", bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW))
                 .put("powerSave", getSystemService(PowerManager.class).isPowerSaveMode());
-        boolean good = lvl > 0 && temp > 100 && temp < 500 && b.getBooleanExtra(BatteryManager.EXTRA_PRESENT, false);
+        int cap = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+        boolean good = lvl > 0 && temp > 100 && temp < 500 && b.getBooleanExtra(BatteryManager.EXTRA_PRESENT, false) && Math.abs(cap - lvl * 100 / Math.max(1, scale)) <= 2;
         return r.put("ok", good ? "ok" : "warn");
     }
 
@@ -810,7 +813,7 @@ public class Probe extends Activity {
         ui.post(() -> {
             try {
                 WebView w = new WebView(this); ref.set(w);
-                w.getSettings().setJavaScriptEnabled(true);
+                w.getSettings().setJavaScriptEnabled(true); w.getSettings().setDomStorageEnabled(true);
                 w.addJavascriptInterface(new Object() { @JavascriptInterface public void done(String s) { q.add(s); } }, "pp");
                 w.setWebViewClient(new WebViewClient());
                 addContentView(w, new ViewGroup.LayoutParams(400, 400));
@@ -914,6 +917,15 @@ public class Probe extends Activity {
         int cams = getSystemService(CameraManager.class).getCameraIdList().length;
         if (pm.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) != (cams > 0)) mismatch.put("相机 功能与实际数量不符 " + cams);
         if (pm.hasSystemFeature(PackageManager.FEATURE_NFC) != (NfcAdapter.getDefaultAdapter(this) != null)) mismatch.put("NFC 功能与适配器不符");
+        boolean flash = false, af = false; CameraManager cmm = getSystemService(CameraManager.class);
+        for (String id : cmm.getCameraIdList()) { CameraCharacteristics ch = cmm.getCameraCharacteristics(id); if (Boolean.TRUE.equals(ch.get(CameraCharacteristics.FLASH_INFO_AVAILABLE))) flash = true;
+            int[] m = ch.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES); if (m != null) for (int x : m) if (x != 0) af = true; }
+        if (pm.hasSystemFeature(PackageManager.FEATURE_CAMERA_FLASH) != flash) mismatch.put("闪光灯 功能=" + pm.hasSystemFeature(PackageManager.FEATURE_CAMERA_FLASH) + " 相机=" + flash);
+        if (pm.hasSystemFeature(PackageManager.FEATURE_CAMERA_AUTOFOCUS) != af) mismatch.put("自动对焦 功能=" + pm.hasSystemFeature(PackageManager.FEATURE_CAMERA_AUTOFOCUS) + " 相机=" + af);
+        LocationManager lmm = getSystemService(LocationManager.class);
+        if (pm.hasSystemFeature(PackageManager.FEATURE_LOCATION_GPS) != lmm.getAllProviders().contains(LocationManager.GPS_PROVIDER)) mismatch.put("GPS 功能=" + pm.hasSystemFeature(PackageManager.FEATURE_LOCATION_GPS) + " 定位源=" + lmm.getAllProviders().contains(LocationManager.GPS_PROVIDER));
+        BluetoothManager bmm = getSystemService(BluetoothManager.class);
+        if (bmm != null && bmm.getAdapter() != null && pm.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE) != (bmm.getAdapter().getBluetoothLeScanner() != null)) mismatch.put("蓝牙LE 功能=" + pm.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE) + " 实际能扫=" + (bmm.getAdapter().getBluetoothLeScanner() != null));
         r.put("mismatch", mismatch);
         boolean gms = !"没装".equals(ver.optString("com.google.android.gms"));
         return r.put("hasGms", gms).put("ok", mismatch.length() == 0 ? "ok" : "warn");
@@ -944,7 +956,7 @@ public class Probe extends Activity {
     JSONObject download() throws Exception {
         DownloadManager dm = getSystemService(DownloadManager.class);
         long id = dm.enqueue(new DownloadManager.Request(Uri.parse("https://www.google.com/robots.txt"))
-                .setDestinationInExternalFilesDir(this, null, "dl.txt").setNotificationVisibility(DownloadManager.Request.VISIBILITY_HIDDEN));
+                .setDestinationInExternalFilesDir(this, null, "dl.txt").setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE));
         long t = SystemClock.elapsedRealtime(); int status = 0; long bytes = 0;
         while (SystemClock.elapsedRealtime() - t < 30000) {
             android.database.Cursor c = dm.query(new DownloadManager.Query().setFilterById(id));

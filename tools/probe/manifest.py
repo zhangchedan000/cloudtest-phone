@@ -5,7 +5,7 @@ pkg = 'test.qphone.probe'
 perms = ('INTERNET ACCESS_NETWORK_STATE ACCESS_WIFI_STATE CHANGE_WIFI_STATE CAMERA RECORD_AUDIO ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION '
          'BLUETOOTH BLUETOOTH_ADMIN BLUETOOTH_CONNECT BLUETOOTH_SCAN BLUETOOTH_ADVERTISE NFC VIBRATE POST_NOTIFICATIONS READ_PHONE_STATE '
          'READ_CONTACTS READ_CALENDAR READ_MEDIA_IMAGES READ_MEDIA_VIDEO READ_MEDIA_AUDIO ACTIVITY_RECOGNITION WAKE_LOCK USE_BIOMETRIC '
-         'RECEIVE_BOOT_COMPLETED NEARBY_WIFI_DEVICES MODIFY_AUDIO_SETTINGS').split()
+         'RECEIVE_BOOT_COMPLETED NEARBY_WIFI_DEVICES MODIFY_AUDIO_SETTINGS QUERY_ALL_PACKAGES').split()
 # 前几个字符串的下标要和资源号表一一对应
 attrs = [('name', 0x01010003), ('exported', 0x01010010), ('minSdkVersion', 0x0101020c), ('targetSdkVersion', 0x01010270),
          ('versionCode', 0x0101021b), ('permission', 0x01010006), ('label', 0x01010001)]
@@ -23,7 +23,9 @@ xml = node(0x100, ns)
 def op(k, **a):
     global xml
     body = b''
-    for name, v in sorted(a.items(), key=lambda it: idx(it[0])):
+    rid = dict(attrs)
+    # 属性要按资源号从小到大排，不然系统读不到后面的（踩过：service 的 permission 被当成没写）
+    for name, v in sorted(a.items(), key=lambda it: (rid.get(it[0], 0), idx(it[0]))):
         kind = 18 if type(v) == bool else 16 if type(v) == int else 3
         val = idx(v) if kind == 3 else (0xffffffff if v is True else 0) if kind == 18 else int(v)
         body += enc('IIIHBBI', idx(None if name == 'package' else uri), idx(name), val if kind == 3 else idx(None), 8, 0, kind, val)
