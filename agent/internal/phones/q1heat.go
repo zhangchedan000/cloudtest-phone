@@ -77,7 +77,7 @@ func (s *Service) TestHeat(ctx context.Context, id string, rise int) error {
 	}
 	st := s.store.Snapshot()
 	p, err := st.Phone(id)
-	if err != nil || !managed(*p) {
+	if err != nil || !virtualPower(*p) {
 		return ErrInvalid
 	}
 	dir := filepath.Join(s.phoneDir(id), "q1-power")

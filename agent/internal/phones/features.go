@@ -220,6 +220,42 @@ func (s *Service) imageFeatures(ctx context.Context, image string) (map[string]i
 }
 
 // featureBinds 机型录了真机特性列表时，开机前挂进去的特性文件。androidVersion 用来钳 deqp.level（踩坑 #167）。
+// workingFeatures 这台手机上实际能用的硬件对应的系统特性（传感器、相机、定位、蓝牙 LE）。
+// unlisted=true 表示机型没录真机特性清单：相机 / 定位 / 蓝牙这几项才按实际补；录了清单的照清单（planFeatures）。
+func (s *Service) workingFeatures(ctx context.Context, image string, m *Model, unlisted, steps bool) map[string]bool {
+	enabled := map[string]bool{}
+	if s.cfg.Sensors && s.imageHasSensors(ctx, image) {
+		enabled = sensorFeatures(sensorMask(m))
+		if motionPlan(m).Hinge > 0 {
+			enabled["android.hardware.sensor.hinge_angle"] = true
+		}
+		if steps {
+			enabled["android.hardware.sensor.stepcounter"] = true
+			enabled["android.hardware.sensor.stepdetector"] = true
+		}
+	}
+	if s.imageLabel(ctx, image, "prism.camera") == "1" {
+		// 模拟摄像头：后摄带闪光灯、能自动对焦，前摄一个（camera.go）
+		enabled["android.hardware.camera.any"] = true
+		if unlisted {
+			for _, f := range []string{"camera", "camera.front", "camera.flash", "camera.autofocus"} {
+				enabled["android.hardware."+f] = true
+			}
+		}
+	}
+	if unlisted {
+		// 定位：管家总会挂上 gps / network / fused 三个定位源（location.go）
+		enabled["android.hardware.location"] = true
+		enabled["android.hardware.location.gps"] = true
+		enabled["android.hardware.location.network"] = true
+		if btAvailable() && s.cfg.Sensors && s.imageHasBT(ctx, image) {
+			enabled["android.hardware.bluetooth"] = true
+			enabled["android.hardware.bluetooth_le"] = true
+		}
+	}
+	return enabled
+}
+
 func (s *Service) featureBinds(ctx context.Context, id, image string, m *Model, androidVersion int, gms bool, steps bool) []string {
 	if m == nil {
 		return nil
@@ -245,22 +281,15 @@ func (s *Service) featureBinds(ctx context.Context, id, image string, m *Model, 
 		if len(m.Features) > 0 {
 			remove = planStoreNFC(androidVersion, gms, s.imageLabel(ctx, image, "prism.nfc") == "1", m.Features, img, add, remove)
 		}
-		enabled := sensorFeatures(sensorMask(m))
-		if len(m.Features) == 0 && btAvailable() && s.cfg.Sensors && s.imageHasBT(ctx, image) {
-			enabled["android.hardware.bluetooth_le"] = true
+	}
+	// 安卓 15/16（带不带商店都一样）：手机里实际能用的硬件，系统也要声明有，
+	// App 用 hasSystemFeature 判断，声明少了就当没有（功能体检 2027-01-02：无商店版陀螺仪 / 闪光灯 / GPS / 蓝牙 LE 等对不上）。
+	if androidVersion == 15 || androidVersion == 16 {
+		if add == nil {
+			add = make(map[string]int)
 		}
-		if _, ok := img["android.hardware.camera"]; ok {
-			enabled["android.hardware.camera.any"] = true
-		}
-		if motionPlan(m).Hinge > 0 {
-			enabled["android.hardware.sensor.hinge_angle"] = true
-		}
-		if steps {
-			enabled["android.hardware.sensor.stepcounter"] = true
-			enabled["android.hardware.sensor.stepdetector"] = true
-		}
-		for name, ok := range enabled {
-			if _, exists := img[name]; ok && !exists {
+		for name := range s.workingFeatures(ctx, image, m, len(m.Features) == 0, steps) {
+			if _, exists := img[name]; !exists {
 				add[name] = 0
 			}
 		}

@@ -268,7 +268,7 @@ func (s *Service) pushVirtualBattery(ctx context.Context, id, name string, b bat
 	}
 	st := s.store.Snapshot()
 	p, e := st.Phone(id)
-	if e != nil || !managed(*p) {
+	if e != nil || !virtualPower(*p) {
 		return false, nil
 	}
 	spec := sensors.Battery{Level: b.Level, TempDeci: b.TempDeci, Charging: b.Charging, Private: true, Tech: "Li-ion"}

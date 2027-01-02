@@ -15,6 +15,12 @@ func managed(p store.Phone) bool {
 	return p.Gapps && (p.AndroidVersion == 15 || p.AndroidVersion == 16)
 }
 
+// virtualPower 安卓 15/16（带不带商店都一样）用管家自己的电池服务（q1-health）：
+// 不用的话无商店版读到板子内核的测试电池（固定 50%、3300mV），和系统广播的电量对不上（功能体检 2027-01-02）。
+func virtualPower(p store.Phone) bool {
+	return p.AndroidVersion == 15 || p.AndroidVersion == 16
+}
+
 type GMSInit struct {
 	readyPair string
 	Changes   int    `json:"startupChanges,omitempty"`

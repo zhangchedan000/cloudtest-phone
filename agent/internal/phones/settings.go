@@ -236,8 +236,12 @@ func (s *Service) configureSettings(ctx context.Context, id string, fresh bool) 
 	if err := s.connectWifi(ctx, id, s.resolvedValues(*p, st)); err != nil {
 		problems = append(problems, err.Error())
 	}
-	// 虚拟定位：设了就重设进去（location.go）
+	// 虚拟定位：设了用设的，没设按代理国家（location.go）
 	s.applyLocation(ctx, id)
+	// 高刷屏：系统默认把画面限在 60，机型是 90/120 的要放开，不然屏幕模式写 120、实际只跑 60（功能体检 2027-01-02）
+	if fps := redroidFPS(s.resolvedValues(*p, st)["refreshRate"]); fps > 60 {
+		_, _ = s.run.Run(ctx, "docker", "exec", name, "sh", "-c", fmt.Sprintf("settings put system peak_refresh_rate %d; settings put system min_refresh_rate %d", fps, fps))
+	}
 	// 导航栏默认手势：去掉挡 App 的三键栏（nav.go）
 	s.applyNavGesture(ctx, id)
 	// 原生桌面：新装的 App 自动在主屏幕摆一个图标（像 Pixel；launcher.go）

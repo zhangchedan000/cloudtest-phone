@@ -1245,7 +1245,7 @@ func (s *Service) startLocked(ctx context.Context, id string) error {
 		if managed(*p) && len(motion) > 0 {
 			spec.VirtualMotion = true
 		}
-		if managed(*p) && spec.Battery != nil {
+		if virtualPower(*p) && spec.Battery != nil {
 			spec.Battery.Private = true
 			spec.Battery.Tech = "Li-ion"
 

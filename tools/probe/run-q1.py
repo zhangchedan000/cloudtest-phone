@@ -30,7 +30,7 @@ def X(p, s, t=60):
     try: return subprocess.run(['/opt/prism-phone/prism-phone-agent', 'pp-cmdc', f'/mmc/pp-data/phones/{p}/ppc/s', '--', 'sh', '-c', s], capture_output=True, timeout=t).stdout.decode('utf-8', 'replace').strip()
     except Exception as e: return f'ERR {e}'
 PLAN = [(16, 'google-pixel-9-pro', True), (15, 'xiaomi-13t', True), (16, 'nothing-phone-2a', False)]
-if len(sys.argv) > 3 and sys.argv[3] != '--keep': PLAN = [PLAN[int(i)] for i in sys.argv[3].split(',')]
+if len(sys.argv) > 3 and not sys.argv[3].startswith('--'): PLAN = [PLAN[int(i)] for i in sys.argv[3].split(',')]
 used = {x.get('proxyId') for x in phones()}
 px = api('GET', '/proxies'); px = px.get('proxies', px) if isinstance(px, dict) else px
 free = sorted([x for x in px if (x.get('check') or {}).get('ok') and x['id'] not in used and x['check'].get('country') == 'HK'], key=lambda x: x['check'].get('latencyMs') or 9999)
@@ -108,7 +108,7 @@ def one(p):
     log(n, '管理页装 APK %.1f 秒' % (time.time() - t), r[:120])
     for pm in PERMS: X(p, f'pm grant test.qphone.probe android.permission.{pm} 2>/dev/null', 15)
     crash0 = X(p, 'logcat -d -b crash | grep -cE "FATAL EXCEPTION|Fatal signal"')
-    api('POST', f'/phones/{p}/location', {'lat': 22.2855, 'lng': 114.1577})  # 虚拟定位（不设的话 App 拿不到任何位置）
+    if '--set-location' in sys.argv: api('POST', f'/phones/{p}/location', {'lat': 22.2855, 'lng': 114.1577})  # 默认不设：验证管家按代理国家给的默认位置
     with GO:
         w0 = time.time()
         while True:
