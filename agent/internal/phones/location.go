@@ -132,7 +132,7 @@ func (s *Service) SetLocation(ctx context.Context, id string, lat, lng float64) 
 	}); err != nil {
 		return err
 	}
-	if s.isRunning(ctx, id) {
+	if s.isRunning(ctx, id) && s.bootDone(ctx, id) { // 还在开机的：开机后的设置流程会设
 		return s.pushLocation(ctx, id, lat, lng, true)
 	}
 	return nil
@@ -150,7 +150,7 @@ func (s *Service) ClearLocation(ctx context.Context, id string) error {
 	}); err != nil {
 		return err
 	}
-	if s.isRunning(ctx, id) {
+	if s.isRunning(ctx, id) && s.bootDone(ctx, id) {
 		// 关掉单独设的位置：回到按代理国家的默认位置；连默认都没有才撤掉测试定位
 		st := s.store.Snapshot()
 		if p, err := st.Phone(id); err == nil {
@@ -179,11 +179,23 @@ func (s *Service) RunLocationRefresh(ctx context.Context, every time.Duration) {
 				c, cancel := context.WithTimeout(ctx, 10*time.Second)
 				if s.isRunning(c, p.ID) {
 					// 管家重启后第一次推：连定位源一起建（老手机开机时可能还没有默认定位）
-					_, done := locReady.Load(p.ID)
-					_ = s.pushLocation(c, p.ID, l.Lat, l.Lng, !done)
+					// 定位源只在开机完成后建：开机中途抢先建了同名的 gps 测试源，系统随后加真 gps 源时
+					// checkState 失败，system_server 整个崩掉重启（功能体检复测 2027-01-02 抓到）。
+					// 开机后的设置流程（applyLocation）会建；这里只补「管家重启前就开着的手机」。
+					if _, done := locReady.Load(p.ID); done {
+						_ = s.pushLocation(c, p.ID, l.Lat, l.Lng, false)
+					} else if s.bootDone(c, p.ID) {
+						_ = s.pushLocation(c, p.ID, l.Lat, l.Lng, true)
+					}
 				}
 				cancel()
 			}
 		}
 	}
+}
+
+// bootDone 手机里安卓开机完成了吗（sys.boot_completed=1）。
+func (s *Service) bootDone(ctx context.Context, id string) bool {
+	out, err := s.run.Run(ctx, "docker", "exec", containerName(id), "getprop", "sys.boot_completed")
+	return err == nil && strings.TrimSpace(out) == "1"
 }

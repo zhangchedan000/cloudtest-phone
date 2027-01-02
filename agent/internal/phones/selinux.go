@@ -225,6 +225,9 @@ func (s *Service) writeBindPaths(id string, binds []string) {
 		f := strings.Split(b, ":")
 		if len(f) >= 2 && strings.HasPrefix(f[1], "/") {
 			ps = append(ps, f[1])
+			if f[1] == gmsConfigOverlay {
+				ps = append(ps, gmsConfigLabelDir)
+			}
 		}
 	}
 	s.addBindPaths(id, ps)

@@ -106,6 +106,13 @@ func (s *Service) prepareData(ctx context.Context, id string, byKey map[string]a
 			return "", err
 		}
 	}
+	// fs-verity：安卓 11 起系统给权限 / 包数据文件开 verity，盘不支持就每次开机几十条报错（踩坑 #285）。
+	// 老手机的盘挂上之前补这个特性（只加特性标记，不动数据；已有就什么都不变）。
+	if _, err := exec.LookPath("tune2fs"); err == nil {
+		if out, err := s.run.Run(ctx, "tune2fs", "-O", "verity", img); err != nil {
+			log.Printf("手机 %s：存储没开 fs-verity：%v %s", id, err, strings.TrimSpace(out))
+		}
+	}
 	if out, err := s.run.Run(ctx, "mount", "-o", "loop,noatime", img, dir); err != nil {
 		return "", fmt.Errorf("挂载手机存储失败：%v %s", err, out)
 	}
@@ -128,7 +135,7 @@ func createImage(ctx context.Context, run Runner, img string, size int64) error 
 		return fmt.Errorf("建手机存储镜像：%w", err)
 	}
 	f.Close()
-	if out, err := run.Run(ctx, "mkfs.ext4", "-q", "-F", "-m", "0", "-E", "lazy_itable_init=1,lazy_journal_init=1", tmp); err != nil {
+	if out, err := run.Run(ctx, "mkfs.ext4", "-q", "-F", "-m", "0", "-O", "verity", "-E", "lazy_itable_init=1,lazy_journal_init=1", tmp); err != nil {
 		os.Remove(tmp)
 		return fmt.Errorf("格式化手机存储：%v %s", err, out)
 	}
