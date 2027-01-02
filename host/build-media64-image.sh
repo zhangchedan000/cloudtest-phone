@@ -14,7 +14,7 @@
 # 两个镜像的 ro.system.build.id 和 ro.build.version.incremental 必须一致，否则拒绝（库接口可能对不上）。
 # 32 位那份 mediaserver 被 64 位覆盖；32 位的库留着不动（别的 32 位进程可能用）。
 #
-# 用法（root，ARM64 宿主机，装好 docker；板子上有 debian:12-slim 和 apt 缓存）：
+# 用法（root，ARM64 宿主机，装好 docker；板子上有 pp-setfiles:12，或 debian:12-slim + apt 缓存）：
 #   bash host/build-media64-image.sh prism-redroid-mali:15-gms-wifi-tel-apps prism-redroid-mali:15-wifi-tel-apps
 #   bash host/build-media64-image.sh <带商店镜像> <同版本不带商店镜像> [产出名]
 # 产出镜像带标签 prism.media64=1。不会改原镜像的名字；切换/回退由人决定（见进度记录）。
@@ -33,7 +33,9 @@ B=${PP_BUILD:-/opt/prism-phone}
 if [ "$B" = /opt/prism-phone ] && mountpoint -q /mmc 2>/dev/null; then B=/mmc/pp-build; fi
 mkdir -p "$B"
 aptc="$B/kmod/aptcache"; mkdir -p "$aptc"
-docker image inspect debian:12-slim >/dev/null 2>&1 || die "缺 debian:12-slim 镜像（打标签要用）"
+# 本机有装好工具的 pp-setfiles:12 就用它，不用每次联网装（踩坑 #281）
+tool=debian:12-slim; docker image inspect pp-setfiles:12 >/dev/null 2>&1 && tool=pp-setfiles:12
+docker image inspect "$tool" >/dev/null 2>&1 || die "缺 $tool 镜像（打标签要用）"
 
 W=$(mktemp -d "$B/tmp-media64.XXXX")
 trap 'rm -rf "$W"' EXIT
@@ -87,8 +89,8 @@ rm -f "$W/fc.part"; docker rm "$cid" >/dev/null
 docker image inspect -f '{{.GraphDriver.Data.UpperDir}}' "$out" > "$W/layers"
 DR=$(docker info -f '{{.DockerRootDir}}')
 log "给新层打 SELinux 标签（setfiles）"
-docker run --rm --privileged --platform linux/arm64 -v "$W:/w" -v "$DR:$DR" -v "$aptc:/aptc" debian:12-slim bash -ec '
-  apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq --no-install-recommends -o Dir::Cache::Archives=/aptc policycoreutils python3 >/dev/null 2>&1
+docker run --rm --privileged --platform linux/arm64 -v "$W:/w" -v "$DR:$DR" -v "$aptc:/aptc" "$tool" bash -ec '
+  command -v setfiles >/dev/null && command -v python3 >/dev/null || { apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq --no-install-recommends -o Dir::Cache::Archives=/aptc policycoreutils python3 >/dev/null 2>&1; }
   mount -t selinuxfs selinuxfs /sys/fs/selinux
   python3 -c "import os; d=open(\"/w/policy\",\"rb\").read(); fd=os.open(\"/sys/fs/selinux/load\",os.O_WRONLY); assert os.write(fd,d)==len(d); os.close(fd)"
   while read -r L; do [ -d "$L" ] || continue; setfiles -F -r "$L" /w/file_contexts "$L" 2>&1 | grep -v "Could not set context\|No such file" | tail -3 || true; done < /w/layers
