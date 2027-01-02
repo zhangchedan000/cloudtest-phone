@@ -82,6 +82,15 @@ func (s *Service) prepareData(ctx context.Context, id string, byKey map[string]a
 		return dir, nil
 	}
 	if isMounted(ctx, s.run, dir) {
+		// 关机不卸存储盘，老手机的盘一直挂着、走不到下面「挂载前补 fs-verity」：还没开的先卸下来（容器这时已经停了），
+		// 走下面重新挂（踩坑 #285）。卸不下来就照旧用着，下次再补。
+		if dataWritable(dir) && fileExists(img) && !hasVerity(ctx, s.run, img) {
+			if _, err := s.run.Run(ctx, "umount", dir); err == nil {
+				log.Printf("手机 %s：存储盘补开 fs-verity，先卸下重挂", id)
+			}
+		}
+	}
+	if isMounted(ctx, s.run, dir) {
 		if dataWritable(dir) {
 			return dir, nil
 		}
@@ -163,4 +172,21 @@ func (s *Service) releaseData(ctx context.Context, id string) error {
 		}
 	}
 	return nil
+}
+
+// hasVerity 存储镜像开了 fs-verity 特性吗。没有 tune2fs（查不了）当作开了，不去折腾。
+func hasVerity(ctx context.Context, run Runner, img string) bool {
+	if _, err := exec.LookPath("tune2fs"); err != nil {
+		return true
+	}
+	out, err := run.Run(ctx, "tune2fs", "-l", img)
+	if err != nil {
+		return true
+	}
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, "Filesystem features:") {
+			return strings.Contains(l, " verity")
+		}
+	}
+	return true
 }
