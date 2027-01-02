@@ -5,10 +5,11 @@ pkg = 'test.qphone.probe'
 perms = ('INTERNET ACCESS_NETWORK_STATE ACCESS_WIFI_STATE CHANGE_WIFI_STATE CAMERA RECORD_AUDIO ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION '
          'BLUETOOTH BLUETOOTH_ADMIN BLUETOOTH_CONNECT BLUETOOTH_SCAN BLUETOOTH_ADVERTISE NFC VIBRATE POST_NOTIFICATIONS READ_PHONE_STATE '
          'READ_CONTACTS READ_CALENDAR READ_MEDIA_IMAGES READ_MEDIA_VIDEO READ_MEDIA_AUDIO ACTIVITY_RECOGNITION WAKE_LOCK USE_BIOMETRIC '
-         'RECEIVE_BOOT_COMPLETED NEARBY_WIFI_DEVICES MODIFY_AUDIO_SETTINGS QUERY_ALL_PACKAGES').split()
+         'RECEIVE_BOOT_COMPLETED NEARBY_WIFI_DEVICES MODIFY_AUDIO_SETTINGS QUERY_ALL_PACKAGES WRITE_CONTACTS GET_ACCOUNTS '
+         'FOREGROUND_SERVICE FOREGROUND_SERVICE_DATA_SYNC USE_EXACT_ALARM').split()
 # 前几个字符串的下标要和资源号表一一对应
 attrs = [('name', 0x01010003), ('exported', 0x01010010), ('minSdkVersion', 0x0101020c), ('targetSdkVersion', 0x01010270),
-         ('versionCode', 0x0101021b), ('permission', 0x01010006), ('label', 0x01010001)]
+         ('versionCode', 0x0101021b), ('permission', 0x01010006), ('label', 0x01010001), ('foregroundServiceType', 0x01010599)]
 strings = [a for a, _ in attrs]
 def enc(f, *v): return struct.pack('<' + f, *v)
 def chunk(t, h, b): return enc('HHI', t, 8 + len(h), 8 + len(h) + len(b)) + h + b
@@ -40,6 +41,7 @@ for p in perms: single('uses-permission', name='android.permission.' + p)
 op('application', label='PPProbe')
 single('activity', name=pkg + '.Probe', exported=True)
 single('service', name=pkg + '.Probe$Job', exported=False, permission='android.permission.BIND_JOB_SERVICE')
+single('service', name=pkg + '.Probe$Fgs', exported=False, foregroundServiceType=1)
 cl('application'); cl('manifest')
 xml += node(0x101, ns)
 sdata = b''; offs = b''

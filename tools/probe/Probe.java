@@ -55,6 +55,18 @@ public class Probe extends Activity {
     HandlerThread bg;
     Handler bgh;
 
+    static final CountDownLatch FGS = new CountDownLatch(1);
+    public static class Fgs extends Service {
+        public IBinder onBind(Intent i) { return null; }
+        public int onStartCommand(Intent i, int f, int id) {
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            nm.createNotificationChannel(new NotificationChannel("ppfgs", "probe fgs", NotificationManager.IMPORTANCE_LOW));
+            Notification n = new Notification.Builder(this, "ppfgs").setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("probe").build();
+            try { startForeground(43, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC); FGS.countDown(); } catch (Throwable e) { Log.e(TAG, "fgs " + e); }
+            return START_NOT_STICKY;
+        }
+    }
+
     public static class Job extends JobService {
         public boolean onStartJob(JobParameters p) { JOB.countDown(); return false; }
         public boolean onStopJob(JobParameters p) { return false; }
@@ -140,6 +152,15 @@ public class Probe extends Activity {
         run("cpu_memory", 20000, this::cpuMem);
         run("fonts", 5000, this::fonts);
         run("biometric_lock", 5000, this::biometric);
+        run("video_record", 40000, this::videoRecord);
+        run("udp", 15000, this::udp);
+        run("foreground_service", 15000, this::fgs);
+        run("exact_alarm", 20000, this::exactAlarm);
+        run("contacts", 15000, this::contacts);
+        run("accounts_google", 8000, this::accountsGoogle);
+        run("audio_routing", 10000, this::audioRouting);
+        run("power", 8000, this::power);
+        run("region", 15000, this::region);
         try { all.put("_done", true); } catch (JSONException ignored) { }
         save();
         Log.i(TAG, "DONE");
@@ -1001,5 +1022,189 @@ public class Probe extends Activity {
         int cred = bm.canAuthenticate(android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL);
         return o().put("biometricWeak", weak).put("deviceCredential", cred).put("secure", km.isDeviceSecure()).put("locked", km.isKeyguardLocked())
                 .put("fingerprintFeature", getPackageManager().hasSystemFeature(PackageManager.FEATURE_FINGERPRINT)).put("ok", "ok");
+    }
+    // ---------- 录像：摄像头 + 麦克风录 3 秒 mp4，再读回来、用播放器放 ----------
+    JSONObject videoRecord() throws Exception {
+        JSONObject r = o();
+        CameraManager cm = getSystemService(CameraManager.class);
+        String back = null; for (String id : cm.getCameraIdList()) { Integer f = cm.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING); if (f != null && f == 1) { back = id; break; } }
+        if (back == null) return r.put("ok", "fail").put("error", "没有后摄");
+        File out = new File(getFilesDir(), "rec.mp4"); out.delete();
+        MediaRecorder mr = new MediaRecorder(this);
+        mr.setAudioSource(MediaRecorder.AudioSource.CAMCORDER); mr.setVideoSource(MediaRecorder.VideoSource.SURFACE);
+        mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4); mr.setOutputFile(out.getPath());
+        mr.setVideoEncoder(MediaRecorder.VideoEncoder.H264); mr.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+        mr.setVideoSize(1280, 720); mr.setVideoFrameRate(30); mr.setVideoEncodingBitRate(4_000_000); mr.setAudioSamplingRate(44100); mr.setAudioEncodingBitRate(96000);
+        mr.prepare();
+        final BlockingQueue<Object> q = new LinkedBlockingQueue<>();
+        cm.openCamera(back, new CameraDevice.StateCallback() {
+            public void onOpened(CameraDevice d) { q.add(d); }
+            public void onDisconnected(CameraDevice d) { q.add("disconnected"); d.close(); }
+            public void onError(CameraDevice d, int e) { q.add("error " + e); d.close(); }
+        }, bgh);
+        Object got = q.poll(8, TimeUnit.SECONDS);
+        if (!(got instanceof CameraDevice)) { mr.release(); throw new IllegalStateException("打不开相机：" + got); }
+        CameraDevice dev = (CameraDevice) got;
+        try {
+            Surface sf = mr.getSurface();
+            dev.createCaptureSession(Collections.singletonList(sf), new CameraCaptureSession.StateCallback() {
+                public void onConfigured(CameraCaptureSession s) { q.add(s); }
+                public void onConfigureFailed(CameraCaptureSession s) { q.add("配置失败"); }
+            }, bgh);
+            got = q.poll(8, TimeUnit.SECONDS);
+            if (!(got instanceof CameraCaptureSession)) throw new IllegalStateException("会话：" + got);
+            CameraCaptureSession ses = (CameraCaptureSession) got;
+            CaptureRequest.Builder rb = dev.createCaptureRequest(CameraDevice.TEMPLATE_RECORD); rb.addTarget(sf);
+            ses.setRepeatingRequest(rb.build(), null, bgh);
+            mr.start(); Thread.sleep(3000); mr.stop();
+            ses.close();
+        } finally { dev.close(); mr.release(); }
+        r.put("bytes", out.length());
+        MediaMetadataRetriever mm = new MediaMetadataRetriever(); mm.setDataSource(out.getPath());
+        long dur = Long.parseLong(String.valueOf(mm.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)));
+        r.put("durationMs", dur).put("hasVideo", "yes".equals(mm.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)))
+         .put("hasAudio", "yes".equals(mm.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)))
+         .put("size", mm.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH) + "x" + mm.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT))
+         .put("frameCount", mm.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT));
+        Bitmap fr = mm.getFrameAtTime(1_500_000); r.put("frameDecoded", fr != null); mm.release();
+        // 播放器放一秒，看进度走没走
+        MediaPlayer mp = new MediaPlayer(); mp.setDataSource(out.getPath()); mp.setVolume(0, 0); mp.prepare(); mp.start(); Thread.sleep(1200);
+        int pos = mp.getCurrentPosition(); mp.release(); r.put("playedMs", pos);
+        out.delete();
+        boolean good = r.getBoolean("hasVideo") && r.getBoolean("hasAudio") && dur > 2000 && dur < 4500 && r.getBoolean("frameDecoded") && pos > 600;
+        return r.put("ok", good ? "ok" : r.getBoolean("hasVideo") ? "warn" : "fail");
+    }
+
+    // ---------- UDP：直接发 DNS 查询（游戏、语音通话、QUIC 都走 UDP）----------
+    JSONObject udp() throws Exception {
+        JSONObject r = o(); int good = 0;
+        byte[] qy = {0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'c', 'o', 'm', 0, 0, 1, 0, 1};
+        for (String srv : new String[]{"8.8.8.8", "1.1.1.1", "9.9.9.9"}) {
+            try (DatagramSocket ds = new DatagramSocket()) {
+                ds.setSoTimeout(3000);
+                long t = SystemClock.elapsedRealtime();
+                ds.send(new DatagramPacket(qy, qy.length, InetAddress.getByName(srv), 53));
+                DatagramPacket p = new DatagramPacket(new byte[512], 512); ds.receive(p);
+                boolean ans = p.getLength() > 12 && p.getData()[0] == 0x12 && p.getData()[1] == 0x34 && ((p.getData()[7] & 255) > 0);
+                r.put(srv, ans ? (SystemClock.elapsedRealtime() - t) + "ms" : "回包不对"); if (ans) good++;
+            } catch (Exception e) { r.put(srv, e.getClass().getSimpleName()); }
+        }
+        return r.put("ok", good == 3 ? "ok" : good > 0 ? "warn" : "fail");
+    }
+
+    // ---------- 前台服务（音乐、导航、下载类 App 要用）----------
+    JSONObject fgs() throws Exception {
+        long t = SystemClock.elapsedRealtime();
+        startForegroundService(new Intent(this, Fgs.class));
+        boolean up = FGS.await(8, TimeUnit.SECONDS);
+        JSONObject r = ok(up).put("latencyMs", SystemClock.elapsedRealtime() - t);
+        Thread.sleep(500);
+        boolean shown = false; for (StatusBarNotification sb : getSystemService(NotificationManager.class).getActiveNotifications()) if (sb.getId() == 43) shown = true;
+        stopService(new Intent(this, Fgs.class));
+        return r.put("notificationShown", shown);
+    }
+
+    // ---------- 精确闹钟（闹钟、提醒类 App）----------
+    JSONObject exactAlarm() throws Exception {
+        AlarmManager am = getSystemService(AlarmManager.class);
+        JSONObject r = o().put("canExact", am.canScheduleExactAlarms());
+        if (!am.canScheduleExactAlarms()) return r.put("ok", "fail");
+        final CountDownLatch l = new CountDownLatch(1);
+        String act = "test.qphone.probe.EXACT";
+        BroadcastReceiver br = new BroadcastReceiver() { public void onReceive(Context c, Intent i) { l.countDown(); } };
+        registerReceiver(br, new IntentFilter(act), Context.RECEIVER_NOT_EXPORTED);
+        PendingIntent pi = PendingIntent.getBroadcast(this, 2, new Intent(act).setPackage(getPackageName()), PendingIntent.FLAG_IMMUTABLE);
+        long t = SystemClock.elapsedRealtime();
+        am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, t + 3000, pi);
+        boolean fired = l.await(15, TimeUnit.SECONDS); long late = SystemClock.elapsedRealtime() - t - 3000;
+        unregisterReceiver(br);
+        return r.put("fired", fired).put("lateMs", late).put("ok", fired && late < 1500 ? "ok" : fired ? "warn" : "fail");
+    }
+
+    // ---------- 通讯录：写一个联系人、读回来、删掉 ----------
+    JSONObject contacts() throws Exception {
+        ContentResolver cr = getContentResolver();
+        ContentValues v = new ContentValues(); v.putNull(ContactsContract.RawContacts.ACCOUNT_TYPE); v.putNull(ContactsContract.RawContacts.ACCOUNT_NAME);
+        Uri raw = cr.insert(ContactsContract.RawContacts.CONTENT_URI, v);
+        long id = ContentUris.parseId(raw);
+        ContentValues n = new ContentValues(); n.put(ContactsContract.Data.RAW_CONTACT_ID, id);
+        n.put(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE);
+        n.put(ContactsContract.CommonDataKinds.Phone.NUMBER, "+85212345678"); cr.insert(ContactsContract.Data.CONTENT_URI, n);
+        ContentValues nm = new ContentValues(); nm.put(ContactsContract.Data.RAW_CONTACT_ID, id);
+        nm.put(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE);
+        nm.put(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, "PPProbe Test"); cr.insert(ContactsContract.Data.CONTENT_URI, nm);
+        boolean found = false;
+        try (android.database.Cursor c = cr.query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI, new String[]{ContactsContract.CommonDataKinds.Phone.NUMBER},
+                ContactsContract.Data.RAW_CONTACT_ID + "=?", new String[]{String.valueOf(id)}, null)) { found = c != null && c.moveToFirst(); }
+        int del = cr.delete(ContentUris.withAppendedId(ContactsContract.RawContacts.CONTENT_URI, id).buildUpon().appendQueryParameter(ContactsContract.CALLER_IS_SYNCADAPTER, "true").build(), null, null);
+        return ok(found && del == 1).put("readBack", found).put("deleted", del);
+    }
+
+    // ---------- 账号 / 谷歌服务：登录谷歌账号要的组件在不在、能不能用 ----------
+    JSONObject accountsGoogle() throws Exception {
+        JSONObject r = o(); PackageManager pm = getPackageManager();
+        JSONArray types = new JSONArray(); boolean googleAuth = false;
+        for (android.accounts.AuthenticatorDescription d : android.accounts.AccountManager.get(this).getAuthenticatorTypes()) { types.put(d.type); if ("com.google".equals(d.type)) googleAuth = true; }
+        r.put("authTypes", types).put("googleAuthenticator", googleAuth);
+        boolean gms = false, vending = false, gsf = false;
+        for (String[] x : new String[][]{{"com.google.android.gms", "gms"}, {"com.android.vending", "play"}, {"com.google.android.gsf", "gsf"}}) {
+            try { ApplicationInfo ai = pm.getApplicationInfo(x[0], 0); r.put(x[1], ai.enabled ? "启用" : "停用"); if (ai.enabled) { if (x[1].equals("gms")) gms = true; if (x[1].equals("play")) vending = true; if (x[1].equals("gsf")) gsf = true; } }
+            catch (PackageManager.NameNotFoundException e) { r.put(x[1], "没有"); }
+        }
+        boolean store = gms || vending;
+        r.put("store", store);
+        // 带商店的：组件齐全 + 谷歌账号登录入口在；不带商店的：本来就没有，算正常
+        return r.put("ok", !store ? "ok" : gms && vending && gsf && googleAuth ? "ok" : "fail");
+    }
+
+    // ---------- 声音通道：有哪些输入输出设备、能不能拿到音频焦点 ----------
+    JSONObject audioRouting() throws Exception {
+        AudioManager am = getSystemService(AudioManager.class);
+        JSONArray outs = new JSONArray(), ins = new JSONArray();
+        for (AudioDeviceInfo d : am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) outs.put(d.getType());
+        for (AudioDeviceInfo d : am.getDevices(AudioManager.GET_DEVICES_INPUTS)) ins.put(d.getType());
+        AudioFocusRequest fr = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+                .setOnAudioFocusChangeListener(c -> { }, ui).build();
+        int g = am.requestAudioFocus(fr); am.abandonAudioFocusRequest(fr);
+        JSONObject r = o().put("outputs", outs).put("inputs", ins).put("focus", g == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+                .put("mode", am.getMode()).put("musicVol", am.getStreamVolume(AudioManager.STREAM_MUSIC)).put("musicMax", am.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
+                .put("ringerMode", am.getRingerMode()).put("sampleRate", am.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE))
+                .put("framesPerBuffer", am.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER));
+        boolean spk = false; for (int i = 0; i < outs.length(); i++) if (outs.getInt(i) == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) spk = true;
+        boolean mic = false; for (int i = 0; i < ins.length(); i++) if (ins.getInt(i) == AudioDeviceInfo.TYPE_BUILTIN_MIC) mic = true;
+        r.put("speaker", spk).put("builtinMic", mic);
+        return r.put("ok", spk && mic && g == AudioManager.AUDIOFOCUS_REQUEST_GRANTED ? "ok" : "warn");
+    }
+
+    // ---------- 电源：唤醒锁、省电白名单、温控 ----------
+    JSONObject power() throws Exception {
+        PowerManager pm = getSystemService(PowerManager.class);
+        PowerManager.WakeLock wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "pp:probe"); wl.acquire(3000); boolean held = wl.isHeld(); wl.release();
+        JSONObject r = o().put("wakeLock", held).put("interactive", pm.isInteractive()).put("idle", pm.isDeviceIdleMode())
+                .put("ignoringBatteryOpt", pm.isIgnoringBatteryOptimizations(getPackageName())).put("thermalStatus", pm.getCurrentThermalStatus())
+                .put("thermalHeadroom", Math.round(pm.getThermalHeadroom(10) * 100) / 100.0).put("sustainedPerf", pm.isSustainedPerformanceModeSupported());
+        return r.put("ok", held && pm.getCurrentThermalStatus() < PowerManager.THERMAL_STATUS_SEVERE ? "ok" : "warn");
+    }
+
+    // ---------- 地区：时区、语言、SIM 国家、定位是不是同一个地方（天气、地图显示当地时间用）----------
+    JSONObject region() throws Exception {
+        JSONObject r = o();
+        TelephonyManager tm = getSystemService(TelephonyManager.class);
+        TimeZone tz = TimeZone.getDefault(); double offH = tz.getOffset(System.currentTimeMillis()) / 3_600_000.0;
+        r.put("tz", tz.getID()).put("offsetH", offH).put("locale", Locale.getDefault().toLanguageTag())
+         .put("simCountry", tm.getSimCountryIso()).put("netCountry", tm.getNetworkCountryIso());
+        LocationManager lm = getSystemService(LocationManager.class);
+        Location l = null; for (String p : new String[]{"fused", "gps", "network"}) { try { Location x = lm.getLastKnownLocation(p); if (x != null) { l = x; break; } } catch (Exception ignored) { } }
+        if (l == null) return r.put("ok", "warn").put("location", "没有");
+        r.put("lat", Math.round(l.getLatitude() * 100) / 100.0).put("lng", Math.round(l.getLongitude() * 100) / 100.0);
+        double expect = l.getLongitude() / 15.0; // 经度推的时区，国家时区可能偏 2~3 小时（中国全用 +8）
+        boolean tzOk = Math.abs(offH - expect) <= 3.5;
+        String geoCountry = "";
+        try { List<Address> a = new Geocoder(this, Locale.US).getFromLocation(l.getLatitude(), l.getLongitude(), 1); if (a != null && !a.isEmpty()) geoCountry = a.get(0).getCountryCode(); } catch (Exception e) { geoCountry = "geocoder:" + e.getClass().getSimpleName(); }
+        r.put("geoCountry", geoCountry).put("tzMatchesLocation", tzOk);
+        boolean simOk = tm.getSimCountryIso().isEmpty() || geoCountry.length() != 2 || geoCountry.equalsIgnoreCase(tm.getSimCountryIso());
+        r.put("simMatchesLocation", simOk);
+        return r.put("ok", tzOk && simOk ? "ok" : "warn");
     }
 }

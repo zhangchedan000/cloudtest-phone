@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # 功能体检（在 Q1 板子上跑，root）：开临时机 → 用管理页同一个接口装探针 → App 角度 35 项 + 系统角度检查 → 收结果 → 删机。
 # 只动自己建的「临时测试-探针…」，不碰别的手机。
-# 用法：python3 run-q1.py <仓库提交号> <pp-probe.apk 的 sha256> [机型序号，如 0,2] [--keep]
+# 用法：python3 run-q1.py <仓库提交号> <pp-probe.apk 的 sha256> [机型序号，如 0,2] [--keep] [--set-location]
+# 机型 3 台一批：一批开机 → 逐台跑 → 删掉，再开下一批（--keep 时最后一批留着）
 #   结果在 /mmc/pp-deploy/probe/：log.txt（摘要）、<手机>-app.json（探针）、<手机>-sys.json（系统角度）
 # 全部开机装好以后，一台一台跑探针（等板子负载降下来），帧率、CPU、录音这些才不被别的手机开机拖慢。
 import json, os, re, subprocess, sys, threading, time, urllib.request
@@ -29,20 +30,26 @@ def phones():
 def X(p, s, t=60):
     try: return subprocess.run(['/opt/prism-phone/prism-phone-agent', 'pp-cmdc', f'/mmc/pp-data/phones/{p}/ppc/s', '--', 'sh', '-c', s], capture_output=True, timeout=t).stdout.decode('utf-8', 'replace').strip()
     except Exception as e: return f'ERR {e}'
-PLAN = [(16, 'google-pixel-9-pro', True), (15, 'xiaomi-13t', True), (16, 'nothing-phone-2a', False)]
+PLAN = [(16, 'google-pixel-9-pro', True), (15, 'xiaomi-13t', True), (16, 'nothing-phone-2a', False),
+        (15, 'samsung-sm-s921b', True), (16, 'oppo-pkb110', True), (15, 'redmi-note-13-pro-plus', False),
+        (16, 'samsung-sm-f7660', False), (15, 'vivo-v2307a', False), (15, 'xiaomi-12t', True)]
 if len(sys.argv) > 3 and not sys.argv[3].startswith('--'): PLAN = [PLAN[int(i)] for i in sys.argv[3].split(',')]
 used = {x.get('proxyId') for x in phones()}
 px = api('GET', '/proxies'); px = px.get('proxies', px) if isinstance(px, dict) else px
 free = sorted([x for x in px if (x.get('check') or {}).get('ok') and x['id'] not in used and x['check'].get('country') == 'HK'], key=lambda x: x['check'].get('latencyMs') or 9999)
 log('管家', run('/opt/prism-phone/prism-phone-agent -version'), '空闲香港节点', len(free))
-ids, R = [], {}
+R = {}
 GO = threading.Lock()
-for i, ((v, m, g), n) in enumerate(zip(PLAN, free)):
-    q = api('POST', '/phones', {'name': f'临时测试-探针{i+1}', 'modelId': m, 'androidVersion': v, 'proxyId': n['id'], 'groupId': '', 'gapps': g})
-    if 'id' in q: ids.append(q['id']); R[q['id']] = f'探针{i+1}-{m}-A{v}-' + ('商店' if g else '无商店')
-    else: log('建机失败', m, q)
+def create(batch, base):
+    ids = []
+    for i, ((v, m, g), n) in enumerate(zip(batch, free[:len(batch)])):
+        k = base + i + 1
+        q = api('POST', '/phones', {'name': f'临时测试-探针{k}', 'modelId': m, 'androidVersion': v, 'proxyId': n['id'], 'groupId': '', 'gapps': g})
+        if 'id' in q: ids.append(q['id']); R[q['id']] = f'探针{k}-{m}-A{v}-' + ('商店' if g else '无商店')
+        else: log('建机失败', m, q)
+    return ids
 PERMS = ('CAMERA RECORD_AUDIO ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION BLUETOOTH_CONNECT BLUETOOTH_SCAN BLUETOOTH_ADVERTISE POST_NOTIFICATIONS '
-         'READ_PHONE_STATE READ_CONTACTS READ_CALENDAR READ_MEDIA_IMAGES READ_MEDIA_VIDEO READ_MEDIA_AUDIO ACTIVITY_RECOGNITION NEARBY_WIFI_DEVICES').split()
+         'READ_PHONE_STATE READ_CONTACTS WRITE_CONTACTS GET_ACCOUNTS READ_CALENDAR READ_MEDIA_IMAGES READ_MEDIA_VIDEO READ_MEDIA_AUDIO ACTIVITY_RECOGNITION NEARBY_WIFI_DEVICES').split()
 SERVICES = ('activity package window input input_method power sensorservice media.camera media.audio_flinger media.audio_policy media.player media.extractor mount '
             'location nfc bluetooth_manager wifi connectivity netd phone isub telephony.registry vibrator_manager batterystats battery clipboard jobscheduler alarm '
             'notification statusbar display SurfaceFlinger gpu gfxinfo media.resource_manager android.system.keystore2.IKeystoreService/default textservices '
@@ -59,6 +66,9 @@ def syscheck(p):
     s['tombstones'] = X(p, 'ls /data/tombstones 2>/dev/null | grep -vc pb')
     s['avcDenied'] = X(p, "logcat -d -b all | grep 'avc:  denied' | grep -oE 'scontext=u:r:[a-z0-9_]+|tcontext=u:object_r:[a-z0-9_]+|\\{ [a-z_ ]+ \\}' | paste - - - | sort | uniq -c | sort -rn | head -10")
     s['errTags'] = X(p, "logcat -d -b main,system '*:E' | sed -E 's/^.{31}[EF] ([^:]+):.*/\\1/' | sed 's/ *$//' | sort | uniq -c | sort -rn | head -15")
+    s['errTotal'] = X(p, "logcat -d -b main,system '*:E' | wc -l")
+    s['verityErr'] = X(p, "logcat -d | grep -c 'verity-protect'")
+    s['deviceConfigDenied'] = X(p, "logcat -d | grep -c 'mutate flag'")
     s['atomicErr'] = X(p, "logcat -d -b main,system '*:E' | grep -E 'ResilientAtomicFile|AccessPersistence' | sed -E 's/^.{31}//' | sort | uniq -c | sort -rn | head -4 | cut -c1-260")
     s['docker'] = run(f"docker inspect -f 'cpus={{{{.HostConfig.NanoCpus}}}} quota={{{{.HostConfig.CpuQuota}}}} set={{{{.HostConfig.CpusetCpus}}}} mem={{{{.HostConfig.Memory}}}}' pp-{p}")
     s['topCpu'] = X(p, 'top -b -n1 -q -o %CPU,ARGS -s 1 | head -8')
@@ -135,11 +145,14 @@ def safe(p):
     try: one(p)
     except Exception:
         import traceback; log(R[p], '脚本出错', traceback.format_exc()[-800:])
-th = [threading.Thread(target=safe, args=(p,)) for p in ids]
-for t in th: t.start(); time.sleep(20)
-[t.join() for t in th]
-json.dump(R, open(f'{D}/names.json', 'w'), ensure_ascii=False)
-if '--keep' not in sys.argv:
-    th = [threading.Thread(target=api, args=('POST', f'/phones/{p}/stop', None, 150)) for p in ids]; [t.start() for t in th]; [t.join() for t in th]
-    for p in ids: log('删除', R[p], api('DELETE', f'/phones/{p}', t=120))
+for b in range(0, len(PLAN), 3):
+    last = b + 3 >= len(PLAN)
+    ids = create(PLAN[b:b + 3], b)
+    th = [threading.Thread(target=safe, args=(p,)) for p in ids]
+    for t in th: t.start(); time.sleep(20)
+    [t.join() for t in th]
+    json.dump(R, open(f'{D}/names.json', 'w'), ensure_ascii=False)
+    if '--keep' not in sys.argv or not last:
+        th = [threading.Thread(target=api, args=('POST', f'/phones/{p}/stop', None, 150)) for p in ids]; [t.start() for t in th]; [t.join() for t in th]
+        for p in ids: log('删除', R[p], api('DELETE', f'/phones/{p}', t=120))
 log('DONE')
