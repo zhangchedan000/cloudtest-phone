@@ -33,12 +33,13 @@ if sh "$root/host/image/sensorshim/build.sh" >/dev/null 2>&1; then cp "$root/hos
 else echo "警告：传感器转接库没编出来（要 clang + lld），传感器清单不会照真机" >&2; fi
 if sh "$root/host/image/vkshim/build.sh" >/dev/null 2>&1; then cp "$root/host/image/vkshim/out/arm64/libvulkan_pp.so" internal/assets/tools/
 else echo "警告：Vulkan 转接库没编出来（要 clang + lld），伪装档机型的 Vulkan 显卡名不会改" >&2; fi
+(cd "$root/host/gmsconfig" && sha256sum -c SHA256SUMS) && cp "$root/host/gmsconfig/gmsconfig.apk" internal/assets/tools/
 qa="$root/host/q1-regression"
 (cd "$qa" && sha256sum -c SHA256SUMS)
 cp "$qa/q1-gles-arm64" "$qa/q1check.apk" "$qa/chart.apk" "$qa/q1-runner.py" "$qa/web_qa.py" "$qa/gpu_watch.py" "$qa/presentation.js" internal/assets/tools/
 if [ "${PP_RELEASE:-0}" = 1 ]; then
   sh ./prepare-aurora.sh internal/assets/tools/aurora-play-78.apk
-  for item in libGLES_pp.so libsensors_pp.so libvulkan_pp.so libprism_camera.so audio-lib.so audio-lib64.so q1-health sensors.virtual_steps.so chart.apk q1check.apk q1-gles-arm64 q1-runner.py web_qa.py gpu_watch.py presentation.js import-model.py extract-buildprops.py; do
+  for item in gmsconfig.apk libGLES_pp.so libsensors_pp.so libvulkan_pp.so libprism_camera.so audio-lib.so audio-lib64.so q1-health sensors.virtual_steps.so chart.apk q1check.apk q1-gles-arm64 q1-runner.py web_qa.py gpu_watch.py presentation.js import-model.py extract-buildprops.py; do
     [ -s "internal/assets/tools/$item" ] || { echo "缺少必需组件 $item" >&2; exit 1; }
   done
   [ -s "$root/web/dist/index.html" ] && grep -q 'assets/' "$root/web/dist/index.html" || { echo "管理页未构建" >&2; exit 1; }

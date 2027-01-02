@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 设备配置者：谷歌服务（真谷歌手机就是它），它才能写 DeviceConfig 功能开关（踩坑 #286） -->
+    <string name="config_deviceConfiguratorPackageName" translatable="false">com.google.android.gms</string>
+</resources>

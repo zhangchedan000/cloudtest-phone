@@ -1196,6 +1196,7 @@ func (s *Service) startLocked(ctx context.Context, id string) error {
 	steps := len(motion) > 0 && wantsSteps(s.model(p.ModelID))
 	binds = append(binds, motion...)
 	binds = append(binds, s.featureBinds(ctx, p.ID, image, s.model(p.ModelID), p.AndroidVersion, managed(*p), steps)...)
+	binds = append(binds, s.gmsConfigBinds(*p)...)
 	binds = append(binds, s.nfcDisableBinds(p.ID, p.AndroidVersion)...) // A14 老 NFC 栈没硬件会崩溃死循环（踩坑 #202）
 	binds = append(binds, s.sensorShimBinds(ctx, p.ID, image, s.model(p.ModelID))...)
 	binds = append(binds, s.codecBinds(ctx, p.ID, image, s.model(p.ModelID))...)
